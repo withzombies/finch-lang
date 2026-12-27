@@ -273,3 +273,48 @@ func main() {
         "1 true false\n7 true 1\n1 true false\n0 true 1\n",
     );
 }
+
+/// A generated initializer takes the first closure after the parentheses
+/// for its function field, with the fields before it given or defaulted.
+#[test]
+fn a_generated_initializer_takes_a_trailing_closure() {
+    let source = r#"struct Step {
+    let name: String
+    let times: Int = 1
+    let run: (Int) -> Int
+}
+class Stage {
+    let name: String
+    let run: (Int) -> Int
+}
+struct Pair<T> {
+    let seed: T
+    let next: (T) -> T
+}
+func apply(_ step: Step, to n: Int) -> Int {
+    var result = n
+    for _ in 0..<step.times { result = step.run(result) }
+    return result
+}
+func main() {
+    let offset = 3
+    let double = Step(name: "double") { n in n * 2 }
+    let shift = Step(name: "shift", times: 2) { n in n + offset }
+    let labeled = Step(name: "square", run: { n in n * n })
+    let stage = Stage(name: "negate") { n in 0 - n }
+    let pair = Pair(seed: "a") { s in s + "b" }
+    print(f"{double.name} {apply(double, to: 5)}")
+    print(f"{shift.name} {apply(shift, to: 5)}")
+    print(f"{labeled.name} {apply(labeled, to: 5)}")
+    print(f"{stage.name} {stage.run(5)}")
+    print(pair.next(pair.seed))
+    let again = double.copy(name: "again")
+    print(f"{again.name} {apply(again, to: 7)}")
+}
+"#;
+    check_both(
+        "init_trailing_closure",
+        source,
+        "double 10\nshift 11\nsquare 25\nnegate -5\nab\nagain 14\n",
+    );
+}

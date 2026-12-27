@@ -318,6 +318,55 @@ func main() {
     );
 }
 
+/// A closure after the parentheses fills the function field of a struct.
+/// The labels inside the parentheses are still checked, and the error
+/// points at the argument with the wrong one.
+#[test]
+fn reject_wrong_label_before_trailing_closure_of_struct_init() {
+    assert_compile_fails(
+        "struct_init_wrong_label_trailing_closure",
+        r#"struct Step {
+    let name: String
+    let run: (Int) -> Int
+}
+
+func main() {
+    let step = Step(title: "double") { n in n * 2 }
+    print(step.run(2))
+}
+"#,
+        &[
+            "E0236",
+            "expected argument label `name:`, found `title:`",
+            "struct_init_wrong_label_trailing_closure.finch:7:21",
+        ],
+    );
+}
+
+/// `copy` takes no closure after its parentheses.
+#[test]
+fn reject_trailing_closure_of_copy() {
+    assert_compile_fails(
+        "struct_copy_trailing_closure",
+        r#"struct Step {
+    let name: String
+    let run: (Int) -> Int
+}
+
+func main() {
+    let step = Step(name: "double") { n in n * 2 }
+    let other = step.copy(name: "triple") { n in n * 3 }
+    print(other.run(2))
+}
+"#,
+        &[
+            "E0236",
+            "`copy` requires labeled field arguments",
+            "struct_copy_trailing_closure.finch:8:43",
+        ],
+    );
+}
+
 #[test]
 fn reject_unparenthesized_trailing_closure_in_if_condition() {
     assert_compile_fails(

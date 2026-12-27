@@ -474,13 +474,10 @@ impl FnChecker<'_> {
                 }
             }
 
-            // A struct requires the label of a function field even for a
-            // closure after the parentheses.
             let Some((final_targs, hargs, supplied_fields)) = self.check_memberwise_init(
                 (&s.name, &s.generics, s.span),
                 &targs,
                 &visible_fields,
-                false,
                 (arg_labels, args),
                 span,
             ) else {
@@ -522,7 +519,6 @@ impl FnChecker<'_> {
                 (&c.name, &c.generics, c.span),
                 &targs,
                 &fields,
-                true,
                 (arg_labels, args),
                 span,
             ) else {
@@ -557,12 +553,13 @@ impl FnChecker<'_> {
     /// Match a call of a generated initializer against the fields that its
     /// caller can see, in order, and check the values. Returns the type
     /// arguments, the values and the index of the field that each one sets.
+    /// The first closure after the parentheses can omit the label of a
+    /// function field, as in a call of a function.
     fn check_memberwise_init(
         &mut self,
         (name, generics, declared): (&str, &[crate::hir::HirGenericParam], Span),
         type_args: &[Ty],
         fields: &[&crate::collect::FieldInfo],
-        unlabeled_trailing_closure: bool,
         (arg_labels, args): (&[Option<String>], &[CallArg]),
         span: Span,
     ) -> Option<(Vec<Ty>, Vec<HirExpr>, Vec<usize>)> {
@@ -577,7 +574,7 @@ impl FnChecker<'_> {
         let Some(mapping) = match_arguments(
             fields.len(),
             slot,
-            |i| unlabeled_trailing_closure && matches!(fields[i].ty, Ty::Fn { .. }),
+            |i| matches!(fields[i].ty, Ty::Fn { .. }),
             arg_labels,
             args,
         ) else {

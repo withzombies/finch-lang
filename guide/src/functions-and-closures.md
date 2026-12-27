@@ -406,6 +406,10 @@ is `body:`, `run { work() }` and `run(body: { work() })` agree.
 **Reject** `run({ work() })` because the ordinary argument list still
 requires `body:`.
 
+The generated initializer of a struct or a class follows the same rule for
+[a field that holds a function](structs-and-classes.md#a-closure-after-the-parentheses):
+`Step(name: "double") { n in n * 2 }`.
+
 ### Multiple trailing closures
 
 When a function ends with two or more closure parameters, the first trailing closure is unlabeled and each subsequent trailing closure carries its external label in declaration order. You will see this pattern throughout Finch, most famously in `scoped`:

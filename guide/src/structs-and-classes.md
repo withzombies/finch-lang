@@ -95,6 +95,48 @@ When a `struct` does not define an explicit `init`, the compiler automatically g
 1. **A memberwise initializer** whose labeled parameters match the declared fields in order. Any field with a default value (like `directOnly: Bool = false`) may be omitted at the call site. [A default is a constant](#defaults-of-struct-fields).
 2. **A labeled `.copy(...)` method** where every parameter is optional. Any field you pass gets the new value; every omitted field keeps its value from `self`.
 
+### A closure after the parentheses
+
+A field can hold a function. The generated initializer of a struct or a class takes
+the first closure after the parentheses for that field, without its label, exactly as
+[a call of a function does](functions-and-closures.md#trailing-closures):
+
+```finch
+struct Step {
+    let name: String
+    let times: Int = 1
+    let run: (Int) -> Int
+}
+
+func main() {
+    let double = Step(name: "double") { n in n * 2 }
+    let labeled = Step(name: "square", times: 2, run: { n in n * n })
+    print(f"{double.name} {double.run(5)}")   // double 10
+    print(f"{labeled.name} {labeled.run(5)}") // square 25
+    let again = double.copy(name: "again")
+    print(f"{again.name} {again.run(7)}")     // again 14
+}
+```
+
+Inside the parentheses the label stays required, so `Step(name: "double", { n in n * 2 })`
+is an error. `copy` names every field that it replaces: write
+`step.copy(run: { n in n * 3 })`.
+
+**Reject** a wrong label before the closure. Finch reports `E0236` at `title: "double"`,
+the argument that fits no field, and says that it expected `name:`.
+
+```finch,compile_fail
+struct Step {
+    let name: String
+    let run: (Int) -> Int
+}
+
+func main() {
+    let step = Step(title: "double") { n in n * 2 }
+    print(step.run(2))
+}
+```
+
 ### Defaults of struct fields
 
 The default of a struct field is [a constant](actors-locks-and-cleanup.md#what-a-constant-can-hold).

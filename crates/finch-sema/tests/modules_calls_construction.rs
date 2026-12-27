@@ -686,10 +686,12 @@ fn a_function_reports_the_argument_that_fits_no_parameter() {
     );
 }
 
-/// A struct requires the label of a function field. A class accepts the
-/// first closure after the parentheses without it.
+/// A struct and a class accept the first closure after the parentheses
+/// without the label of the function field, as a call of a function does.
+/// Inside the parentheses the label stays required, and a wrong label is
+/// reported at its argument.
 #[test]
-fn only_a_class_initializer_accepts_an_unlabeled_trailing_closure() {
+fn a_memberwise_initializer_accepts_an_unlabeled_trailing_closure() {
     let program = |kind: &str, call: &str| {
         format!(
             "{kind} Step {{\n    let name: String\n    let run: (Int) -> Int\n}}\n\
@@ -698,15 +700,45 @@ fn only_a_class_initializer_accepts_an_unlabeled_trailing_closure() {
     };
     let labeled = "Step(name: \"double\", run: { n in n * 2 })";
     let trailing = "Step(name: \"double\") { n in n * 2 }";
-    assert_ok(&program("struct", labeled));
-    assert_ok(&program("class", labeled));
-    assert_ok(&program("class", trailing));
+    let unlabeled_inside = "Step(name: \"double\", { n in n * 2 })";
+    let wrong_label = "Step(title: \"double\") { n in n * 2 }";
+    for kind in ["struct", "class"] {
+        assert_ok(&program(kind, labeled));
+        assert_ok(&program(kind, trailing));
+        assert_eq!(
+            only_error_in(&program(kind, unlabeled_inside)),
+            error(
+                "E0236",
+                "incorrect argument labels in call to `Step`: missing argument label `run:`",
+                "{ n in n * 2 }"
+            ),
+            "{kind}"
+        );
+        assert_eq!(
+            only_error_in(&program(kind, wrong_label)),
+            error(
+                "E0236",
+                "incorrect argument labels in call to `Step`: \
+                 expected argument label `name:`, found `title:`",
+                "title: \"double\""
+            ),
+            "{kind}"
+        );
+    }
+}
+
+/// `copy` names every field that it replaces, also a function field.
+#[test]
+fn copy_requires_the_label_of_a_function_field() {
+    let src = "struct Step {\n    let name: String\n    let run: (Int) -> Int\n}\n\
+               func main() {\n    let s = Step(name: \"double\") { n in n * 2 }\n    \
+               let t = s.copy(name: \"triple\") { n in n * 3 }\n}\n";
     assert_eq!(
-        only_error_in(&program("struct", trailing)),
+        only_error_in(src),
         error(
             "E0236",
-            "incorrect argument labels in call to `Step`: missing argument label `run:`",
-            "{ n in n * 2 }"
+            "`copy` requires labeled field arguments",
+            "{ n in n * 3 }"
         )
     );
 }
