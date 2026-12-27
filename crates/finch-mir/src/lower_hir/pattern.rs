@@ -2,12 +2,11 @@
 //! `let (a, b) = ...`, `for pat in ...`) compiling nested enum/optional/result/tuple/literal
 //! patterns into `Discriminant` + `SwitchInt` + `VariantPayload` projections.
 
-use finch_abi::symbols;
 use finch_diagnostics::Span;
 use finch_sema::hir::{HirCondition, HirPatLiteral};
 use finch_sema::{HirExpr, HirExprKind, HirPattern, HirPatternKind, LocalId as SemaLocalId, Ty};
 
-use crate::ir::{BinaryOp, BlockId, MirConst, MirType, Operand, Place};
+use crate::ir::{BlockId, MirConst, Operand, Place};
 
 use super::fn_lower::FnLowerer;
 use super::types::OPT_SOME_TAG;
@@ -145,29 +144,33 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 );
             }
             HirPatLiteral::FloatBits(bits) => {
-                let cmp = self.b.test(
-                    BinaryOp::Eq,
-                    Operand::Copy(place),
-                    Operand::Const(MirConst::Float64(*bits)),
-                    span,
-                );
-                self.b
-                    .branch(Operand::move_local(cmp), on_match, on_fail, span);
+                let value = Operand::Const(MirConst::Float64(*bits));
+                self.test_equal(place, value, &Ty::Float64, on_match, on_fail, span);
             }
-            HirPatLiteral::String(s) => {
-                let lit_tmp = self
-                    .b
-                    .save(Operand::const_str(s.clone()), MirType::String, span);
-                let eq = self.b.runtime_value(
-                    symbols::RT_STRING_EQ,
-                    vec![Operand::Copy(place), Operand::move_local(lit_tmp)],
-                    MirType::Bool,
-                    span,
-                );
-                self.b
-                    .branch(Operand::move_local(eq), on_match, on_fail, span);
+            HirPatLiteral::String(text) => {
+                let value = Operand::const_str(text.clone());
+                self.test_equal(place, value, &Ty::String, on_match, on_fail, span);
             }
         }
+    }
+
+    /// Test `place` with the `equals` of its type.
+    fn test_equal(
+        &mut self,
+        place: Place,
+        literal: Operand,
+        ty: &Ty,
+        on_match: BlockId,
+        on_fail: BlockId,
+        span: Span,
+    ) {
+        let mty = self.ctx.lower_ty(ty);
+        let literal = Place::local(self.b.save(literal, mty, span));
+        let equal = self
+            .ctx
+            .emit_value_equals(&mut self.b, place, literal, ty, None, span);
+        self.b
+            .branch(Operand::move_local(equal), on_match, on_fail, span);
     }
 
     /// Evaluates a list of `if` / `guard` / `while` conditions sequentially,

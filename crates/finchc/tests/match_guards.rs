@@ -42,6 +42,35 @@ fn compare(name: &str, source: &str, expected: &str) {
     }
 }
 
+/// A literal pattern compares as the `equals` of its type does: the zeros
+/// are equal, and NaN equals only NaN, which no literal can be.
+#[test]
+fn a_float_literal_matches_both_zeros_and_never_nan() {
+    let source = r#"
+func name(_ n: Float64) -> String {
+    match n {
+        case 0.0 => "zero"
+        case 1.5 => "one and a half"
+        case -1.5 => "minus one and a half"
+        case _ => "other"
+    }
+}
+func main() {
+    let zero = 0.0
+    let nan = zero / zero
+    for n in [0.0, -0.0, 1.5, -1.5, nan, -nan, 1.0 / zero] { print(name(n)) }
+    let pair = (-zero, "a")
+    if case (0.0, "a") = pair { print("pair") }
+    if case (0.0, _) = (nan, "a") { print("wrong") }
+}
+"#;
+    compare(
+        "float_literal_patterns",
+        source,
+        "zero\nzero\none and a half\nminus one and a half\nother\nother\nother\npair\n",
+    );
+}
+
 #[test]
 fn guard_runs_once_after_pattern_success_and_false_resumes_at_the_next_arm() {
     let source = r#"
