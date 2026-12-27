@@ -415,6 +415,17 @@ fn place(source: &Option<RustItemSource>) -> (usize, std::ops::Range<usize>, Opt
 }
 
 #[test]
+fn the_place_of_a_raw_identifier_is_the_name_behind_its_prefix() {
+    let src = "pub fn r#type() -> i64 { 0 }\npub struct r#Match;\n";
+    let ctx = ExtractContext::new(SupportedTarget::MacOsArm64, []);
+    let inv = parse_rust_source("raw", src, &ctx).expect("parse ok");
+
+    // `type` stands in columns 9 to 13. The range does not stop inside it.
+    assert_eq!(place(&inv.functions["type"].source), (1, 9..13, None));
+    assert_eq!(place(&inv.types["Match"].source), (2, 13..18, None));
+}
+
+#[test]
 fn records_where_the_bound_item_stands_and_its_doc_comment() {
     // A line scanner would stop at the first `Handle` and the first `get`,
     // count the braces in the string and miss the doc above the attribute.

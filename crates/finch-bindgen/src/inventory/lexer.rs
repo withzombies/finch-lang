@@ -403,7 +403,8 @@ pub(super) fn tokenize_rust(src: &str) -> Vec<Tok> {
                 while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                     i += 1;
                 }
-                sink.push(TokKind::Ident(src[start + 2..i].to_string()), start);
+                // The token is the name alone, so its place is behind `r#`.
+                sink.push(TokKind::Ident(src[start + 2..i].to_string()), start + 2);
                 continue;
             }
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {

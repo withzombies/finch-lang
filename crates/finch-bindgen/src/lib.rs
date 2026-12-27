@@ -60,6 +60,9 @@ pub struct GeneratedPackageBinding {
     /// Companion Rust `staticlib` wrapper crate (`Cargo.toml` + `src/lib.rs`).
     pub shim_crate: GeneratedShimCrate,
     /// Where an editor finds the bound items. No part of the fingerprint.
+    /// It takes part in the equality that shares one wrapper between imports,
+    /// and separates none that `shim_crate` leaves equal: the files lie under
+    /// the folder that the wrapper's manifest names.
     pub sources: BindingSources,
     /// Local dependencies can try Cargo's offline mode first.
     prefer_offline: bool,
