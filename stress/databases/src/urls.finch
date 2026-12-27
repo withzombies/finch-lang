@@ -1,0 +1,110 @@
+// Connect with a URL, as a hosting service gives it out.
+
+import connections
+import uri
+
+// Every character that has a meaning in a URL, and some that have none.
+let oddPassword: String = "p:/?#[]@!$&'()*+,;=%20 \"é🐦"
+
+func login(_ user: String, _ password: String) -> String { f"{uri.percentEncode(user)}:{uri.percentEncode(password)}@" }
+
+func pgUrls(_ s: Settings) -> Result<Void, String> {
+    let at = f"{s.host}:{s.port}"
+    let read = { (text: String) -> Result<postgres.PostgresConfig, String> in done(postgres.PostgresConfig.parse(text), "parse") }
+    let config = read(f"postgres://{login(s.user, s.password)}{at}/{s.name}")?
+    let db = done(postgres.PostgresConn.connect(config), "connect")?
+    same(one(db, "SELECT current_database()")?, .text(s.name), "the database")?
+    _ = run(db, "DROP ROLE IF EXISTS \"finch@url\"")?
+    _ = run(db, f"CREATE ROLE \"finch@url\" LOGIN PASSWORD '{oddPassword.replacing("'", with: "''")}'")?
+    let odd = done(postgres.PostgresConn.connect(read(f"postgresql://{login("finch@url", oddPassword)}{at}/{s.name}")?), "an odd password")?
+    same(one(odd, "SELECT current_user::text")?, .text("finch@url"), "the user")?
+    odd.close()
+    _ = fails(postgres.PostgresConn.connect(read(f"postgresql://{login("finch@url", "wrong")}{at}/{s.name}")?), "auth", "a wrong password")?
+    _ = run(db, "DROP ROLE \"finch@url\"")?
+    let isEncrypted = "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()"
+    for mode in ["require", "verify-ca", "verify-full"] {
+        let asked = read(f"postgres://{login(s.user, s.password)}{at}/{s.name}?sslmode={mode}")?
+        // No public authority knows the certificate of this server.
+        let refused = fails(postgres.PostgresConn.connect(asked), "connection", mode)?
+        that(refused.contains("certificate"), refused)?
+        let trust = connections.WireTlsPolicy.verified(serverName: asked.host, config: .some(trusting(s)?))
+        same(one(done(postgres.PostgresConn.connect(asked.withTls(trust)), mode)?, isEncrypted)?, .bool(true), mode)?
+    }
+    _ = run(db, "ALTER SYSTEM SET ssl = off")?
+    _ = run(db, "SELECT pg_reload_conf()")?
+    let without = { () -> Result<Void, String> in
+        let asked = read(f"postgres://{login(s.user, s.password)}{at}/{s.name}?sslmode=require")?
+        pgUntilPlain(asked)
+    }()
+    _ = run(db, "ALTER SYSTEM SET ssl = on")?
+    _ = run(db, "SELECT pg_reload_conf()")?
+    return without
+}
+
+// The server reads its settings soon after it was asked to.
+func pgUntilPlain(_ asked: postgres.PostgresConfig) -> Result<Void, String> {
+    for _ in 0..<200 {
+        let refused = fails(postgres.PostgresConn.connect(asked), "connection", "a server without TLS")?
+        if refused.contains("refused SSLRequest") { return .ok(()) }
+        tasks.sleep(time.Duration.milliseconds(20))
+    }
+    return .err("the server still has TLS")
+}
+
+func myUrls(_ s: Settings) -> Result<Void, String> {
+    let at = f"{s.host}:{s.port}"
+    let read = { (text: String) -> Result<mysql.MySqlConfig, String> in done(mysql.MySqlConfig.parse(text), "parse") }
+    let db = done(mysql.MySqlConn.connect(read(f"mysql://{login(s.user, s.password)}{at}/{s.name}")?), "connect")?
+    same(one(db, "SELECT DATABASE()")?, .text(s.name), "the database")?
+    let none = done(mysql.MySqlConn.connect(read(f"mysql://{login(s.user, s.password)}{at}")?), "no database")?
+    same(one(none, "SELECT DATABASE()")?, .nullValue, "no database")?
+    none.close()
+    _ = run(db, "DROP USER IF EXISTS 'finch@url'@'%'")?
+    _ = run(db, f"CREATE USER 'finch@url'@'%' IDENTIFIED BY '{oddPassword.replacing("'", with: "''")}'")?
+    let trust = trusting(s)?
+    let named = read(f"mysql://{login("finch@url", oddPassword)}{at}?ssl-mode=VERIFY_IDENTITY")?
+    let secured = named.withTls(connections.WireTlsPolicy.verified(serverName: named.host, config: .some(trust)))
+    let odd = done(mysql.MySqlConn.connect(secured), "an odd password")?
+    same(one(odd, "SELECT CURRENT_USER()")?, .text("finch@url@%"), "the user")?
+    odd.close()
+    _ = run(db, "DROP USER 'finch@url'@'%'")?
+    for mode in ["REQUIRED", "VERIFY_CA", "VERIFY_IDENTITY"] {
+        let refused = fails(mysql.MySqlConn.connect(read(f"mysql://{login(s.user, s.password)}{at}?ssl-mode={mode}")?), "connection", mode)?
+        that(refused.contains("certificate"), refused)?
+    }
+    return .ok(())
+}
+
+func rdUrls(_ s: Settings) -> Result<Void, String> {
+    let read = { (text: String) -> Result<redis.RedisServer, String> in done(redis.RedisServer.parse(text), "parse") }
+    let connect = { (text: String) -> Result<redis.RedisConn, String> in
+        let server = read(text)?
+        return done(redis.RedisConn.connect(server.address, options: server.options, dialer: server.dialer), "connect")
+    }
+    let at = f"{s.host}:{s.port}"
+    let secret = if s.password.isEmpty { "" } else { f":{uri.percentEncode(s.password)}@" }
+    let admin = connect(f"redis://{secret}{at}")?
+    for (tail, number) in [("", 0), ("/5", 5), ("?db=6&protocol=3", 6)] {
+        let db = connect(f"redis://{secret}{at}{tail}")?
+        let info = (done(db.command(["CLIENT", "INFO"]), "CLIENT INFO")?).asText() ?? ""
+        that(info.contains(f" db={number} "), info)?
+        same(db.connectionOptions().protocolVersion, if number == 6 { 3 } else { 2 }, "protocol")?
+        db.close()
+    }
+    _ = done(admin.command(["ACL", "SETUSER", "finch@url", "reset", "on", ">" + oddPassword, "+@all"]), "ACL SETUSER")?
+    let odd = connect(f"redis://{login("finch@url", oddPassword)}{at}/2")?
+    same(odd.command(["ACL", "WHOAMI"]), .ok(.bulkString("finch@url")), "the user")?
+    odd.close()
+    _ = done(admin.command(["ACL", "SETUSER", "finch@url", "resetpass", "nopass"]), "ACL SETUSER")?
+    let empty = connect(f"redis://finch%40url:@{at}")?
+    same(empty.command(["ACL", "WHOAMI"]), .ok(.bulkString("finch@url")), "an empty password")?
+    empty.close()
+    _ = done(admin.command(["ACL", "DELUSER", "finch@url"]), "ACL DELUSER")?
+    // No public authority knows the certificate of this server.
+    let server = read(f"rediss://{secret}{s.host}:{s.tlsPort}")?
+    let refused = redis.RedisConn.connect(server.address, options: server.options, dialer: server.dialer)
+    that(match refused { case let .err(.connection(why)) => why.contains("certificate"); case _ => false }, f"{refused.err()!r}")?
+    let own = connections.WireDialer.tcp().withTls(serverName: s.host, config: .some(trusting(s)?))
+    let secured = done(redis.RedisConn.connect(server.address, options: server.options, dialer: own), "an authority of my own")?
+    return same(secured.ping(), .ok("PONG"), "over TLS")
+}

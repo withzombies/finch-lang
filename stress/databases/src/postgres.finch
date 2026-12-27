@@ -108,6 +108,7 @@ func checkPostgres(_ report: Report, _ s: Settings) {
     report.check("connection limit") { pgLimit(s) }
     report.check("permission") { pgPermission(s) }
     report.check("TLS") { pgTls(s) }
+    report.check("URLs") { pgUrls(s) }
     report.check("server without TLS") { pgWithoutTls(s) }
     report.check("server restart") { restarted(s, kit) }
 }

@@ -71,6 +71,7 @@ func checkRedis(_ report: Report, _ s: Settings) {
     report.check("values match redis-cli") { rdMatchesClient(s) }
     report.check("logins") { rdLogins(s) }
     report.check("TLS") { rdTls(s) }
+    report.check("URLs") { rdUrls(s) }
     report.check("connection limit") { rdLimit(s) }
     report.check("server restart") { rdRestart(s) }
 }

@@ -128,6 +128,7 @@ func checkMySql(_ report: Report, _ s: Settings) {
     report.check("connection limit") { myLimit(s) }
     report.check("permission") { myPermission(s) }
     report.check("TLS") { myTls(s) }
+    report.check("URLs") { myUrls(s) }
     report.check("server restart") { restarted(s, kit) }
 }
 

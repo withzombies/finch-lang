@@ -154,6 +154,7 @@ also compare generated inputs against independent implementations.
 | Finch tests | Upstream projects | What the tests cover |
 | --- | --- | --- |
 | [`connections`](connections.finch) | Go, bb8, deadpool | Maximum age, broken connections, waiters of a closed pool |
+| URLs of [`postgres`](../../../stdlib/postgres/url_tests.finch), [`mysql`](../../../stdlib/mysql/url_tests.finch) and [`redis`](../../../stdlib/redis/url_tests.finch), with [their parser](../../../stdlib/connections/url_tests.finch) | PostgreSQL, node-postgres, pgx, SQLx, go-redis, redis-py | Escapes, IPv6, defaults, TLS modes, refused parts |
 | [`sql`](sql.finch) | Go, CPython, rusqlite | Nullable blobs, repeated labels, wide rows |
 | [`sqlite`](sqlite.finch) | CPython, SQLx, better-sqlite3 | Rollback snapshots, empty blobs, partial rollback |
 | [`postgres`](../../../stdlib/postgres/reference_tests.finch) | pgx, node-postgres, Psycopg | Bind lengths, empty result metadata, both `bytea` formats |
