@@ -5,7 +5,7 @@ mod contracts;
 pub mod cursor;
 mod fields;
 pub mod newlines;
-pub mod numbers;
+mod numbers;
 mod parenthesized;
 pub mod strings;
 pub mod token;

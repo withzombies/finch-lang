@@ -1,14 +1,14 @@
 //! Recursive-descent and Pratt parser for Finch.
 
 mod conditions;
-pub mod decl;
-pub mod expr;
+mod decl;
+mod expr;
 mod fields;
 mod local_decl;
-pub mod pat;
-pub mod stmt;
-pub mod trailing_closure;
-pub mod ty;
+mod pat;
+mod stmt;
+mod trailing_closure;
+mod ty;
 
 use std::borrow::Cow;
 
@@ -399,12 +399,12 @@ impl<'src> Parser<'src> {
             if matches!(slot.kind, TokenKind::Eof) {
                 return slot.clone();
             }
-            let tok = Token::new(
-                slot.kind.take_payload(),
-                slot.span,
-                slot.has_leading_newline,
-                slot.has_leading_whitespace,
-            );
+            let tok = Token {
+                kind: slot.kind.take_payload(),
+                span: slot.span,
+                has_leading_whitespace: slot.has_leading_whitespace,
+                has_leading_newline: slot.has_leading_newline,
+            };
             self.pos += 1;
             return tok;
         }
@@ -607,9 +607,9 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// Consumes explicit `;` or synthesized virtual separators.
+    /// Consumes explicit `;` separators.
     pub(crate) fn eat_separators(&mut self) {
-        while matches!(self.cur_kind(), TokenKind::Semi | TokenKind::VirtualSemi) {
+        while matches!(self.cur_kind(), TokenKind::Semi) {
             self.bump();
         }
     }
@@ -653,12 +653,7 @@ impl<'src> Parser<'src> {
     /// Returns `true` if the current position is at a statement boundary according
     /// to Finch's Swiftc-style newline rules.
     pub(crate) fn at_stmt_end(&self) -> bool {
-        if self.at_eof()
-            || matches!(
-                self.cur_kind(),
-                TokenKind::RBrace | TokenKind::Semi | TokenKind::VirtualSemi
-            )
-        {
+        if self.at_eof() || matches!(self.cur_kind(), TokenKind::RBrace | TokenKind::Semi) {
             return true;
         }
         if self.saw_newline_since_prev_non_doc()
@@ -737,6 +732,40 @@ impl<'src> Parser<'src> {
                 break;
             }
             self.bump();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use finch_diagnostics::{DiagnosticBag, FileId};
+
+    use super::Parser;
+    use crate::lexer::lex;
+
+    /// A consumed token keeps its own spacing flags, from an owned stream
+    /// (the payload is moved out) and from a borrowed one (the token is cloned).
+    #[test]
+    fn bump_keeps_the_leading_whitespace_and_newline_flags() {
+        let source = "a b\nc";
+        let file = FileId::new(0);
+        let mut bag = DiagnosticBag::new();
+        let tokens = lex(file, source, &mut bag);
+        assert!(!bag.has_errors());
+        let expected = [(false, false), (true, false), (true, true)];
+
+        let mut owned = Parser::new(file, source, tokens.clone());
+        let mut borrowed = Parser::new(file, source, tokens.as_slice());
+        for (whitespace, newline) in expected {
+            for parser in [&mut owned, &mut borrowed] {
+                let token = parser.bump();
+                assert_eq!(
+                    (token.has_leading_whitespace, token.has_leading_newline),
+                    (whitespace, newline),
+                    "{:?}",
+                    token.kind
+                );
+            }
         }
     }
 }

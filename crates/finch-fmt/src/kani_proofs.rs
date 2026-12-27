@@ -149,7 +149,7 @@ fn semantic_tokens_of(src: &str) -> Option<Vec<TokenKind>> {
     Some(
         toks.into_iter()
             .map(|t| t.kind)
-            .filter(|k| !matches!(k, TokenKind::Semi | TokenKind::VirtualSemi | TokenKind::Eof))
+            .filter(|k| !matches!(k, TokenKind::Semi | TokenKind::Eof))
             .collect(),
     )
 }

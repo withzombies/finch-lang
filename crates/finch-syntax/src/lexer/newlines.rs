@@ -58,7 +58,6 @@ pub fn is_trailing_continuation(kind: &TokenKind) -> bool {
             | TokenKind::At
             | TokenKind::Hash
             | TokenKind::Semi
-            | TokenKind::VirtualSemi
             | TokenKind::StringStart
             | TokenKind::DimensionStart | TokenKind::FieldStart
             | TokenKind::DocComment(_)
@@ -66,7 +65,7 @@ pub fn is_trailing_continuation(kind: &TokenKind) -> bool {
 }
 
 /// Returns `true` if a newline immediately BEFORE `kind` does NOT terminate a statement.
-pub fn is_leading_continuation(kind: &TokenKind) -> bool {
+pub(crate) fn is_leading_continuation(kind: &TokenKind) -> bool {
     matches!(
         kind,
         TokenKind::Dot
@@ -77,7 +76,6 @@ pub fn is_leading_continuation(kind: &TokenKind) -> bool {
             | TokenKind::RBracket
             | TokenKind::RBrace
             | TokenKind::Semi
-            | TokenKind::VirtualSemi
             | TokenKind::DimensionEnd
             | TokenKind::FieldEnd
             | TokenKind::StringEnd

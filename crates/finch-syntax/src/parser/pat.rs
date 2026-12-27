@@ -1,6 +1,6 @@
 //! Pattern parsing (`case let .ok(.some(u))`, literals, tuples, wildcards, or-patterns).
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, Span};
 
 use crate::ast::{PatLiteral, Path, Pattern, PatternKind};
 use crate::lexer::token::{Keyword, TokenKind};
@@ -136,75 +136,8 @@ impl<'src> Parser<'src> {
                     _ => self.pattern(PatternKind::Error, tok.span),
                 }
             }
-            TokenKind::IntLit { .. } => {
-                let tok = self.bump();
-                match tok.kind {
-                    TokenKind::IntLit { raw, value, base } => self.pattern(
-                        PatternKind::Literal(PatLiteral::Int {
-                            raw,
-                            value,
-                            base,
-                            negated: false,
-                        }),
-                        tok.span,
-                    ),
-                    _ => self.pattern(PatternKind::Error, tok.span),
-                }
-            }
-            TokenKind::FloatLit { .. } => {
-                let tok = self.bump();
-                match tok.kind {
-                    TokenKind::FloatLit { raw } => self.pattern(
-                        PatternKind::Literal(PatLiteral::Float {
-                            raw,
-                            negated: false,
-                        }),
-                        tok.span,
-                    ),
-                    _ => self.pattern(PatternKind::Error, tok.span),
-                }
-            }
-            TokenKind::Minus => {
-                self.bump();
-                match self.cur_kind() {
-                    TokenKind::IntLit { .. } => {
-                        let tok = self.bump();
-                        match tok.kind {
-                            TokenKind::IntLit { raw, value, base } => self.pattern(
-                                PatternKind::Literal(PatLiteral::Int {
-                                    raw,
-                                    value,
-                                    base,
-                                    negated: true,
-                                }),
-                                start.merge_or_self(tok.span),
-                            ),
-                            _ => self.pattern(PatternKind::Error, start.merge_or_self(tok.span)),
-                        }
-                    }
-                    TokenKind::FloatLit { .. } => {
-                        let tok = self.bump();
-                        match tok.kind {
-                            TokenKind::FloatLit { raw } => self.pattern(
-                                PatternKind::Literal(PatLiteral::Float { raw, negated: true }),
-                                start.merge_or_self(tok.span),
-                            ),
-                            _ => self.pattern(PatternKind::Error, start.merge_or_self(tok.span)),
-                        }
-                    }
-                    other => {
-                        let found = other.describe();
-                        let span = self.cur_span();
-                        bag.emit(
-                            Diagnostic::error(format!(
-                                "expected numeric literal after `-` in pattern, found {found}"
-                            ))
-                            .with_code("E0104")
-                            .with_primary_label(span, "expected number"),
-                        );
-                        self.pattern(PatternKind::Error, start.merge_or_self(span))
-                    }
-                }
+            TokenKind::IntLit { .. } | TokenKind::FloatLit { .. } | TokenKind::Minus => {
+                self.parse_numeric_pattern(start, bag)
             }
 
             // Leading-dot enum case pattern: `.ok(.some(user))`, `.absent`, `.stale(_, _)`
@@ -295,6 +228,42 @@ impl<'src> Parser<'src> {
                 self.pattern(PatternKind::Error, start)
             }
         }
+    }
+
+    /// A number pattern with an optional leading `-`: `7`, `-1`, `-0.5`.
+    fn parse_numeric_pattern(&mut self, start: Span, bag: &mut DiagnosticBag) -> Pattern {
+        let negated = matches!(self.cur_kind(), TokenKind::Minus);
+        if negated {
+            self.bump();
+        }
+        if !matches!(
+            self.cur_kind(),
+            TokenKind::IntLit { .. } | TokenKind::FloatLit { .. }
+        ) {
+            let found = self.cur_kind().describe();
+            let span = self.cur_span();
+            bag.emit(
+                Diagnostic::error(format!(
+                    "expected numeric literal after `-` in pattern, found {found}"
+                ))
+                .with_code("E0104")
+                .with_primary_label(span, "expected number"),
+            );
+            return self.pattern(PatternKind::Error, start.merge_or_self(span));
+        }
+        let tok = self.bump();
+        let span = start.merge_or_self(tok.span);
+        let literal = match tok.kind {
+            TokenKind::IntLit { raw, value, base } => PatLiteral::Int {
+                raw,
+                value,
+                base,
+                negated,
+            },
+            TokenKind::FloatLit { raw } => PatLiteral::Float { raw, negated },
+            _ => return self.pattern(PatternKind::Error, span),
+        };
+        self.pattern(PatternKind::Literal(literal), span)
     }
 
     fn parse_optional_pattern_args(

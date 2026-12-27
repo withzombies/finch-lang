@@ -208,10 +208,7 @@ pub fn format_file(
 }
 
 fn is_semantic_token(kind: &TokenKind) -> bool {
-    !matches!(
-        kind,
-        TokenKind::Semi | TokenKind::VirtualSemi | TokenKind::Eof
-    )
+    !matches!(kind, TokenKind::Semi | TokenKind::Eof)
 }
 
 fn token_kinds_equivalent(orig: &TokenKind, fmt: &TokenKind) -> bool {

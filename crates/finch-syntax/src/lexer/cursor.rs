@@ -25,11 +25,6 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    /// Returns the owning file identifier.
-    pub fn file_id(&self) -> FileId {
-        self.file_id
-    }
-
     /// Returns the full source string.
     pub fn source(&self) -> &'a str {
         self.src
@@ -71,11 +66,6 @@ impl<'a> Cursor<'a> {
     /// Peeks the `n`-th character ahead (`0` = current char).
     pub fn peek_nth(&self, n: usize) -> Option<char> {
         self.rest().chars().nth(n)
-    }
-
-    /// Peeks the next raw byte without advancing.
-    pub fn peek_byte(&self) -> Option<u8> {
-        self.src.as_bytes().get(self.pos).copied()
     }
 
     /// Peeks the byte at `pos + offset` without advancing.
@@ -163,7 +153,7 @@ mod tests {
         assert_eq!(cur.peek(), Some('l'));
         assert_eq!(cur.peek_second(), Some('e'));
         assert_eq!(cur.peek_nth(2), Some('t'));
-        assert_eq!(cur.peek_byte(), Some(b'l'));
+        assert_eq!(cur.peek_byte_at(0), Some(b'l'));
         assert_eq!(cur.peek_byte_at(usize::MAX), None);
 
         assert!(cur.eat_str("let "));
@@ -178,7 +168,7 @@ mod tests {
         while cur.bump().is_some() {}
         assert!(cur.is_eof());
         assert_eq!(cur.peek(), None);
-        assert_eq!(cur.peek_byte(), None);
+        assert_eq!(cur.peek_byte_at(0), None);
         assert_eq!(cur.rest(), "");
     }
 

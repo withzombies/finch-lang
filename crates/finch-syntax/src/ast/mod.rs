@@ -93,15 +93,6 @@ pub struct Path {
 }
 
 impl Path {
-    /// Creates a single-segment path from an identifier.
-    pub fn from_ident(ident: Ident) -> Self {
-        let span = ident.span;
-        Self {
-            segments: vec![ident],
-            span,
-        }
-    }
-
     /// The path as it is written, `a.b.C`.
     pub fn dotted(&self) -> String {
         dotted(&self.segments)

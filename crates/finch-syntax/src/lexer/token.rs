@@ -391,9 +391,4 @@ impl Token {
             has_leading_newline,
         }
     }
-
-    /// Returns `true` if this token is the given keyword.
-    pub fn is_kw(&self, kw: Keyword) -> bool {
-        self.kind == TokenKind::Kw(kw)
-    }
 }

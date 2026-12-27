@@ -2009,3 +2009,29 @@ func main() {}
         ]
     );
 }
+
+#[test]
+fn a_minus_in_a_pattern_negates_one_number_and_rejects_anything_else() {
+    let source = "func f(_ n: Int, _ x: Float64) {\n    match n { case -1 => {} case 2 => {} case _ => {} }\n    match x { case -0.5 => {} case 1.5 => {} case _ => {} }\n}";
+    let tree = format!("{:?}", parse_ok(source));
+    for literal in [
+        r#"Int { raw: "1", value: 1, base: Decimal, negated: true }"#,
+        r#"Int { raw: "2", value: 2, base: Decimal, negated: false }"#,
+        r#"Float { raw: "0.5", negated: true }"#,
+        r#"Float { raw: "1.5", negated: false }"#,
+    ] {
+        assert!(tree.contains(literal), "missing {literal} in {tree}");
+    }
+
+    let source = "func f(_ n: Int) { match n { case -x => {} case _ => {} } }";
+    let bag = parse_err(source);
+    let diagnostic = &bag.diagnostics()[0];
+    assert_eq!(diagnostic.code.map(|code| code.as_str()), Some("E0104"));
+    assert_eq!(
+        diagnostic.message,
+        "expected numeric literal after `-` in pattern, found identifier"
+    );
+    let span = diagnostic.primary_span().expect("primary label");
+    let at = source.find("-x").expect("pattern") as u32 + 1;
+    assert_eq!((span.start.0, span.end.0), (at, at + 1));
+}
