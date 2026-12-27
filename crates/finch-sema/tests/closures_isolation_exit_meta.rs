@@ -1482,15 +1482,19 @@ func finish(_ numbers: Stream<Int>) {
     assert!(notes.contains("`Stream.toArray` may wait"), "{notes}");
     assert!(notes.contains("Stream.toArray"), "{notes}");
 
-    assert_reject(
+    let (marked, notes) = exit_error(
         r#"
 class Held { let numbers: [Int] }
 impl Drop for Held {
     func drop() { _ = self.numbers.stream().toArray() }
 }
 "#,
-        "can suspend/park",
     );
+    assert_eq!(
+        marked,
+        "func drop() { _ = self.numbers.stream().toArray() }"
+    );
+    assert!(notes.contains("`Stream.toArray` may wait"), "{notes}");
 }
 
 #[test]
