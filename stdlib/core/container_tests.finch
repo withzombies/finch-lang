@@ -1,0 +1,158 @@
+// One set of checks for every container, against the array of its items. The types that
+// follow it are items for the other tests of the containers.
+
+// An item that is an object and has all that a container can ask for.
+class Bird {
+    let id: Int
+}
+
+impl Equatable for Bird { func equals(_ other: Bird) -> Bool { self.id == other.id } }
+impl Hashable for Bird { func hash(into hasher: Hasher) { self.id.hash(into: hasher) } }
+impl Comparable for Bird { func compare(to other: Bird) -> Ordering { self.id.compare(to: other.id) } }
+impl Debug for Bird { func debugDescription() -> String { f"Bird {self.id}" } }
+
+// Counts how many of its tokens have ended.
+class Ended {
+    let count: Atomic<Int> = Atomic(0)
+}
+
+class Token {
+    let id: Int
+    let ended: Ended
+}
+
+impl Drop for Token { func drop() { _ = self.ended.count.add(1) } }
+impl Equatable for Token { func equals(_ other: Token) -> Bool { self.id == other.id } }
+impl Hashable for Token { func hash(into hasher: Hasher) { self.id.hash(into: hasher) } }
+impl Comparable for Token { func compare(to other: Token) -> Ordering { self.id.compare(to: other.id) } }
+
+// Numbers that look random and are the same in every run.
+class Dice {
+    var state: Int
+}
+
+impl Dice {
+    func roll(_ sides: Int) -> Int {
+        self.state = (self.state * 48_271) % 2_147_483_647
+        return self.state % sides
+    }
+}
+
+func numberOf(_ n: Int) -> Int { n }
+func textOf(_ n: Int) -> String { f"bird {n}" }
+func birdOf(_ n: Int) -> Bird { Bird(id: n) }
+func nilAtZero(_ n: Int) -> Int? { if n == 0 { nil } else { .some(n) } }
+func optionalOf(_ n: Int) -> Int? { if n % 5 == 0 { nil } else { .some(n) } }
+
+func listOf<T>(_ count: Int, _ make: (Int) -> T) -> [T] {
+    var items: [T] = []
+    for n in 0..<count { items = items.appending(make(n)) }
+    return items
+}
+
+// A container of a program, with only the two parts that it has to write.
+struct Halves<T> {
+    let left: [T] = []
+    let right: [T] = []
+    pub var count: Int { self.left.count + self.right.count }
+}
+
+impl<T> Sequence for Halves<T> {
+    func iter() -> ListCursor<T> { ListCursor(items: self.left + self.right) }
+}
+
+impl<T> Container for Halves<T> {}
+
+// `items` are those of the container in the order of its loop.
+func checkContainer<C: Container>(_ container: C, _ items: [C.Item], _ missing: C.Item)
+    where C.Item: Equatable {
+    #expect(container.count == items.count)
+    #expect(container.isEmpty == items.isEmpty)
+    #expect(container.toArray() == items)
+    var seen: [C.Item] = []
+    for item in container { seen = seen.appending(item) }
+    #expect(seen == items)
+    // The second loop starts at the front again.
+    container.forEach { item in seen = seen.appending(item) }
+    #expect(seen == items + items)
+    let position = container.iter()
+    #expect(position.next() == items.first)
+    #expect(container.iter().next() == items.first)
+
+    #expect(items.allSatisfy { item in container.contains(item) })
+    #expect(!container.contains(missing))
+    #expect(!container.contains(where: { item in item == missing }))
+    #expect(container.first(where: { item in item == missing }) == nil)
+    #expect(container.allSatisfy { item in item != missing })
+    #expect(container.map { item in item } == items)
+    let none: [C.Item] = []
+    #expect(container.reduce(none) { all, item in all + [item] } == items)
+    let kept: [C.Item] = container.filter { item in item != missing }
+    #expect(kept == items)
+    if let middle = items.get(items.count / 2) {
+        #expect(container.contains(where: { item in item == middle }))
+        #expect(!container.allSatisfy { item in item != middle })
+        #expect(container.first(where: { item in item == middle }) == .some(middle))
+        let rest: [C.Item] = container.filter { item in item != middle }
+        #expect(rest == items.filter { item in item != middle })
+        #expect(container.compactMap { item in if item == middle { nil } else { .some(item) } } == rest)
+    }
+}
+
+// The same for one that has no order of its own.
+func checkUnordered<C: Container>(_ container: C, _ items: [C.Item], _ missing: C.Item)
+    where C.Item: Comparable {
+    #expect(container.toArray().sorted() == items.sorted())
+    checkContainer(container, container.toArray(), missing)
+}
+
+func checkContainers<T: Hashable & Comparable>(_ count: Int, _ make: (Int) -> T) {
+    let items = listOf(count, make)
+    let missing = make(count + 1)
+    let pairs = items.map { item in (item, item) }
+    let noPair = (missing, missing)
+
+    checkContainer(items, items, missing)
+    checkContainer(Halves(left: items.prefix(count / 3), right: items.dropFirst(count / 3)), items, missing)
+    checkUnordered(Set.from(items), items, missing)
+    var plain: [T: T] = [:]
+    for item in items { plain[item] = item }
+    checkUnordered(plain, pairs, noPair)
+}
+
+@Test(arguments: [0, 1, 2, 7, 40])
+func everyContainerAgreesWithTheArrayOfItsItems(_ count: Int) {
+    checkContainers(count, numberOf)
+    checkContainers(count, textOf)
+    checkContainers(count, birdOf)
+    checkContainers(count, nilAtZero)
+}
+
+func looksForThree<C: Container>(_ items: C) -> Int where C.Item == Int {
+    var looked = 0
+    _ = items.first(where: { n in
+        looked += 1
+        return n == 3
+    })
+    _ = items.contains(where: { n in
+        looked += 1
+        return n == 3
+    })
+    return looked
+}
+
+@Test
+func aSearchStopsAtTheFirstMatch() {
+    #expect(looksForThree(Halves(left: [1], right: [3, 5, 7])) == 4)
+}
+
+func totalOfTwoTasks<C: Container & Send>(_ items: C) -> Int where C.Item == Int {
+    par let first = items.reduce(0) { sum, n in sum + n }
+    par let second = items.reduce(0) { sum, n in sum + n }
+    return first + second
+}
+
+@Test
+func everyContainerCanGoToOtherTasks() {
+    #expect(totalOfTwoTasks(Halves(left: [1], right: [2, 3])) == 12)
+}

@@ -1,0 +1,36 @@
+// The positions of loops over the collections of this module. A program meets them only
+// if it calls `iter()` and `next()` itself.
+//
+// ```finch
+// import collections
+// func main() {
+//     let line = ["wren", "owl"]
+//     let position = collections.ListCursor(items: line)
+//     precondition(position.next() == .some("wren"))
+//     precondition(position.next() == .some("owl"))
+//     precondition(position.next() == nil && line.count == 2)
+// }
+// ```
+
+/// A position in a list. Task-local, because every step moves it. The collection it
+/// came from can be shared, and each task opens its own. A type of your own can return
+/// one from `iter()`.
+pub class ListCursor<T> {
+    let items: [T]
+    var at: Int = 0
+}
+
+impl<T> ListCursor<T> {
+    /// A position before the first of these items.
+    pub init(items: [T]) {
+        self.items = items
+    }
+}
+
+impl<T> Cursor for ListCursor<T> {
+    func next() -> T? {
+        if self.at >= self.items.count { return nil }
+        self.at += 1
+        return .some(self.items[self.at - 1])
+    }
+}

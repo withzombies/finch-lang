@@ -1,24 +1,99 @@
-// What every container can do. It holds a known number of items and can be read again.
+// What every collection can do. A type writes `iter()` and `count`, and gets the rest.
+// Use `Container` for a function that needs the number of items or reads them twice.
+// `Iterable` is enough for one loop.
 //
 // ```finch
 // import collections
-// func describe<C: Container>(_ items: C) -> String {
-//     if items.isEmpty { "nothing" } else { f"{items.count} items" }
+// func describe<C: Container>(_ items: C) -> String where C.Item == Int {
+//     if items.isEmpty { return "nothing" }
+//     return f"{items.count} items, the largest is {items.reduce(Int.min) { a, b in a.max(b) }}"
 // }
 // func main() {
-//     precondition(describe([3, 1]) == "2 items")
-//     precondition(describe(["owl": 2]) == "1 items")
+//     precondition(describe([3, 1]) == "2 items, the largest is 3")
+//     precondition(describe(Set.from([5])) == "1 items, the largest is 5")
+//     precondition(["owl": 2].contains(where: { entry in entry.1 == 2 }))
 // }
 // ```
 
-/// A sequence that knows how many items it has. A loop can go over it more than once.
+/// A sequence that knows how many items it has and can be read again. Each loop starts
+/// at the first item. A type can replace a method here by a faster one of its own.
+///
+/// The items of a dictionary are pairs of a key and its value.
 pub trait Container: Sequence {
     /// The number of items.
     var count: Int
+
     /// Whether there are no items.
     var isEmpty: Bool { self.count == 0 }
+
+    /// The items in the order of a loop.
+    func toArray() -> [Self.Item] {
+        var items: [Self.Item] = []
+        for item in self { items = items.appending(item) }
+        return items
+    }
+
+    /// Whether an item equals `item`. Looks at one after the other until it finds one.
+    func contains(_ item: Self.Item) -> Bool where Self.Item: Equatable {
+        self.contains(where: { other in other == item })
+    }
+
+    /// Whether `matches` is true for an item. Stops at the first.
+    func contains(where matches: (Self.Item) -> Bool) -> Bool {
+        for item in self { if matches(item) { return true } }
+        return false
+    }
+
+    /// The first item for which `matches` is true, or `nil` if there is none.
+    func first(where matches: (Self.Item) -> Bool) -> Self.Item? {
+        for item in self { if matches(item) { return .some(item) } }
+        return nil
+    }
+
+    /// Whether `matches` is true for every item. It is for no items at all.
+    func allSatisfy(_ matches: (Self.Item) -> Bool) -> Bool {
+        !self.contains(where: { item in !matches(item) })
+    }
+
+    /// Calls `body` with each item.
+    func forEach(_ body: (Self.Item) -> Void) {
+        for item in self { body(item) }
+    }
+
+    /// The results of `transform` for each item.
+    func map<U>(_ transform: (Self.Item) -> U) -> [U] {
+        var results: [U] = []
+        for item in self { results = results.appending(transform(item)) }
+        return results
+    }
+
+    /// The items for which `keep` is true. A type can have a `filter` of its own that
+    /// gives the same type back, as sets and dictionaries do.
+    func filter(_ keep: (Self.Item) -> Bool) -> [Self.Item] {
+        var kept: [Self.Item] = []
+        for item in self { if keep(item) { kept = kept.appending(item) } }
+        return kept
+    }
+
+    /// The results of `transform` that are not `nil`.
+    func compactMap<U>(_ transform: (Self.Item) -> U?) -> [U] {
+        var results: [U] = []
+        for item in self {
+            if let result = transform(item) { results = results.appending(result) }
+        }
+        return results
+    }
+
+    /// Combines `initial` with each item. Without items the result is `initial`.
+    func reduce<Total>(_ initial: Total, _ combine: (Total, Self.Item) -> Total) -> Total {
+        var total = initial
+        for item in self { total = combine(total, item) }
+        return total
+    }
 }
 
 impl<T> Container for [T] {}
-impl<K: Hashable, V> Container for [K: V] {}
+
 impl<T: Hashable> Container for Set<T> {}
+
+impl<K: Hashable, V> Container for [K: V] {}

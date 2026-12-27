@@ -337,3 +337,41 @@ assert(open.last == .some("inner"))
 open = open.removingLast()
 assert(open == ["outer"])
 ```
+
+### What every collection can do
+
+`Container` is the trait for `[T]`, `[K: V]` and
+`Set<T>`. A type writes `iter()` and `count`, and gets `isEmpty`, `toArray`,
+`contains`, `first(where:)`, `allSatisfy`, `forEach`, `map`, `filter`,
+`compactMap` and `reduce`.
+
+```finch
+import collections
+
+struct Shelf { let books: [String] = []; let magazines: [String] = []
+    var count: Int { self.books.count + self.magazines.count }
+}
+impl Sequence for Shelf {
+    func iter() -> collections.ListCursor<String> {
+        return collections.ListCursor(items: self.books + self.magazines)
+    }
+}
+impl collections.Container for Shelf {}
+
+func longest<C: collections.Container>(_ names: C) -> Int where C.Item == String {
+    return names.reduce(0) { best, name in best.max(name.count) }
+}
+
+func main() {
+    let shelf = Shelf(books: ["Birds"], magazines: ["Bridges"])
+    precondition(!shelf.isEmpty && shelf.contains("Birds"))
+    precondition(longest(shelf) == 7 && longest(["owl"]) == 3)
+}
+```
+
+`count` has to stand in the struct, because an `impl` block holds no
+properties. Ask for `Container` if a function needs the number of items or reads
+them twice. For one loop `Iterable` is enough, and it also takes a stream.
+
+All types of this module are ordinary Finch, without help from the compiler. A program
+can write its own in the same way.
