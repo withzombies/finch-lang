@@ -30,6 +30,7 @@ mod boundary;
 mod callbacks;
 mod externs;
 mod finch_call;
+mod plan;
 mod runtime;
 pub(crate) mod service;
 mod status;
