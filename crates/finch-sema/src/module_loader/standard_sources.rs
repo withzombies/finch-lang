@@ -1,11 +1,22 @@
 //! One explicit manifest for imports, embedded code and editor navigation.
+//! A row gives the import name, the module's number, its `ModuleId` constant
+//! and its files. Compiled module metadata holds the number, so never change
+//! or reuse one. A new module takes a free number below `ModuleId::FIRST_USER`.
 //! A source path is relative to `stdlib/` without its `.finch` extension.
 //! Only the files listed here can supply private toolchain declarations.
 
 use super::ModuleId;
 
 macro_rules! standard_modules {
-    ($($name:literal => $id:ident [$($file:literal),* $(,)?]),* $(,)?) => {
+    ($($(#[$doc:meta])* $name:literal = $number:literal => $id:ident [$($file:literal),* $(,)?]),* $(,)?) => {
+        impl ModuleId {
+            $(
+                #[doc = concat!("Reserved module ID for standard library `", $name, "`.\n\n")]
+                $(#[$doc])*
+                pub const $id: Self = Self($number);
+            )*
+        }
+
         /// Standard library import names in canonical module order.
         pub const STDLIB_MODULES: &[(&str, ModuleId)] = &[
             $(($name, ModuleId::$id)),*
@@ -39,8 +50,8 @@ macro_rules! standard_modules {
 }
 
 standard_modules! {
-    "tasks" => STD_TASKS ["tasks/tasks", "tasks/tasks_tests", "tasks/combinable_tests", "tasks/timeout_tests"],
-    "sync" => STD_SYNC [
+    "tasks" = 1 => STD_TASKS ["tasks/tasks", "tasks/tasks_tests", "tasks/combinable_tests", "tasks/timeout_tests"],
+    "sync" = 2 => STD_SYNC [
         "sync/sync",
         "sync/concurrent",
         "sync/turns",
@@ -55,11 +66,14 @@ standard_modules! {
         "sync/cache_random_tests",
         "sync/gate_tests",
     ],
-    "streams" => STD_STREAMS ["streams/streams"],
-    "json" => STD_JSON ["json/json", "json/json_tests"],
-    "path" => STD_PATH ["path/path"],
-    "shlex" => STD_SHLEX ["shlex/shlex"],
-    "io" => STD_IO [
+    "streams" = 3 => STD_STREAMS ["streams/streams"],
+    "json" = 4 => STD_JSON ["json/json", "json/json_tests"],
+    // Number 5 belonged to the retired `Tiny` codec. Keep it unused.
+    /// Lexical operations on POSIX paths.
+    "path" = 45 => STD_PATH ["path/path"],
+    /// Single-command argument splitting, quoting and joining.
+    "shlex" = 46 => STD_SHLEX ["shlex/shlex"],
+    "io" = 6 => STD_IO [
         "io/io",
         "io/io_tests",
         "io/path_and_addr",
@@ -80,9 +94,9 @@ standard_modules! {
         "io/stream_bounds_tests",
         "io/network",
     ],
-    "time" => STD_TIME ["time/duration", "time/elapsed"],
-    "math" => STD_MATH ["core/math", "core/modulus", "core/floating", "core/math_tests"],
-    "strings" => STD_STRINGS [
+    "time" = 7 => STD_TIME ["time/duration", "time/elapsed"],
+    "math" = 8 => STD_MATH ["core/math", "core/modulus", "core/floating", "core/math_tests"],
+    "strings" = 9 => STD_STRINGS [
         "core/strings",
         "core/text_encoding",
         "core/integers",
@@ -90,7 +104,7 @@ standard_modules! {
         "core/strings_tests",
         "core/from_text_tests",
     ],
-    "collections" => STD_COLLECTIONS [
+    "collections" = 10 => STD_COLLECTIONS [
         "core/option_result",
         "core/option_result_tests",
         "core/collections",
@@ -117,8 +131,8 @@ standard_modules! {
         "core/traits",
         "core/traits_tests",
     ],
-    "codec" => STD_CODEC ["codec/codecs", "codec/codecs_tests", "codec/custom_tests", "codec/fields_tests"],
-    "toml" => STD_TOML [
+    "codec" = 11 => STD_CODEC ["codec/codecs", "codec/codecs_tests", "codec/custom_tests", "codec/fields_tests"],
+    "toml" = 12 => STD_TOML [
         "toml/toml",
         "toml/codec",
         "toml/parser",
@@ -131,7 +145,7 @@ standard_modules! {
         "toml/literals_tests",
         "toml/toml_tests",
     ],
-    "asn1" => STD_ASN1 [
+    "asn1" = 13 => STD_ASN1 [
         "asn1/asn1",
         "asn1/tags",
         "asn1/walk",
@@ -141,7 +155,7 @@ standard_modules! {
         "asn1/asn1_tests",
         "asn1/nesting_tests",
     ],
-    "encoding" => STD_ENCODING [
+    "encoding" = 14 => STD_ENCODING [
         "encoding/encoding",
         "encoding/hex",
         "encoding/base64",
@@ -152,7 +166,7 @@ standard_modules! {
         "encoding/conversion_tests",
         "encoding/csv_tests",
     ],
-    "bytes" => STD_BYTES [
+    "bytes" = 15 => STD_BYTES [
         "bytes/bytes",
         "bytes/writer",
         "bytes/reader",
@@ -162,7 +176,7 @@ standard_modules! {
         "bytes/queue_tests",
         "bytes/pack_tests",
     ],
-    "mem" => STD_MEM [
+    "mem" = 16 => STD_MEM [
         "mem/mem",
         "mem/secret",
         "mem/pool",
@@ -171,7 +185,7 @@ standard_modules! {
         "mem/mem_tests",
         "mem/secret_tests",
     ],
-    "iter" => STD_ITER [
+    "iter" = 17 => STD_ITER [
         "iter/iter",
         "iter/pull",
         "iter/arrays",
@@ -180,14 +194,14 @@ standard_modules! {
         "iter/iter_tests",
         "iter/pull_tests",
     ],
-    "ranges" => STD_RANGES ["ranges/ranges", "ranges/views", "ranges/ranges_tests"],
-    "endian" => STD_ENDIAN ["endian/endian"],
-    "random" => STD_RANDOM ["random/random"],
-    "archive" => STD_ARCHIVE ["archive/archive"],
-    "tar" => STD_TAR ["tar/tar"],
-    "zip" => STD_ZIP ["zip/zip", "zip/writer", "zip/directory", "zip/zip_tests", "zip/places_tests"],
-    "uuid" => STD_UUID ["uuid/uuid"],
-    "bignum" => STD_BIGNUM [
+    "ranges" = 50 => STD_RANGES ["ranges/ranges", "ranges/views", "ranges/ranges_tests"],
+    "endian" = 51 => STD_ENDIAN ["endian/endian"],
+    "random" = 52 => STD_RANDOM ["random/random"],
+    "archive" = 56 => STD_ARCHIVE ["archive/archive"],
+    "tar" = 57 => STD_TAR ["tar/tar"],
+    "zip" = 58 => STD_ZIP ["zip/zip", "zip/writer", "zip/directory", "zip/zip_tests", "zip/places_tests"],
+    "uuid" = 53 => STD_UUID ["uuid/uuid"],
+    "bignum" = 18 => STD_BIGNUM [
         "bignum/bignum",
         "bignum/unsigned",
         "bignum/signed",
@@ -197,7 +211,8 @@ standard_modules! {
         "bignum/decimal_tests",
         "bignum/operators_tests",
     ],
-    "decimal" => STD_DECIMAL [
+    /// Exact decimal numbers of up to 28 digits.
+    "decimal" = 61 => STD_DECIMAL [
         "decimal/decimal",
         "decimal/arithmetic",
         "decimal/convert",
@@ -205,8 +220,9 @@ standard_modules! {
         "decimal/limbs",
         "decimal/decimal_tests",
     ],
-    "money" => STD_MONEY ["money/money", "money/currency", "money/shares", "money/money_tests"],
-    "datetime" => STD_DATETIME [
+    /// Amounts of money with their currency.
+    "money" = 62 => STD_MONEY ["money/money", "money/currency", "money/shares", "money/money_tests"],
+    "datetime" = 19 => STD_DATETIME [
         "datetime/datetime",
         "datetime/date",
         "datetime/month",
@@ -223,7 +239,7 @@ standard_modules! {
         "datetime/instant_tests",
         "datetime/zone_tests",
     ],
-    "log" => STD_LOG [
+    "log" = 20 => STD_LOG [
         "log/log",
         "log/records",
         "log/attributes",
@@ -232,7 +248,7 @@ standard_modules! {
         "log/log_tests",
         "log/sinks_tests",
     ],
-    "trace" => STD_TRACE [
+    "trace" = 21 => STD_TRACE [
         "trace/trace",
         "trace/spans",
         "trace/context",
@@ -241,7 +257,7 @@ standard_modules! {
         "trace/trace_tests",
         "trace/exporter_tests",
     ],
-    "fs" => STD_FS [
+    "fs" = 22 => STD_FS [
         "fs/fs",
         "fs/filesystem",
         "fs/os",
@@ -257,8 +273,9 @@ standard_modules! {
         "fs/metadata_tests",
         "fs/root_tests",
     ],
-    "tempfile" => STD_TEMPFILE ["tempfile/tempfile", "tempfile/tempfile_tests"],
-    "testing" => STD_TESTING [
+    "tempfile" = 23 => STD_TEMPFILE ["tempfile/tempfile", "tempfile/tempfile_tests"],
+    /// Checks for tests, and reasons to end or skip one (`import testing`).
+    "testing" = 63 => STD_TESTING [
         "testing/testing",
         "testing/testing_tests",
         "testing/answers",
@@ -268,9 +285,9 @@ standard_modules! {
         "testing/in_place",
         "testing/in_place_tests",
     ],
-    "watch" => STD_WATCH ["watch/watch", "watch/streams", "watch/mock", "watch/watch_tests"],
-    "hash" => STD_HASH ["hash/hash", "hash/fast", "hash/mac", "hash/hash_tests"],
-    "crypto" => STD_CRYPTO [
+    "watch" = 24 => STD_WATCH ["watch/watch", "watch/streams", "watch/mock", "watch/watch_tests"],
+    "hash" = 25 => STD_HASH ["hash/hash", "hash/fast", "hash/mac", "hash/hash_tests"],
+    "crypto" = 26 => STD_CRYPTO [
         "crypto/crypto",
         "crypto/aead",
         "crypto/random",
@@ -280,21 +297,21 @@ standard_modules! {
         "crypto/crypto_tests",
         "crypto/key_tests",
     ],
-    "compress" => STD_COMPRESS [
+    "compress" = 27 => STD_COMPRESS [
         "compress/compress",
         "compress/streaming",
         "compress/codecs",
         "compress/compress_tests",
         "compress/streaming_tests",
     ],
-    "regex" => STD_REGEX [
+    "regex" = 28 => STD_REGEX [
         "regex/regex",
         "regex/builder",
         "regex/matches",
         "regex/regex_tests",
         "regex/builder_tests",
     ],
-    "sqlite" => STD_SQLITE [
+    "sqlite" = 29 => STD_SQLITE [
         "sqlite/sqlite",
         "sqlite/pool",
         "sqlite/read_only",
@@ -320,7 +337,7 @@ standard_modules! {
         "sqlite/file_tests",
         "sqlite/session_tests",
     ],
-    "http" => STD_HTTP [
+    "http" = 30 => STD_HTTP [
         "http/http",
         "http/request",
         "http/upload",
@@ -377,7 +394,7 @@ standard_modules! {
         "http/http2_tests",
         "http/http3_tests",
     ],
-    "redis" => STD_REDIS [
+    "redis" = 31 => STD_REDIS [
         "redis/redis",
         "redis/config",
         "redis/pool",
@@ -403,7 +420,7 @@ standard_modules! {
         "redis/exchange_tests",
         "redis/bytes_tests",
     ],
-    "postgres" => STD_POSTGRES [
+    "postgres" = 32 => STD_POSTGRES [
         "postgres/postgres",
         "postgres/pool",
         "postgres/authentication",
@@ -435,7 +452,8 @@ standard_modules! {
         "postgres/stored_tests",
         "postgres/url_tests",
     ],
-    "connections" => STD_CONNECTIONS [
+    /// Database and protocol connections that tasks share.
+    "connections" = 60 => STD_CONNECTIONS [
         "connections/connections",
         "connections/turns",
         "connections/link",
@@ -460,7 +478,8 @@ standard_modules! {
         "connections/tls_tests",
         "connections/url_tests",
     ],
-    "pubsub" => STD_PUBSUB [
+    /// Listening to the messages of a server.
+    "pubsub" = 47 => STD_PUBSUB [
         "pubsub/pubsub",
         "pubsub/inbox",
         "pubsub/server",
@@ -472,7 +491,7 @@ standard_modules! {
         "pubsub/channels_tests",
         "pubsub/churn_tests",
     ],
-    "sql" => STD_SQL [
+    "sql" = 33 => STD_SQL [
         "sql/sql",
         "sql/violation",
         "sql/insert_rows",
@@ -495,7 +514,7 @@ standard_modules! {
         "sql/row_stream_tests",
         "sql/insert_rows_tests",
     ],
-    "mysql" => STD_MYSQL [
+    "mysql" = 34 => STD_MYSQL [
         "mysql/mysql",
         "mysql/config",
         "mysql/pool",
@@ -529,7 +548,7 @@ standard_modules! {
         "mysql/length_tests",
         "mysql/failure_tests",
     ],
-    "tls" => STD_TLS [
+    "tls" = 35 => STD_TLS [
         "tls/tls",
         "tls/config",
         "tls/stream",
@@ -546,7 +565,7 @@ standard_modules! {
         "tls/ending_tests",
         "tls/end_point_tests",
     ],
-    "process" => STD_PROCESS [
+    "process" = 36 => STD_PROCESS [
         "process/process",
         "process/command",
         "process/output",
@@ -558,13 +577,15 @@ standard_modules! {
         "process/process_tests",
         "process/pipeline_tests",
     ],
-    "uri" => STD_URI ["uri/uri", "uri/paths", "uri/percent", "uri/parser", "uri/uri_tests"],
-    "cli" => STD_CLI ["cli/cli", "cli/arguments", "cli/cli_tests"],
-    "fmt" => STD_FMT ["fmt/fmt"],
-    "term" => STD_TERM ["term/term", "term/style", "term/layout", "term/term_tests"],
-    "bits" => STD_BITS ["bits/bits"],
-    "ip" => STD_IP ["ip/ip"],
-    "websocket" => STD_WEBSOCKET [
+    "uri" = 37 => STD_URI ["uri/uri", "uri/paths", "uri/percent", "uri/parser", "uri/uri_tests"],
+    "cli" = 38 => STD_CLI ["cli/cli", "cli/arguments", "cli/cli_tests"],
+    "fmt" = 39 => STD_FMT ["fmt/fmt"],
+    "term" = 40 => STD_TERM ["term/term", "term/style", "term/layout", "term/term_tests"],
+    /// Bit operations on machine integers.
+    "bits" = 42 => STD_BITS ["bits/bits"],
+    /// Immutable numeric IP addresses, prefixes and socket endpoints.
+    "ip" = 43 => STD_IP ["ip/ip"],
+    "websocket" = 59 => STD_WEBSOCKET [
         "websocket/websocket",
         "websocket/handshake",
         "websocket/connection",
@@ -577,7 +598,8 @@ standard_modules! {
         "websocket/slow_tests",
         "websocket/reference_tests",
     ],
-    "dns" => STD_DNS [
+    /// System name service and explicit DNS queries.
+    "dns" = 44 => STD_DNS [
         "dns/dns",
         "dns/wire",
         "dns/transport",

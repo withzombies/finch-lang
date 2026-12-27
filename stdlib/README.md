@@ -101,6 +101,8 @@ target/release/finchc test stdlib/regex/ --release --runtime-lib target/release/
 
 When adding a file, register its path once under the correct import in
 [standard_sources.rs](../crates/finch-sema/src/module_loader/standard_sources.rs).
+A new module takes a new row there, with an unused number below
+`ModuleId::FIRST_USER`. Never change or reuse a number.
 Rebuild the compiler and runtime together after changing this list. If a
 directory contains an unlisted file, Finch withholds private runtime
 declarations from the entire directory. An E0205 diagnostic points to

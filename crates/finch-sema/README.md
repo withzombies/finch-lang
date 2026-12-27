@@ -11,7 +11,7 @@ The editor and batch compiler share `analyze_loaded_package`.
 
 | Question | Start here |
 | --- | --- |
-| How does a standard module become available? | [Embedded source list](src/module_loader/standard_sources.rs) |
+| How does a standard module become available? | [Embedded source list](src/module_loader/standard_sources.rs), one row for its import name, reserved number and files |
 | Which files on disk form a module? | [Directory discovery](src/module_loader/directory.rs) |
 | What does a Rust binding or another package tell the checker? | [External summaries](src/module_loader/summary.rs) |
 | When may a file use the library's private declarations? | [Toolchain sources](src/module_loader/toolchain.rs) |

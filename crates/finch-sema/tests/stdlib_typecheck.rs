@@ -1587,3 +1587,84 @@ func main() { print(View(size: 3).any { n in n == 3 }) }"#;
     assert_eq!(out.source_map.snippet(span), Some("any"), "{error:?}");
     assert_ok("import ranges\nfunc main() { print([1, 3].view().any { n in n == 3 }) }");
 }
+
+/// Compiled module metadata holds these numbers. Add a line for a new module,
+/// and never change or reuse a number.
+#[test]
+fn standard_module_numbers_stay_fixed() {
+    use finch_sema::{ids::ModuleId, module_loader::STDLIB_MODULES};
+
+    const NUMBERS: &[(&str, u32)] = &[
+        ("tasks", 1),
+        ("sync", 2),
+        ("streams", 3),
+        ("json", 4),
+        ("io", 6),
+        ("time", 7),
+        ("math", 8),
+        ("strings", 9),
+        ("collections", 10),
+        ("codec", 11),
+        ("toml", 12),
+        ("asn1", 13),
+        ("encoding", 14),
+        ("bytes", 15),
+        ("mem", 16),
+        ("iter", 17),
+        ("bignum", 18),
+        ("datetime", 19),
+        ("log", 20),
+        ("trace", 21),
+        ("fs", 22),
+        ("tempfile", 23),
+        ("watch", 24),
+        ("hash", 25),
+        ("crypto", 26),
+        ("compress", 27),
+        ("regex", 28),
+        ("sqlite", 29),
+        ("http", 30),
+        ("redis", 31),
+        ("postgres", 32),
+        ("sql", 33),
+        ("mysql", 34),
+        ("tls", 35),
+        ("process", 36),
+        ("uri", 37),
+        ("cli", 38),
+        ("fmt", 39),
+        ("term", 40),
+        ("bits", 42),
+        ("ip", 43),
+        ("dns", 44),
+        ("path", 45),
+        ("shlex", 46),
+        ("pubsub", 47),
+        ("ranges", 50),
+        ("endian", 51),
+        ("random", 52),
+        ("uuid", 53),
+        ("archive", 56),
+        ("tar", 57),
+        ("zip", 58),
+        ("websocket", 59),
+        ("connections", 60),
+        ("decimal", 61),
+        ("money", 62),
+        ("testing", 63),
+    ];
+    let mut declared: Vec<(&str, u32)> = STDLIB_MODULES
+        .iter()
+        .map(|&(name, id)| (name, id.raw()))
+        .collect();
+    declared.sort_by_key(|&(_, number)| number);
+    assert_eq!(declared, NUMBERS);
+    for pair in declared.windows(2) {
+        assert_ne!(pair[0].1, pair[1].1, "{pair:?} share a number");
+    }
+    for (name, number) in declared {
+        assert_ne!(number, ModuleId::PRELUDE.raw(), "{name}");
+        assert_ne!(number, 5, "{name} takes the retired number");
+        assert!(number < ModuleId::FIRST_USER, "{name}");
+    }
+}
