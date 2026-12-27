@@ -87,6 +87,7 @@ codes! {
     E0206, "Standard library sources are outside the compiler's checkout.";
     E0207, "A declaration that exists only for tests is used outside tests.";
     E0208, "A test file adds something to a type that only its module may give it.";
+    E0209, "A declaration, generic parameter or import has the name of a built-in type.";
     E0210, "Two types or traits have the same name.";
     E0211, "Two generic parameters have the same name.";
     E0212, "A name used as a trait is not a trait.";
