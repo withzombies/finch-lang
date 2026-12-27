@@ -66,7 +66,7 @@ callback from Finch.
 | `collections/array_par.rs`, `table.rs` | `map`, `sort`, `==`, `hash` | none |
 | `sync/service.rs`, `service/typed.rs` | startup and `call` | none. The owner task runs them |
 | `sync/mutex.rs`, `semaphore.rs`, `actor/` | `withLock`, `withPermit`, methods | none. The task holds the runtime's own lock |
-| `sync/channel.rs`, `scope/` | none | — |
+| `scope/` | none | — |
 | `arc/` | `Drop` hooks and generated visitors | short. They cannot wait |
 | `batteries_sys/` for SQLite, regex, TLS and `watch` | none | — |
 
