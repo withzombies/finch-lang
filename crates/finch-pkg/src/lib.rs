@@ -42,6 +42,7 @@ pub use linker::{
     ResolvedRustBinding, TargetFilter, build_single_binary, build_workspace_packages,
     check_workspace_packages,
 };
+use linker::{assemble_binary_package_input, assemble_library_package_input};
 pub use lint_cmd::{LintCmdError, LintOptions, LintOutcome, print_lint_outcome, run_lint};
 pub use manifest::{
     MANIFEST_FILE_NAME, ManifestError, RawManifest, find_enclosing_workspace,
@@ -121,6 +122,49 @@ impl fmt::Display for AppError {
 }
 
 impl std::error::Error for AppError {}
+
+/// The manifest that `path` names: a `finch.toml`, or a directory with one.
+fn manifest_of(path: &Path) -> Option<PathBuf> {
+    let manifest = if path.is_dir() {
+        path.join(MANIFEST_FILE_NAME)
+    } else {
+        path.to_path_buf()
+    };
+    let named = manifest.file_name().and_then(|name| name.to_str()) == Some(MANIFEST_FILE_NAME);
+    (named && manifest.is_file()).then_some(manifest)
+}
+
+/// Interpret the binary of a package, or its tests, with the dependencies
+/// that `finch build` and `finch test` resolve: paths, the workspace's and
+/// those from a repository.
+fn interpret_package(
+    manifest: &Path,
+    args: &finchc::interpret::InterpretArgs,
+    color: ColorMode,
+) -> Result<i32, AppError> {
+    let folder = manifest.parent().unwrap_or_else(|| Path::new("."));
+    let mut ws = Workspace::discover(folder, Some(manifest), None, online(false))?;
+    let graph = finchc::interpret::product(args).graph();
+    if args.test {
+        let selected = ws.select_packages(None, false)?;
+        ws = ws.with_dev_dependencies(&selected)?;
+    }
+    let mut rust_cache = std::collections::BTreeMap::new();
+    let (input, _) = match ws.resolve_run_target(None, None) {
+        Ok((pkg, bin)) => assemble_binary_package_input(&ws, pkg, bin, &mut rust_cache, graph)?,
+        // A library has tests to run, and without `--test` the check for
+        // `main` says what is missing.
+        Err(WorkspaceError::NoBinaryTarget { package }) if ws.packages.contains_key(&package) => {
+            let pkg = ws.package(&package)?;
+            assemble_library_package_input(&ws, pkg, &mut rust_cache, graph)?
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let name = input.package_name.clone();
+    Ok(finchc::interpret::execute_loaded(
+        &input, ws.target, name, args, color,
+    )?)
+}
 
 fn online(offline: bool) -> SourceAccess {
     if offline {
@@ -303,8 +347,15 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             Ok(i32::from(!passed))
         }
         Command::Interpret(mut args) => {
-            args.path = Some(cwd.join(args.path.unwrap_or_else(|| "finch.toml".into())));
-            Ok(finchc::interpret::execute(&args, color)?)
+            let path = cwd.join(args.path.take().unwrap_or_else(|| "finch.toml".into()));
+            match manifest_of(&path) {
+                Some(manifest) => interpret_package(&manifest, &args, color),
+                // A single file, or a directory of sources without a manifest.
+                None => {
+                    args.path = Some(path);
+                    Ok(finchc::interpret::execute(&args, color)?)
+                }
+            }
         }
         Command::Doctest(mut args) => {
             args.options.path = args.options.path.map(|path| cwd.join(path));

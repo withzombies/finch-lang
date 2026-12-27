@@ -8,7 +8,7 @@ use finch_codegen::{
 };
 use finch_diagnostics::{Diagnostic, DiagnosticBag, SourceMap, Span};
 use finch_mir::{Borrow, LowerOptions, VerifiedModule, lower_typed_package};
-use finch_sema::SemaOutput;
+use finch_sema::{ImportGraph, SemaOutput};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Product {
@@ -66,6 +66,25 @@ pub(crate) fn require_entry(mut sema: SemaOutput) -> Result<SemaOutput, Lowering
 }
 
 impl Product {
+    /// Only a test build reads `@Test` imports and `*_tests.finch` files.
+    pub fn graph(self) -> ImportGraph {
+        match self {
+            Self::Tests => ImportGraph::Tests,
+            Self::Library | Self::Binary => ImportGraph::Production,
+        }
+    }
+
+    /// The lowering of a native build. The interpreter starts from the same
+    /// options and changes what a comparison needs.
+    pub fn lower_options(self, release: bool) -> LowerOptions {
+        LowerOptions {
+            debug_assertions: !release,
+            optimize: release,
+            borrow: Borrow::All,
+            test_mode: self == Self::Tests,
+        }
+    }
+
     /// Test builds synthesize a harness in place of `main`. Only library
     /// objects omit the native entry point.
     pub fn lower(
@@ -79,12 +98,7 @@ impl Product {
         } else {
             sema
         };
-        let lower = LowerOptions {
-            debug_assertions: !release,
-            optimize: release,
-            borrow: Borrow::All,
-            test_mode: self == Self::Tests,
-        };
+        let lower = self.lower_options(release);
         let mir = match lower_typed_package(&sema.package, &lower) {
             Ok(module) => module,
             Err(diagnostics) => {
@@ -141,6 +155,26 @@ mod tests {
     use finch_codegen::compile_module;
     use finch_sema::ImportGraph;
     use std::num::NonZeroUsize;
+
+    #[test]
+    fn a_product_and_a_profile_decide_the_lowering_and_the_import_graph() {
+        for product in [Product::Library, Product::Binary, Product::Tests] {
+            let tests = product == Product::Tests;
+            let graph = if tests {
+                ImportGraph::Tests
+            } else {
+                ImportGraph::Production
+            };
+            assert_eq!(product.graph(), graph);
+            for release in [false, true] {
+                let options = product.lower_options(release);
+                assert_eq!(options.debug_assertions, !release);
+                assert_eq!(options.optimize, release);
+                assert_eq!(options.borrow, Borrow::All);
+                assert_eq!(options.test_mode, tests);
+            }
+        }
+    }
 
     #[test]
     fn verified_and_raw_emission_agree_until_a_caller_changes_mir()

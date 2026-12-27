@@ -16,8 +16,8 @@ use std::process::Command;
 
 use finch_abi::{ABI_VERSION, SupportedTarget};
 use finch_bindgen::rust_lock::{RUST_LOCK_FILE_NAME, lock_wrappers};
-use finch_bindgen::{BindgenError, CargoPolicy, RustImport, build_generated_wrapper_staticlib};
-use finch_codegen::{CodegenError, LinkError, LinkOptions};
+use finch_bindgen::{BindgenError, CargoPolicy, RustImport};
+use finch_codegen::{CodegenError, LinkError};
 use finch_diagnostics::ColorMode;
 use finch_sema::{
     ExternalModuleSummary, ImportGraph, ModuleInput, ModuleSummary, PackageInput, PackedModule,
@@ -25,7 +25,7 @@ use finch_sema::{
 };
 pub use finchc::ResolvedRustDep as ResolvedRustBinding;
 use finchc::backend::{LoweringError, Product as BackendProduct};
-use finchc::{DriverError, RuntimeLocateError, RuntimeSearchConfig, locate_runtime_lib};
+use finchc::{DriverError, RuntimeLocateError};
 use serde::{Deserialize, Serialize};
 
 use crate::packed;
@@ -332,58 +332,6 @@ pub fn build_single_binary(
     session.build_binary(pkg, bin)
 }
 
-/// Resolve the same runtime and companions for a production or test binary.
-/// Cache entries live for one command. The next invocation asks Cargo to
-/// check the whole Rust dependency graph, even on a Finch cache hit.
-#[derive(Default)]
-pub(crate) struct NativeLibraries {
-    runtime: Option<PathBuf>,
-    wrappers: BTreeMap<(String, u64, String), PathBuf>,
-}
-
-impl NativeLibraries {
-    pub(crate) fn link_options(
-        &mut self,
-        ws: &Workspace,
-        config: &BuildConfig,
-        output: &Path,
-        bindings: &[ResolvedRustBinding],
-    ) -> Result<LinkOptions, BuildError> {
-        let runtime = match &self.runtime {
-            Some(path) => path,
-            None => self
-                .runtime
-                .insert(locate_runtime_lib(&RuntimeSearchConfig {
-                    target: Some(ws.target),
-                    explicit_path: config.runtime_lib.clone(),
-                    release: config.release,
-                    allow_cargo_build: true,
-                    ..Default::default()
-                })?),
-        };
-        let mut options = LinkOptions::new(ws.target, output).with_runtime_lib(runtime);
-        for dep in bindings {
-            let archive = match self.wrappers.entry((
-                dep.package_name.clone(),
-                dep.binding.summary.fingerprint,
-                dep.binding.shim_crate.cargo_toml.clone(),
-            )) {
-                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(build_generated_wrapper_staticlib(
-                        &dep.binding,
-                        ws.target,
-                        &ws.cache_dir,
-                        config.release,
-                    )?)
-                }
-            };
-            options.extra_libs.push(archive.clone());
-        }
-        Ok(options)
-    }
-}
-
 struct BuildSession<'a> {
     ws: &'a Workspace,
     config: &'a BuildConfig,
@@ -599,13 +547,7 @@ pub fn run_sema_checked(
     graph: ImportGraph,
 ) -> Result<SemaOutput, BuildError> {
     let sema = check_package_for(pkg_input, SemaConfig { target }, graph);
-    if !sema.is_ok() {
-        return Err(BuildError::Driver(DriverError::Diagnostics {
-            source_map: sema.source_map,
-            diagnostics: sema.diagnostics,
-        }));
-    }
-    Ok(sema)
+    Ok(finchc::driver::require_ok(sema)?)
 }
 
 /// Assembles a [`PackageInput`] for a library package + its transitive Finch and `[rust.*]` deps.

@@ -98,13 +98,11 @@ pub fn run_doctests(opts: &DoctestOptions, color: ColorMode) -> Result<DoctestRe
     let files = discover_markdown_files(opts.path.as_deref())?;
 
     let programs = if opts.run {
-        let runtime = locate_runtime_lib(&RuntimeSearchConfig {
-            target: Some(target),
-            explicit_path: opts.runtime_lib.clone(),
-            release: opts.release,
-            allow_cargo_build: true,
-            ..Default::default()
-        })?;
+        let runtime = locate_runtime_lib(&RuntimeSearchConfig::for_build(
+            target,
+            opts.runtime_lib.as_deref(),
+            opts.release,
+        ))?;
         Some(Programs {
             runtime,
             folder: ScopedDir::create()?,

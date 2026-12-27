@@ -26,6 +26,7 @@ pub mod fsutil;
 pub mod hash_seed;
 pub mod interpret;
 pub mod live;
+pub mod native_libraries;
 pub mod project;
 pub mod runtime_locator;
 pub mod scaffold;
@@ -51,6 +52,7 @@ pub use driver::{
 pub use finch_abi::SupportedTarget;
 pub use finch_bindgen::ResolvedRustDep;
 pub use finch_diagnostics::{ColorMode, DiagnosticBag, SourceMap};
+pub use native_libraries::NativeLibraries;
 pub use project::{LoadedProject, ProjectError, ProjectKind, load_project};
 pub use runtime_locator::{
     FINCH_ALLOW_OTHER_RUNTIME_ENV, FINCH_RT_LIB_ENV, RUNTIME_LIB_NAME, RUNTIME_SOURCES,

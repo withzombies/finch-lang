@@ -11,9 +11,10 @@ use std::sync::{Mutex, PoisonError};
 
 use finch_codegen::{LinkOptions, packed_symbols};
 use finch_sema::PackageInput;
+use finchc::NativeLibraries;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::{BuildConfig, BuildError, NativeLibraries, ResolvedRustBinding, files, fingerprint};
+use super::{BuildConfig, BuildError, ResolvedRustBinding, files, fingerprint};
 use crate::packed::{self, Names, PackedFolder};
 use crate::workspace::Workspace;
 
@@ -254,7 +255,14 @@ impl<'a> Programs<'a> {
     fn prepare_link(&self, plan: &Plan<'_>, packed: Vec<PackedFolder>) -> Result<Link, BuildError> {
         // Cargo builds a library once. Whoever comes second needs the same one.
         let mut native = self.native.lock().unwrap_or_else(PoisonError::into_inner);
-        let options = native.link_options(self.ws, self.config, &plan.output, plan.bindings)?;
+        let options = native.link_options(
+            self.ws.target,
+            self.config.release,
+            self.config.runtime_lib.as_deref(),
+            &self.ws.cache_dir,
+            &plan.output,
+            plan.bindings,
+        )?;
         drop(native);
         let inputs = fingerprint::binary(&options, &packed)?;
         Ok(Link {

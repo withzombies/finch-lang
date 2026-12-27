@@ -1,13 +1,15 @@
 //! The two Finch CLIs share one interpreter command. Check source once,
 //! then lower each requested optimization profile from the same typed HIR.
+use finch_abi::SupportedTarget;
 use finch_diagnostics::{ColorMode, Diagnostic, DiagnosticEmitter, SourceMap};
 use finch_interp::{Execution, Failure, FailureKind, Options, Stats};
-use finch_mir::{Borrow, LowerOptions, lower_typed_package};
-use finch_sema::ImportGraph;
+use finch_mir::{Borrow, lower_typed_package};
+use finch_sema::{PackageInput, SemaConfig, check_package_for};
 use std::path::PathBuf;
 
 use crate::args::{ArgError, Args, Parsed};
-use crate::driver::{DriverError, check_loaded_project, report_warnings};
+use crate::backend::Product;
+use crate::driver::{DriverError, report_warnings, require_ok};
 use crate::project::load_project_for;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -80,18 +82,38 @@ pub fn parse(args: &[String]) -> Parsed<InterpretArgs> {
     Ok(Some(out))
 }
 
+/// What `args` interprets: the test harness or the program.
+pub fn product(args: &InterpretArgs) -> Product {
+    if args.test {
+        Product::Tests
+    } else {
+        Product::Binary
+    }
+}
+
+/// Load a file, a directory or a package with the loader of `finchc`.
 pub fn execute(args: &InterpretArgs, color: ColorMode) -> Result<i32, DriverError> {
-    let graph = if args.test {
-        ImportGraph::Tests
-    } else {
-        ImportGraph::Production
-    };
-    let project = load_project_for(args.path.as_deref(), None, graph)?;
-    let checked = check_loaded_project(&project, graph)?;
+    let project = load_project_for(args.path.as_deref(), None, product(args).graph())?;
+    let name = project.package_input.package_name.clone();
+    execute_loaded(&project.package_input, project.target, name, args, color)
+}
+
+/// Check and run a package that the caller has loaded for the import graph
+/// of `product(args)`. `package_name` is the program's first argument.
+pub fn execute_loaded(
+    package_input: &PackageInput,
+    target: SupportedTarget,
+    package_name: String,
+    args: &InterpretArgs,
+    color: ColorMode,
+) -> Result<i32, DriverError> {
+    let product = product(args);
+    let config = SemaConfig { target };
+    let checked = require_ok(check_package_for(package_input, config, product.graph()))?;
     let mut sema = if args.test {
-        checked.sema
+        checked
     } else {
-        crate::backend::require_entry(checked.sema)?
+        crate::backend::require_entry(checked)?
     };
     report_warnings(&sema, color);
     if let Some(pattern) = &args.filter {
@@ -113,22 +135,17 @@ pub fn execute(args: &InterpretArgs, color: ColorMode) -> Result<i32, DriverErro
     if args.trace {
         options.trace_depth = 32;
     }
-    options.argv = vec![checked.package_name];
+    options.argv = vec![package_name];
     options.argv.extend(args.argv.iter().cloned());
 
     let run = |optimize: bool| -> Result<Execution, DriverError> {
-        let mode = LowerOptions {
-            debug_assertions: !args.release,
-            optimize,
-            // The baseline of a comparison counts every reference, so that a
-            // comparison checks lending too.
-            borrow: if args.compare && !optimize {
-                Borrow::Off
-            } else {
-                Borrow::All
-            },
-            test_mode: args.test,
-        };
+        let mut mode = product.lower_options(args.release);
+        mode.optimize = optimize;
+        // The baseline of a comparison counts every reference, so that a
+        // comparison checks lending too.
+        if args.compare && !optimize {
+            mode.borrow = Borrow::Off;
+        }
         let mir = lower_typed_package(&sema.package, &mode).map_err(|diagnostics| {
             DriverError::MirLowering {
                 source_map: sema.source_map.clone(),

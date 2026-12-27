@@ -212,6 +212,24 @@ fn a_package_from_a_repository_builds_from_the_lock_alone() {
     world.ok(&["clean"]);
 }
 
+/// The interpreter loads a package as `finch build` does. It once used the
+/// loader of `finchc`, which refuses `from` and said to use `finch`.
+#[test]
+fn the_interpreter_runs_a_package_from_a_repository() {
+    let world = World::new();
+    let rev = world.birds();
+    world.app(&(GREET.to_owned() + &world.source("birds", "birds", &rev)));
+    world.fails(&["interpret"], &["run `finch fetch`"]);
+    world.ok(&["fetch"]);
+    let output = world.finch(&["interpret"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(output.stdout, b"tweet!\n");
+    assert!(output.stderr.is_empty(), "{}", text(&output));
+    let compared = world.finch(&["interpret", "--compare", "finch.toml"]);
+    assert_eq!(compared.stdout, b"tweet!\n", "{}", text(&compared));
+    assert!(!world.path("app/target").exists());
+}
+
 #[test]
 fn a_new_commit_needs_a_new_fetch() {
     let world = World::new();

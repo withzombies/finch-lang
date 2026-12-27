@@ -65,6 +65,21 @@ pub struct RuntimeSearchConfig {
     pub allow_cargo_build: bool,
 }
 
+impl RuntimeSearchConfig {
+    /// The lookup of a command that links: for `target`, with the path of
+    /// `--runtime-lib` if one was given, and free to build the runtime in a
+    /// Finch checkout.
+    pub fn for_build(target: SupportedTarget, explicit_path: Option<&Path>, release: bool) -> Self {
+        Self {
+            target: Some(target),
+            explicit_path: explicit_path.map(Path::to_path_buf),
+            release,
+            allow_cargo_build: true,
+            ..Self::default()
+        }
+    }
+}
+
 /// Errors produced while locating or building `libfinch_rt.a`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeLocateError {
@@ -475,6 +490,26 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn a_build_names_its_target_and_profile_and_may_build_the_runtime() {
+        let explicit = Path::new("lib/libfinch_rt.a");
+        for (target, path, release) in [
+            (SupportedTarget::LinuxX64, Some(explicit), true),
+            (SupportedTarget::MacOsArm64, None, false),
+        ] {
+            let config = RuntimeSearchConfig::for_build(target, path, release);
+            assert_eq!(config.target, Some(target));
+            assert_eq!(config.explicit_path.as_deref(), path);
+            assert_eq!(config.release, release);
+            assert!(config.allow_cargo_build);
+            // Everything else reads the process, as a plain lookup does.
+            assert!(config.env_override.is_none() && config.exe_path_override.is_none());
+            assert!(config.workspace_search_start.is_none());
+            assert!(config.source_checkout_override.is_none());
+            assert!(config.sources_override.is_none() && config.allow_other_sources.is_none());
+        }
+    }
 
     #[test]
     fn explicit_missing_runtime_lib_returns_clean_error_without_fallback() {

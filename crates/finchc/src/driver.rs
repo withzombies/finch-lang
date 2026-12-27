@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use finch_abi::SupportedTarget;
-use finch_bindgen::{BindgenError, build_generated_wrapper_staticlib};
+use finch_bindgen::BindgenError;
 use finch_codegen::{
     CodegenError, LinkError, LinkOptions, LinkedExecutable, compile_verified, link_objects,
 };
@@ -37,8 +37,9 @@ use crate::cli::{
     TestArgs,
 };
 use crate::live::ScopedDir;
+use crate::native_libraries::NativeLibraries;
 use crate::project::{LoadedProject, ProjectError, ProjectKind, load_project, load_project_for};
-use crate::runtime_locator::{RuntimeLocateError, RuntimeSearchConfig, locate_runtime_lib};
+use crate::runtime_locator::RuntimeLocateError;
 use crate::scaffold::ScaffoldError;
 use crate::testing::TestCase;
 
@@ -375,11 +376,12 @@ fn build_filtered(
     filters: &[String],
     color: ColorMode,
 ) -> Result<BuildOutcome, DriverError> {
-    let graph = if test_mode {
-        ImportGraph::Tests
+    let product = if test_mode {
+        Product::Tests
     } else {
-        ImportGraph::Production
+        Product::Binary
     };
+    let graph = product.graph();
     let project = load_project_for(args.path.as_deref(), args.target.as_deref(), graph)?;
     let mut checked = check_loaded_project(&project, graph)?;
     report_warnings(&checked.sema, color);
@@ -397,46 +399,23 @@ fn build_filtered(
         }));
     }
 
-    let product = if test_mode {
-        Product::Tests
-    } else {
-        Product::Binary
-    };
     let compiled_obj = product
         .lower(checked.sema, project.target, args.release)?
         .emit()?;
 
-    // Locate `libfinch_rt.a`.
-    let runtime_lib = locate_runtime_lib(&RuntimeSearchConfig {
-        target: Some(project.target),
-        explicit_path: args.runtime_lib.clone(),
-        release: args.release,
-        allow_cargo_build: true,
-        ..Default::default()
-    })?;
-
-    // Compile any `[rust.*]` companion wrapper `staticlib` crates in `.finch-cache/`.
-    let cache_dir = project.effective_cache_dir();
-    let mut rust_archives = Vec::with_capacity(project.rust_deps.len());
-    for rust_dep in &project.rust_deps {
-        let archive = build_generated_wrapper_staticlib(
-            &rust_dep.binding,
-            project.target,
-            &cache_dir,
-            args.release,
-        )?;
-        rust_archives.push(archive);
-    }
-
-    // Determine output path & optional preserved `.o` path.
+    // Only now locate `libfinch_rt.a` and compile the `[rust.*]` companion
+    // wrapper crates in `.finch-cache/`: a lowering error comes first.
     let output_path = output
         .path
         .map_or_else(|| project.default_output_path(), Path::to_path_buf);
-    let mut link_opts =
-        LinkOptions::new(project.target, &output_path).with_runtime_lib(&runtime_lib);
-    for archive in &rust_archives {
-        link_opts = link_opts.with_extra_lib(archive);
-    }
+    let mut link_opts = NativeLibraries::default().link_options(
+        project.target,
+        args.release,
+        args.runtime_lib.as_deref(),
+        &project.effective_cache_dir(),
+        &output_path,
+        &project.rust_deps,
+    )?;
     if output.keep_obj {
         let obj_path = keep_object_path(&output_path);
         link_opts = link_opts.with_keep_object(obj_path);
@@ -598,17 +577,22 @@ pub(crate) fn check_loaded_project(
     let config = SemaConfig {
         target: project.target,
     };
-    let sema = check_package_for(&project.package_input, config, graph);
-    if !sema.is_ok() {
-        return Err(DriverError::Diagnostics {
-            source_map: sema.source_map,
-            diagnostics: sema.diagnostics,
-        });
-    }
     Ok(CheckOutcome {
         target: project.target,
         package_name: project.package_input.package_name.clone(),
-        sema,
+        sema: require_ok(check_package_for(&project.package_input, config, graph))?,
+    })
+}
+
+/// The checked package, or its diagnostics as the error of the command.
+/// Warnings stay in the output for the caller to print.
+pub fn require_ok(sema: SemaOutput) -> Result<SemaOutput, DriverError> {
+    if sema.is_ok() {
+        return Ok(sema);
+    }
+    Err(DriverError::Diagnostics {
+        source_map: sema.source_map,
+        diagnostics: sema.diagnostics,
     })
 }
 

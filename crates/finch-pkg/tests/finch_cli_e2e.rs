@@ -786,6 +786,86 @@ func here() { #expect(1 + 1 == 2) }
     assert!(!root.join("target/debug/sample").exists());
 }
 
+/// The interpreter resolves a package as `finch build` does. The loader of
+/// `finchc` reads only `path` dependencies and refused this one.
+#[test]
+fn interpret_resolves_a_dependency_of_the_workspace() {
+    let tmp = TempDir::new().expect("tempdir");
+    let write = |path: &str, text: &str| {
+        let path = tmp.path().join(path);
+        fs::create_dir_all(path.parent().expect("parent")).expect("make parents");
+        fs::write(path, text).expect("write file");
+    };
+    let package = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n");
+    write(
+        "finch.toml",
+        "[workspace]\nmembers = [\"app\", \"words\"]\n[workspace.dependencies]\nwords = { path = \"words\" }\n",
+    );
+    write("words/finch.toml", &package("words"));
+    write(
+        "words/src/lib.finch",
+        "pub func word() -> String { \"tweet\" }\n",
+    );
+    write(
+        "app/finch.toml",
+        &format!(
+            "{}[dependencies]\nwords = {{ workspace = true }}\n",
+            package("app")
+        ),
+    );
+    write(
+        "app/src/main.finch",
+        "import words\nfunc main() { print(words.word()) }\n@Test\nfunc says() { #expect(words.word() == \"tweet\") }\n",
+    );
+    let app = tmp.path().join("app");
+    for args in [&["interpret"][..], &["interpret", "--compare"]] {
+        let program = run_finch(&app, args);
+        assert_ok(&program, "interpret with a workspace dependency");
+        assert_eq!(program.stdout, b"tweet\n");
+        assert!(program.stderr.is_empty(), "{program:?}");
+    }
+    // The manifest and its directory name the same package from elsewhere.
+    for path in ["app", "app/finch.toml"] {
+        let program = run_finch(tmp.path(), &["interpret", path]);
+        assert_ok(&program, path);
+        assert_eq!(program.stdout, b"tweet\n");
+    }
+    let tests = run_finch(&app, &["interpret", "--test"]);
+    assert_ok(&tests, "interpret tests with a workspace dependency");
+    assert!(String::from_utf8_lossy(&tests.stdout).contains("test says ..."));
+    assert!(!tmp.path().join("target").exists());
+}
+
+/// A library has no `main` to run but its tests can be interpreted, and a
+/// file or a directory without a manifest still goes to the plain loader.
+#[test]
+fn interpret_runs_the_tests_of_a_library_and_a_file_without_a_manifest() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    write_sample_package(
+        root,
+        "lib.finch",
+        "pub func two() -> Int { 2 }\n@Test\nfunc counts() { #expect(two() == 2) }\n",
+    );
+    let tests = run_finch(root, &["interpret", "--test"]);
+    assert_ok(&tests, "interpret the tests of a library");
+    assert!(String::from_utf8_lossy(&tests.stdout).contains("test counts ..."));
+    let program = run_finch(root, &["interpret"]);
+    assert_eq!(program.status.code(), Some(1), "{program:?}");
+    let stderr = String::from_utf8_lossy(&program.stderr);
+    assert!(stderr.contains("error[E0379]"), "{stderr}");
+    assert!(stderr.contains("src/lib.finch:1:1"), "{stderr}");
+
+    let loose = root.join("loose");
+    fs::create_dir(&loose).expect("directory");
+    fs::write(loose.join("resume.finch"), "func main() { print(7) }\n").expect("source");
+    for path in ["loose/resume.finch", "loose"] {
+        let program = run_finch(root, &["interpret", path]);
+        assert_ok(&program, path);
+        assert_eq!(program.stdout, b"7\n");
+    }
+}
+
 #[test]
 fn checking_an_edit_preserves_metadata_for_the_built_archive() {
     let tmp = TempDir::new().expect("tempdir");
