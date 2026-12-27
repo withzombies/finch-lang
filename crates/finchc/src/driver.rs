@@ -38,7 +38,9 @@ use crate::cli::{
 };
 use crate::live::ScopedDir;
 use crate::native_libraries::NativeLibraries;
-use crate::project::{LoadedProject, ProjectError, ProjectKind, load_project, load_project_for};
+use crate::project::{
+    LoadedProject, ProjectError, ProjectKind, load_project, load_project_for, parent_or_dot,
+};
 use crate::runtime_locator::RuntimeLocateError;
 use crate::scaffold::ScaffoldError;
 use crate::testing::TestCase;
@@ -488,9 +490,7 @@ pub fn test_interactive(args: &TestArgs, color: ColorMode) -> Result<i32, Driver
 /// Link `objects` in a folder beside the output, so that a build which fails or
 /// is stopped leaves the output as it was and no other file.
 pub fn link(objects: &[&[u8]], options: &LinkOptions) -> Result<LinkedExecutable, DriverError> {
-    let parent = options.output_path.parent();
-    let parent = parent.filter(|parent| !parent.as_os_str().is_empty());
-    let work = ScopedDir::create_in(parent.unwrap_or(Path::new(".")), ".finch-link-")?;
+    let work = ScopedDir::create_in(parent_or_dot(&options.output_path), ".finch-link-")?;
     Ok(link_objects(objects, options, work.path())?)
 }
 

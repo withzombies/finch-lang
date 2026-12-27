@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use finchc::scaffold::{DEFAULT_GITIGNORE, Layout, default_package_name};
+use finchc::scaffold::{DEFAULT_GITIGNORE, Layout};
 pub use finchc::scaffold::{ScaffoldError, ScaffoldOutcome};
 
 /// Whether a scaffolded package is a binary application or a shared Finch library.
@@ -33,7 +33,6 @@ func testAnswer() {
 }
 ",
     gitignore: DEFAULT_GITIGNORE,
-    default_name: default_package_name,
 };
 
 const LIB: Layout = Layout {

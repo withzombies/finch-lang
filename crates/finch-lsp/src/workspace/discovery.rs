@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use finch_bindgen::is_workspace_only_manifest;
+use finch_bindgen::{MANIFEST_FILE_NAME, is_workspace_only_manifest};
 use finch_diagnostics::{DiagnosticBag, FileId};
 use finch_sema::{module_loader, source_root_of, target_env_for};
 use finch_syntax::TargetEnv;
@@ -68,11 +68,6 @@ pub(crate) const fn classify_manifestless_dir(
     }
 }
 
-/// Returns `true` if a subdirectory name should never be entered when scanning Finch modules.
-pub(crate) fn is_ignored_module_subdir_name(name: &str) -> bool {
-    name.is_empty() || name.starts_with('.') || name == "target" || name == "node_modules"
-}
-
 /// Pure predicate checking whether any `import` declaration in a parent directory references
 /// a direct subdirectory named `child_dir_name` (e.g. `import sub`, `import sub.nested`,
 /// `import main.sub`, or `import pkg.sub.nested`).
@@ -87,7 +82,7 @@ pub(crate) fn imports_reference_child_dir(imports: &[Vec<String>], child_dir_nam
 }
 
 pub(super) fn dir_has_package_boundary_manifest(dir: &Path) -> bool {
-    dir.join("finch.toml").is_file() || dir.join("Cargo.toml").is_file()
+    dir.join(MANIFEST_FILE_NAME).is_file() || dir.join("Cargo.toml").is_file()
 }
 
 struct DirectFinchDirSummary {
@@ -189,10 +184,10 @@ impl Workspace {
         //    virtual `[workspace]`-only manifests that do not declare `[package]`.
         let mut cursor = Some(parent_dir);
         while let Some(dir) = cursor {
-            let manifest_path = dir.join("finch.toml");
+            let manifest_path = dir.join(MANIFEST_FILE_NAME);
             if manifest_path.is_file() && !is_workspace_only_manifest(&manifest_path) {
                 let canon_dir = canonical_or_normalized(dir);
-                let canon_manifest = canon_dir.join("finch.toml");
+                let canon_manifest = canon_dir.join(MANIFEST_FILE_NAME);
                 let source_root = source_root_of(&canon_dir);
                 let has_src_dir = source_root != canon_dir;
                 let within_src = canon_doc_path.starts_with(&source_root);

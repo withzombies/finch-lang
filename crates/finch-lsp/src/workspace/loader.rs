@@ -15,16 +15,16 @@ use finch_bindgen::sources::{
     SourceSpec, StoredSources, inside, read_local, read_sources, repository_of,
 };
 use finch_bindgen::{
-    BindgenError, DependencySpec, FinchManifest, ResolvedRustDep, RustImport, RustPackageConfig,
-    WorkspaceSection, read_workspace_section_from_path,
+    BindgenError, DependencySpec, FinchManifest, MANIFEST_FILE_NAME, ResolvedRustDep, RustImport,
+    RustPackageConfig, WorkspaceSection, read_workspace_section_from_path,
 };
 use finch_diagnostics::Diagnostic;
 use finch_sema::{
     ExternalModuleSummary, ModuleInput, PackageInput, PackedModule, child_module_name,
-    module_loader, source_root_of,
+    include_source_dir, module_loader, source_root_of,
 };
 
-use super::discovery::{dir_has_package_boundary_manifest, is_ignored_module_subdir_name};
+use super::discovery::dir_has_package_boundary_manifest;
 use super::rust_index::{
     collect_rs_files_sorted, index_rust_binding_locations, locate_manifest_rust_section,
 };
@@ -229,7 +229,7 @@ impl<'a> OverlayView<'a> {
         if self.is_empty() {
             return false;
         }
-        let canon_manifest = canon_dep.join("finch.toml");
+        let canon_manifest = canon_dep.join(MANIFEST_FILE_NAME);
         let canon_src = canonical_or_normalized(dep_src);
         for doc in self.iter_effective() {
             if let Some(cp) = &doc.canonical_path {
@@ -759,7 +759,7 @@ pub(super) fn find_enclosing_workspace(start_dir: &Path) -> Option<(PathBuf, Wor
     let mut cursor = Some(start_dir);
     let last = repository_of(start_dir);
     while let Some(dir) = cursor {
-        let candidate = dir.join("finch.toml");
+        let candidate = dir.join(MANIFEST_FILE_NAME);
         if candidate.is_file()
             && let Some(ws) = read_workspace_section_from_path(&candidate)
         {
@@ -814,7 +814,7 @@ fn repository_spec(
     let name = own.from.as_ref().or_else(shared)?;
     manifest.sources.get(name).cloned().or_else(|| {
         let (root, _) = enclosing_ws?;
-        read_sources(&root.join("finch.toml")).remove(name)
+        read_sources(&root.join(MANIFEST_FILE_NAME)).remove(name)
     })
 }
 
@@ -847,7 +847,7 @@ fn load_local_dependencies(
             continue;
         }
 
-        let dep_manifest_path = canon_dep.join("finch.toml");
+        let dep_manifest_path = canon_dep.join(MANIFEST_FILE_NAME);
         let dep_src = source_root_of(&canon_dep);
         let dep_has_src = dep_src != canon_dep;
 
@@ -1130,10 +1130,11 @@ fn module_name_for_relative_path(root_mod_name: &str, rel_file: &Path) -> String
     name
 }
 
-/// Bounded directory loader that applies Finch's directory-as-module rule WITHOUT
-/// ever descending into nested packages (`finch.toml`), Rust crates (`Cargo.toml`),
-/// hidden directories (`.git`, `.finch-cache`), `target/`, `node_modules/`, or
-/// (for `[package]` `src/` trees) secondary binary folders (`src/bin/`).
+/// Bounded directory loader that applies Finch's directory-as-module rule. It
+/// enters the directories that the compiler enters (`include_source_dir`: no
+/// dot-directory, no `target/`, and for a `[package]` `src/` tree no `src/bin/`)
+/// and, as an editor that may be opened anywhere, also stops at a nested
+/// package (`finch.toml`) or Rust crate (`Cargo.toml`) and at the two bounds.
 const MAX_BOUNDED_MODULE_DEPTH: usize = 16;
 const MAX_BOUNDED_MODULE_DIRS: usize = 512;
 
@@ -1242,8 +1243,7 @@ fn walk_bounded_module_dir(
         let path = entry.path();
         if file_type.is_dir() {
             if let Some(name) = path.file_name().and_then(|s| s.to_str())
-                && !is_ignored_module_subdir_name(name)
-                && !(depth == 0 && skip_root_bin_dir && name == "bin")
+                && include_source_dir(name.as_bytes(), depth == 0 && skip_root_bin_dir)
                 && !dir_has_package_boundary_manifest(&path)
             {
                 let child_mod = child_module_name(mod_name, name);
@@ -1278,10 +1278,7 @@ fn relative_path_crosses_boundary(
         if seg.is_empty() || seg == "." {
             continue;
         }
-        if is_ignored_module_subdir_name(seg) {
-            return true;
-        }
-        if idx == 0 && skip_root_bin_dir && seg == "bin" {
+        if !include_source_dir(seg.as_bytes(), idx == 0 && skip_root_bin_dir) {
             return true;
         }
         cur.push(seg);
@@ -1359,4 +1356,62 @@ pub(super) fn build_preferred_uri_map(overlays: &OverlayView<'_>) -> HashMap<Pat
         }
     }
     map
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// The editor enters the directories that the compiler enters:
+    /// `node_modules` is a module like any other, and a dot-directory,
+    /// `target` and `bin` at the source root of a package are not.
+    #[test]
+    #[cfg_attr(miri, ignore = "reads and writes files")]
+    fn the_bounded_walk_follows_the_directory_rule_of_the_compiler() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in [
+            "node_modules",
+            "node_modules/left",
+            "bin",
+            "kit/bin",
+            "target",
+            ".cache",
+            "vendored",
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("unit.finch"), "").unwrap();
+        }
+        fs::write(root.join("main.finch"), "").unwrap();
+        fs::write(root.join("vendored/finch.toml"), "").unwrap();
+
+        let names = |skip_root_bin_dir| -> Vec<String> {
+            load_bounded_directory_input(root, "birds", skip_root_bin_dir)
+                .modules
+                .into_iter()
+                .map(|module| module.name)
+                .collect()
+        };
+        let package = [
+            "birds",
+            "birds.kit.bin",
+            "birds.node_modules",
+            "birds.node_modules.left",
+        ];
+        assert_eq!(names(true), package);
+        let mut directory = package.to_vec();
+        directory.insert(1, "birds.bin");
+        assert_eq!(names(false), directory);
+
+        let crosses =
+            |file: &str, skip| relative_path_crosses_boundary(root, Path::new(file), skip);
+        assert!(!crosses("node_modules/left/unit.finch", true));
+        assert!(crosses("bin/unit.finch", true));
+        assert!(!crosses("bin/unit.finch", false));
+        assert!(!crosses("kit/bin/unit.finch", true));
+        assert!(crosses("target/unit.finch", false));
+        assert!(crosses(".cache/unit.finch", false));
+        assert!(crosses("vendored/unit.finch", false));
+    }
 }

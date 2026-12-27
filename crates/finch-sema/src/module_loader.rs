@@ -243,7 +243,7 @@ mod standard_sources;
 mod summary;
 mod toolchain;
 
-pub use directory::{child_module_name, load_directory_input, source_root_of};
+pub use directory::{child_module_name, include_source_dir, load_directory_input, source_root_of};
 pub use standard_sources::{STDLIB_MODULES, embedded_stdlib_sources, stdlib_module_id};
 pub use summary::{
     ExternalFuncSummary, ExternalModuleSummary, ExternalParamSummary, ExternalTraitSummary,

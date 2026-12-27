@@ -1,4 +1,5 @@
-//! One directory rule shared by module loading, source enumeration and fmt.
+//! One directory rule shared by module loading in the compiler, the build
+//! tool and the editor, by source enumeration and by fmt.
 use super::include_source_dir;
 
 pub(super) fn in_scope(name: &[u8], library_root: bool) -> bool {
@@ -12,7 +13,10 @@ pub(super) fn in_scope(name: &[u8], library_root: bool) -> bool {
 // Seven bytes cover every reserved component and a one-byte extension.
 // Unknown bytes are allowed here. Directory walkers separately require a
 // UTF-8 file name before handing a component to this predicate.
-#[cfg_attr(kani, kani::proof_for_contract(crate::workspace::include_source_dir))]
+#[cfg_attr(
+    kani,
+    kani::proof_for_contract(crate::module_loader::directory::include_source_dir)
+)]
 #[cfg_attr(kani, kani::unwind(9))]
 #[cfg_attr(not(kani), test)]
 fn proof_directory_scope_contract() {
@@ -81,40 +85,4 @@ fn compare_walks(name: &[u8]) {
             "build output skipped by both"
         );
     }
-}
-
-#[cfg(all(test, not(kani)))]
-#[test]
-fn directory_walk_separates_only_root_binaries() -> Result<(), Box<dyn std::error::Error>> {
-    use std::fs;
-    let tmp = tempfile::tempdir()?;
-    let root = tmp.path();
-    for sub in [
-        "bin",
-        "kit/bin",
-        "kit/target",
-        "kit/.cache",
-        "target",
-        "targets",
-        "目标",
-    ] {
-        let dir = root.join(sub);
-        fs::create_dir_all(&dir)?;
-        fs::write(dir.join("unit.finch"), "")?;
-        fs::write(dir.join("notes.txt"), "")?;
-    }
-    let mut expected = vec![
-        root.join("kit/bin/unit.finch"),
-        root.join("targets/unit.finch"),
-        root.join("目标/unit.finch"),
-    ];
-    expected.sort();
-    assert_eq!(super::collect_non_bin_finch_files(root)?, expected);
-    let mut all = Vec::new();
-    super::collect_finch_files(root, false, &mut all)?;
-    expected.push(root.join("bin/unit.finch"));
-    expected.sort();
-    all.sort();
-    assert_eq!(all, expected);
-    Ok(())
 }

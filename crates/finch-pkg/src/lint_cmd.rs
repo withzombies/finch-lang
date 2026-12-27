@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use finch_diagnostics::{ColorMode, DiagnosticBag, DiagnosticEmitter, SourceMap};
 use finch_lint::{LintConfig, format_summary};
-use finch_sema::{ImportGraph, PackageInput, load_directory_input};
+use finch_sema::{ImportGraph, PackageInput};
 use finchc::driver::{
     apply_lint_allow_args, apply_or_preview_lint_fixes, check_and_lint_retaining_asts,
 };
@@ -67,16 +67,8 @@ pub enum LintCmdError {
     Workspace(WorkspaceError),
     Build(BuildError),
     UnknownRule(String),
-    PathNotFound {
-        path: PathBuf,
-    },
-    Diagnostics {
-        rendered: String,
-    },
-    Io {
-        path: PathBuf,
-        source: std::io::Error,
-    },
+    PathNotFound { path: PathBuf },
+    Diagnostics { rendered: String },
 }
 
 finchc::wrap_errors!(LintCmdError {
@@ -100,9 +92,6 @@ impl LintCmdError {
                 } else {
                     format!("{rendered}\n")
                 }
-            }
-            Self::Io { path, source } => {
-                format!("error: I/O error at `{}`: {source}\n", path.display())
             }
         }
     }
@@ -140,27 +129,16 @@ pub fn run_lint(
         if manifest.is_file() {
             return lint_workspace(cwd, Some(&manifest), options, &mut config, color);
         }
-        if let Some(target) = &options.target {
-            config.target = finch_abi::SupportedTarget::parse_triple(target).map_err(|err| {
-                LintCmdError::Diagnostics {
-                    rendered: format!("error: {err}"),
-                }
-            })?;
-        }
-        let load_error = |source| LintCmdError::Io {
-            path: resolved.clone(),
-            source,
-        };
-        let input = if resolved.is_file() {
-            let source = std::fs::read_to_string(&resolved).map_err(load_error)?;
-            PackageInput::single_file(resolved.display().to_string(), source)
-        } else {
-            let name = resolved
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("main");
-            load_directory_input(&resolved, name).map_err(load_error)?
-        };
+        // Without a manifest the path is a project as `finchc` reads one: a
+        // file, or a directory with its sources in `src` when it has one.
+        let project = finchc::project::load_project_for(
+            Some(&resolved),
+            options.target.as_deref(),
+            ImportGraph::Tests,
+        )
+        .map_err(|err| BuildError::Driver(err.into()))?;
+        config.target = project.target;
+        let input = project.package_input;
         let files = input
             .modules
             .iter()
@@ -355,5 +333,42 @@ mod tests {
         .unwrap();
         let cmd_err = parse_args(["lint", "--manifest-path", manifest.to_str().unwrap()]).unwrap();
         assert!(execute_command(cmd_err, dir.path(), ColorMode::Plain).is_err());
+    }
+
+    /// A directory without a manifest is the project that `finchc` reads: its
+    /// sources are in `src`, and a dash in its name is no part of the name of
+    /// the package. `notes.finch` beside `src` is not a source of it.
+    #[test]
+    #[cfg_attr(miri, ignore = "reads and writes files")]
+    fn a_directory_without_a_manifest_is_linted_from_src_under_a_valid_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("bird-notes");
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::write(
+            project.join("src/main.finch"),
+            "func main() {\n    var count = 3\n    print(count)\n}\n",
+        )
+        .unwrap();
+        fs::write(project.join("notes.finch"), "this is no Finch source\n").unwrap();
+
+        let options = super::LintOptions {
+            target_path: Some("bird-notes".into()),
+            ..Default::default()
+        };
+        let outcome = super::run_lint(dir.path(), &options, ColorMode::Plain).unwrap();
+        assert_eq!(outcome.files_linted, 1);
+        assert_eq!(outcome.warning_count, 1);
+        assert!(outcome.rendered.contains("L0001"), "{}", outcome.rendered);
+        assert!(
+            outcome.rendered.contains("bird-notes/src/main.finch:2:"),
+            "{}",
+            outcome.rendered
+        );
+
+        // The package is `bird_notes`, as under `finchc`.
+        let loaded =
+            finchc::project::load_project_for(Some(&project), None, finch_sema::ImportGraph::Tests)
+                .unwrap();
+        assert_eq!(loaded.package_input.package_name, "bird_notes");
     }
 }

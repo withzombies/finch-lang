@@ -2235,18 +2235,18 @@
   },
   {
     "id": "pkg-skip-nested-bin",
-    "path": "crates/finch-pkg/src/workspace.rs",
+    "path": "crates/finch-sema/src/module_loader/directory.rs",
     "before": "(!library_root || name != b\"bin\")",
     "after": "name != b\"bin\"",
-    "harness": "workspace::contracts::proof_directory_scope_contract",
+    "harness": "module_loader::directory::contracts::proof_directory_scope_contract",
     "expect": "|selected: &bool| *selected == contracts::in_scope(name, library_root)"
   },
   {
     "id": "pkg-include-target",
-    "path": "crates/finch-pkg/src/workspace.rs",
+    "path": "crates/finch-sema/src/module_loader/directory.rs",
     "before": "name != b\"target\"",
     "after": "name != b\"targets\"",
-    "harness": "workspace::contracts::proof_directory_scope_contract",
+    "harness": "module_loader::directory::contracts::proof_directory_scope_contract",
     "expect": "|selected: &bool| *selected == contracts::in_scope(name, library_root)"
   },
   {

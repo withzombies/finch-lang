@@ -20,10 +20,6 @@ REQUIRED = {
         "heap::budget::proofs::proof_interp_heap_reservation": 5,
         "heap::budget::proofs::proof_interp_charge_contract": 5,
     },
-    "finch-pkg": {
-        "workspace::contracts::proof_library_scope_difference": 3,
-        "workspace::contracts::proof_directory_scope_contract": 5,
-    },
     "finch-lint": {
         "fixes::contracts::proof_following_edit_preserves_unicode": 3,
         "fixes::contracts::proof_edit_span_contract": 5,
@@ -399,6 +395,8 @@ REQUIRED = {
         "kani_proofs::proof_only_fixed_fields_can_be_borrowed": 5,
     },
     "finch-sema": {
+        "module_loader::directory::contracts::proof_library_scope_difference": 3,
+        "module_loader::directory::contracts::proof_directory_scope_contract": 5,
         "ownership::forwarding::proof_forwarded_moves": 6,
         "ownership::forwarding::proof_forwarded_move_contract": 5,
         "ownership::single_use::contracts::proof_forwarded_callback_limit": 5,

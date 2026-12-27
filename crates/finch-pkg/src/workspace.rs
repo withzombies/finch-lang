@@ -15,7 +15,9 @@ use finch_bindgen::{
     BindgenError, CargoPolicy, DependencySpec, RustPackageConfig, validate_target,
 };
 use finch_diagnostics::{DiagnosticBag, FileId};
-use finch_sema::{ModuleInput, PackedModule, source_root_of};
+use finch_sema::{
+    ModuleInput, PackedModule, child_module_name, include_source_dir, source_root_of,
+};
 use finch_syntax::lexer::lex;
 use finch_syntax::lexer::token::{Keyword, TokenKind};
 
@@ -27,19 +29,7 @@ use crate::manifest::{
 
 use crate::sources::{ProjectSources, SourceAccess, SourceError};
 
-#[cfg(any(kani, test))]
-mod contracts;
-
-/// Walk individual components after file-name decoding. The library pass
-/// reserves `src/bin` for binaries. A nested `bin` is an ordinary module.
-/// The formatter and all-source pass include both kinds of `bin`.
-#[cfg_attr(kani, kani::ensures(|selected: &bool| *selected == contracts::in_scope(name, library_root)))]
-pub(crate) fn include_source_dir(name: &[u8], library_root: bool) -> bool {
-    !name.starts_with(b".") && name != b"target" && (!library_root || name != b"bin")
-}
-
-/// Default shared cache directory name under the workspace or package root.
-pub const CACHE_DIR_NAME: &str = ".finch-cache";
+pub use finch_bindgen::CACHE_DIR_NAME;
 
 /// A library target discovered inside a package (`src/lib.finch` or library `src/`).
 #[derive(Debug, Clone)]
@@ -1319,11 +1309,7 @@ fn collect_module_tree(
     }
 
     for (sub_path, sub_name) in subdirs {
-        let child_mod = if mod_name.is_empty() {
-            sub_name
-        } else {
-            format!("{mod_name}.{sub_name}")
-        };
+        let child_mod = child_module_name(mod_name, &sub_name);
         collect_module_tree(&sub_path, &child_mod, pkg_name, false, false, out)?;
     }
 
@@ -1390,4 +1376,84 @@ fn read_sorted_dir(dir: &Path) -> Result<Vec<fs::DirEntry>, WorkspaceError> {
     }
     entries.sort_by_key(|e| e.file_name());
     Ok(entries)
+}
+
+#[cfg(all(test, not(kani)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "reads and writes files")]
+    fn directory_walk_separates_only_root_binaries() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        for sub in [
+            "bin",
+            "kit/bin",
+            "kit/target",
+            "kit/.cache",
+            "target",
+            "targets",
+            "目标",
+        ] {
+            let dir = root.join(sub);
+            fs::create_dir_all(&dir)?;
+            fs::write(dir.join("unit.finch"), "")?;
+            fs::write(dir.join("notes.txt"), "")?;
+        }
+        let mut expected = vec![
+            root.join("kit/bin/unit.finch"),
+            root.join("targets/unit.finch"),
+            root.join("目标/unit.finch"),
+        ];
+        expected.sort();
+        assert_eq!(collect_non_bin_finch_files(root)?, expected);
+        let mut all = Vec::new();
+        collect_finch_files(root, false, &mut all)?;
+        expected.push(root.join("bin/unit.finch"));
+        expected.sort();
+        all.sort();
+        assert_eq!(all, expected);
+        Ok(())
+    }
+
+    /// A package may be called `main`. Its subdirectory is the module `sub`,
+    /// as under `finchc` and in the editor, and was `main.sub` here before.
+    #[test]
+    #[cfg_attr(miri, ignore = "reads and writes files")]
+    fn a_subdirectory_of_a_package_named_main_has_no_prefix()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        fs::create_dir_all(root.join("src/sub/deep"))?;
+        fs::create_dir_all(root.join("src/node_modules"))?;
+        fs::write(
+            root.join(MANIFEST_FILE_NAME),
+            "[package]\nname = \"main\"\nversion = \"0.1.0\"\n",
+        )?;
+        fs::write(root.join("src/main.finch"), "func main() {}\n")?;
+        fs::write(root.join("src/sub/one.finch"), "")?;
+        fs::write(root.join("src/sub/deep/two.finch"), "")?;
+        fs::write(root.join("src/node_modules/three.finch"), "")?;
+        let ws = Workspace::discover(root, None, None, SourceAccess::Offline)?;
+        let names = |modules: Vec<ModuleInput>| -> Vec<String> {
+            modules.into_iter().map(|module| module.name).collect()
+        };
+        let modules = load_pure_main_modules(ws.package("main")?)?;
+        assert_eq!(names(modules), ["main", "node_modules", "sub", "sub.deep"]);
+
+        // Another root name keeps its prefix.
+        let renamed = root.join(MANIFEST_FILE_NAME);
+        fs::write(
+            &renamed,
+            "[package]\nname = \"birds\"\nversion = \"0.1.0\"\n",
+        )?;
+        let ws = Workspace::discover(root, None, None, SourceAccess::Offline)?;
+        let modules = load_pure_main_modules(ws.package("birds")?)?;
+        assert_eq!(
+            names(modules),
+            ["birds", "birds.node_modules", "birds.sub", "birds.sub.deep"]
+        );
+        Ok(())
+    }
 }

@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use finch_abi::SupportedTarget;
-use finch_bindgen::validate_target;
+use finch_bindgen::{CACHE_DIR_NAME, validate_target};
 use finch_codegen::{LinkOptions, compile_verified};
 use finch_diagnostics::{ColorMode, DiagnosticEmitter};
 use finch_lint::LintConfig;
@@ -78,9 +78,10 @@ fn collect_markdown_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), 
 
     for path in paths {
         if path.is_dir() {
-            // Skip build output & git metadata directories.
+            // Skip build output & git metadata directories. Every other
+            // directory can hold documentation, `node_modules` too.
             if let Some(name) = path.file_name().and_then(|n| n.to_str())
-                && matches!(name, "target" | ".git" | ".finch-cache" | "node_modules")
+                && matches!(name, "target" | ".git" | CACHE_DIR_NAME)
             {
                 continue;
             }

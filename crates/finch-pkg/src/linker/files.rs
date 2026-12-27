@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use finchc::DriverError;
 use finchc::fsutil::unique_name;
+use finchc::project::parent_or_dot;
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::BuildError;
@@ -16,10 +17,7 @@ pub(super) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<
 }
 
 pub(super) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), BuildError> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    let parent = parent_or_dot(path);
     fs::create_dir_all(parent)
         .map_err(DriverError::io("create output parent directory", parent))?;
 

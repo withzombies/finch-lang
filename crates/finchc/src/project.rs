@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use finch_abi::{SupportedTarget, TargetError};
 use finch_bindgen::{
-    BindgenError, CargoPolicy, DependencySpec, FinchManifest, ResolvedRustDep, RustImport,
-    validate_target,
+    BindgenError, CACHE_DIR_NAME, CargoPolicy, DependencySpec, FinchManifest, MANIFEST_FILE_NAME,
+    ResolvedRustDep, RustImport, validate_target,
 };
 use finch_sema::{
     ExternalModuleSummary, ImportGraph, ModuleInput, PackageInput, load_directory_input,
@@ -18,9 +18,6 @@ use finch_sema::{
 };
 
 use crate::scaffold::package_name_for;
-
-/// Directory in a package where the wrappers of its Rust bindings are built.
-pub const DEFAULT_CACHE_DIR_NAME: &str = ".finch-cache";
 
 /// Mode under which a Finch input was loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,7 +214,7 @@ pub fn load_project_for(
         Some(p) => p.to_path_buf(),
         None => {
             let cwd = std::env::current_dir().map_err(ProjectError::io(&PathBuf::from(".")))?;
-            let manifest = cwd.join("finch.toml");
+            let manifest = cwd.join(MANIFEST_FILE_NAME);
             if manifest.is_file() {
                 cwd
             } else {
@@ -233,7 +230,7 @@ pub fn load_project_for(
     }
 
     if resolved_path.is_file() {
-        if resolved_path.file_name().and_then(|s| s.to_str()) == Some("finch.toml") {
+        if resolved_path.file_name().and_then(|s| s.to_str()) == Some(MANIFEST_FILE_NAME) {
             let manifest_dir = parent_or_dot(&resolved_path);
             return load_manifest_project(manifest_dir, &resolved_path, explicit_target, graph);
         }
@@ -246,7 +243,7 @@ pub fn load_project_for(
     }
 
     // Directory input: check for `finch.toml`.
-    let manifest_path = resolved_path.join("finch.toml");
+    let manifest_path = resolved_path.join(MANIFEST_FILE_NAME);
     if manifest_path.is_file() {
         load_manifest_project(&resolved_path, &manifest_path, explicit_target, graph)
     } else {
@@ -304,7 +301,7 @@ fn load_bare_directory_project(
         target,
         pkg_name,
         root_dir.join("target"),
-        Some(root_dir.join(DEFAULT_CACHE_DIR_NAME)),
+        Some(root_dir.join(CACHE_DIR_NAME)),
         package_input,
     ))
 }
@@ -370,7 +367,7 @@ fn load_manifest_project(
         target,
         default_binary_name: manifest.package.name.clone(),
         default_output_dir: manifest_dir.join("target"),
-        cache_dir: Some(manifest_dir.join(DEFAULT_CACHE_DIR_NAME)),
+        cache_dir: Some(manifest_dir.join(CACHE_DIR_NAME)),
         package_input,
         finch_deps,
         rust_deps,
@@ -459,7 +456,7 @@ fn resolve_finch_dependencies(
         }
         stack.push(canonical_dep);
 
-        let dep_manifest_path = dep_dir.join("finch.toml");
+        let dep_manifest_path = dep_dir.join(MANIFEST_FILE_NAME);
         let dep_manifest = if dep_manifest_path.is_file() {
             let (dm, _) =
                 FinchManifest::from_path(&dep_manifest_path, Some(target.canonical_triple()))?;
@@ -524,7 +521,7 @@ fn resolve_finch_dependencies(
 }
 
 /// The directory of `path`, or `.` for a bare file name.
-pub(crate) fn parent_or_dot(path: &Path) -> &Path {
+pub fn parent_or_dot(path: &Path) -> &Path {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
@@ -769,5 +766,58 @@ func main() {
             };
             assert!(error.to_string().contains(reason), "{tables}: {error}");
         }
+    }
+
+    /// Decision 191: `node_modules` is a module like any other directory. A
+    /// dot-directory and `target` are no modules, and the program checks.
+    #[test]
+    #[cfg_attr(miri, ignore = "reads and writes files")]
+    fn a_directory_named_node_modules_is_a_module() {
+        let tmp = TempDir::new().expect("tempdir");
+        let root = tmp.path().join("birds");
+        for dir in ["node_modules", "target", ".cache"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(
+                root.join(dir).join("count.finch"),
+                "pub func count() -> Int { 3 }\n",
+            )
+            .unwrap();
+        }
+        fs::write(
+            root.join("main.finch"),
+            "import birds.node_modules\nfunc main() { print(node_modules.count()) }\n",
+        )
+        .unwrap();
+
+        let project = load_project(Some(&root), Some("aarch64-apple-darwin")).expect("load");
+        let names: Vec<&str> = project
+            .package_input
+            .modules
+            .iter()
+            .map(|module| module.name.as_str())
+            .collect();
+        assert_eq!(names, ["birds", "birds.node_modules"]);
+        let target = project.target;
+        let checked = check_package(&project.package_input, SemaConfig { target });
+        assert!(checked.is_ok(), "{:#?}", checked.diagnostics.diagnostics());
+
+        // Reject: `target` holds build output, so its file is no module.
+        fs::write(
+            root.join("main.finch"),
+            "import birds.node_modules\nimport target\nfunc main() { print(node_modules.count()) }\n",
+        )
+        .unwrap();
+        let project = load_project(Some(&root), Some("aarch64-apple-darwin")).expect("load");
+        let refused = check_package(&project.package_input, SemaConfig { target });
+        let errors = refused.diagnostics.diagnostics();
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert_eq!(errors[0].code.map(|code| code.as_str()), Some("E0203"));
+        assert_eq!(errors[0].message, "unknown module `target`");
+        let (file, place) = errors[0]
+            .primary_span()
+            .and_then(|span| refused.source_map.lookup_span_start(span))
+            .expect("the place of the import");
+        assert!(file.name().ends_with("birds/main.finch"), "{}", file.name());
+        assert_eq!((place.line, place.col), (2, 1));
     }
 }

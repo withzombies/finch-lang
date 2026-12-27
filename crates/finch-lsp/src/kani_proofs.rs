@@ -13,7 +13,7 @@ use crate::position::{
 use crate::protocol::{Position, Range};
 use crate::workspace::{
     ManifestFileScope, ManifestlessDirClass, classify_manifest_file_scope,
-    classify_manifestless_dir, imports_reference_child_dir, is_ignored_module_subdir_name,
+    classify_manifestless_dir, imports_reference_child_dir,
 };
 
 #[cfg(all(feature = "kani-check", not(kani)))]
@@ -271,16 +271,15 @@ pub fn smoke_subdir_ignore_and_import_climb_predicates() {
         2 => ".finch-cache",
         3 => "target",
         4 => "node_modules",
-        5 => "sub",
+        5 => "bin",
         6 => "pricing",
         _ => "core",
     };
-    let ignored = is_ignored_module_subdir_name(name);
-    if name.is_empty() || name.starts_with('.') || name == "target" || name == "node_modules" {
-        assert!(ignored);
-    } else {
-        assert!(!ignored);
-    }
+    // The editor enters the directories that the compiler enters.
+    let root_of_library = kani::any::<bool>();
+    let entered = finch_sema::include_source_dir(name.as_bytes(), root_of_library);
+    let skipped = name.starts_with('.') || name == "target" || (root_of_library && name == "bin");
+    assert_eq!(entered, !skipped);
 
     let imports = match kani::any::<u8>() % 5 {
         0 => vec![],
@@ -339,12 +338,15 @@ mod smoke {
                 }
             }
         }
-        assert!(is_ignored_module_subdir_name(""));
-        assert!(is_ignored_module_subdir_name(".git"));
-        assert!(is_ignored_module_subdir_name(".finch-cache"));
-        assert!(is_ignored_module_subdir_name("target"));
-        assert!(is_ignored_module_subdir_name("node_modules"));
-        assert!(!is_ignored_module_subdir_name("pricing"));
+        for library_root in [false, true] {
+            let enters = |name: &str| finch_sema::include_source_dir(name.as_bytes(), library_root);
+            assert!(!enters(".git"));
+            assert!(!enters(".finch-cache"));
+            assert!(!enters("target"));
+            assert!(enters("node_modules"));
+            assert!(enters("pricing"));
+            assert_eq!(enters("bin"), !library_root);
+        }
         assert!(imports_reference_child_dir(
             &[vec!["sub".to_string()]],
             "sub"

@@ -13,6 +13,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use finch_bindgen::MANIFEST_FILE_NAME;
 use finch_bindgen::sources::store;
 
 use crate::fetch::{Fetched, LeftOut, Written};
@@ -54,7 +55,7 @@ pub(crate) fn fetch(url: &str, expected: Option<&str>) -> Result<Fetched, String
         );
     }
     let root = without_top_folder(&files, &mut left_out);
-    if !root.join("finch.toml").is_file() {
+    if !root.join(MANIFEST_FILE_NAME).is_file() {
         let mut top: Vec<String> = fs::read_dir(&root)
             .into_iter()
             .flatten()

@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use finch_bindgen::{FinchManifest, WorkspaceSection, is_workspace_only_manifest};
+use finch_bindgen::{
+    FinchManifest, MANIFEST_FILE_NAME, WorkspaceSection, is_workspace_only_manifest,
+};
 use finch_sema::collect::DefKind;
 use finch_sema::source_root_of;
 
@@ -230,7 +232,7 @@ impl Workspace {
             .iter()
             .map(|path| canonical_or_normalized(&root.join(path)))
             .collect();
-        if !is_workspace_only_manifest(&root.join("finch.toml")) {
+        if !is_workspace_only_manifest(&root.join(MANIFEST_FILE_NAME)) {
             members.insert(root.clone());
         }
         if !members.contains(origin) || !members.contains(owner) {
@@ -242,7 +244,7 @@ impl Workspace {
         let mut tests = Vec::new();
         for dir in &members {
             let Ok((manifest, _)) = FinchManifest::from_path(
-                &dir.join("finch.toml"),
+                &dir.join(MANIFEST_FILE_NAME),
                 Some(self.target.canonical_triple()),
             ) else {
                 continue;
@@ -279,7 +281,7 @@ impl Workspace {
     /// Secondary binaries and integration tests have their own root module.
     /// Include newly created, unsaved targets as well as files on disk.
     fn reference_targets(&self, dir: &Path) -> Vec<PackageRootKey> {
-        let manifest_path = dir.join("finch.toml");
+        let manifest_path = dir.join(MANIFEST_FILE_NAME);
         let source_root = source_root_of(dir);
         let has_src_dir = source_root != dir;
         let mut targets = vec![PackageRootKey::Manifest {

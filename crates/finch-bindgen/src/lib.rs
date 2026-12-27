@@ -29,10 +29,10 @@ pub use inventory::{
     parse_rust_source, resolve_exports,
 };
 pub use manifest::{
-    AsyncRuntime, DependencySpec, DetailedDependency, ExportPolicy, FinchManifest, Manifest,
-    ManifestFault, PackageSection, RustPackageConfig, WorkspaceSection, is_valid_package_name,
-    is_workspace_only_manifest, read_workspace_section_from_path, validate_rust_package_config,
-    validate_target,
+    AsyncRuntime, CACHE_DIR_NAME, DependencySpec, DetailedDependency, ExportPolicy, FinchManifest,
+    MANIFEST_FILE_NAME, Manifest, ManifestFault, PackageSection, RustPackageConfig,
+    WorkspaceSection, is_valid_package_name, is_workspace_only_manifest,
+    read_workspace_section_from_path, validate_rust_package_config, validate_target,
 };
 pub use naming::{
     MappedFunction, MappedPackage, MappedParam, MappedType, MappedUnselectedItem, is_finch_keyword,

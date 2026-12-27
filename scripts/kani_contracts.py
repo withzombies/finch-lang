@@ -33,9 +33,8 @@ DIRECT = {
     "finch-lint": {"fixes::contracts::proof_edit_span_contract": "crate::fixes::classify_edit"},
     "finch-lsp": {"contracts::proof_line_column_contract": "crate::position::after_scalar"},
     "finch-mir": {"verify::slot_contracts::proof_mir_slot_join_contract": "crate::verify::SlotState::join"},
-    "finch-pkg": {
-        "workspace::contracts::proof_directory_scope_contract": "crate::workspace::include_source_dir",
-    },
+    # Its directory rule and the contract of it are in finch-sema.
+    "finch-pkg": {},
     "finch-rt": {
         "kani_proofs::task_contracts::proof_first_dispatch_contract": "crate::sched::task::fill_once",
         "kani_proofs::task_contracts::proof_new_task_worker_contract": "crate::sched::worker::spread::may_start",
@@ -66,6 +65,8 @@ DIRECT = {
     },
     "finch-runtime": {"kani_proofs::proof_callback_key_transition": "next_key"},
     "finch-sema": {
+        "module_loader::directory::contracts::proof_directory_scope_contract":
+            "crate::module_loader::directory::include_source_dir",
         "ownership::forwarding::proof_forwarded_move_contract": "crate::ownership::merge_requirement",
         "ownership::single_use::contracts::proof_callback_invocation_limit_contract":
             "crate::ownership::single_use::limit",

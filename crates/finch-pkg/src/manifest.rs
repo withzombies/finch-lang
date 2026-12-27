@@ -6,12 +6,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use finch_abi::SupportedTarget;
+pub use finch_bindgen::MANIFEST_FILE_NAME;
 use finch_bindgen::sources::repository_of;
 use finch_bindgen::{BindgenError, ManifestFault, PackageSection, validate_target};
 pub use finchc::scaffold::is_valid_package_name;
-
-/// Canonical manifest filename recognized by `finch`.
-pub const MANIFEST_FILE_NAME: &str = "finch.toml";
 
 /// A parsed `finch.toml`, which may define `[workspace]`, `[package]`, or both.
 /// The schema and its rules are those of `finch-bindgen`.

@@ -16,6 +16,13 @@ use crate::error::BindgenError;
 use crate::files::{FileTable, validate_files};
 use crate::sources::{SourceTable, validate_sources};
 
+/// The file name of a manifest, for the compiler, the build tool and the editor.
+pub const MANIFEST_FILE_NAME: &str = "finch.toml";
+
+/// The directory of generated Rust wrappers and build metadata, under the
+/// root of a workspace or of a package.
+pub const CACHE_DIR_NAME: &str = ".finch-cache";
+
 /// The manifest of a package. `[package]` is required.
 pub type FinchManifest = Manifest<PackageSection>;
 

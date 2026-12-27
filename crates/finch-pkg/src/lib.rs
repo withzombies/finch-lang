@@ -347,7 +347,11 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             Ok(i32::from(!passed))
         }
         Command::Interpret(mut args) => {
-            let path = cwd.join(args.path.take().unwrap_or_else(|| "finch.toml".into()));
+            let path = cwd.join(
+                args.path
+                    .take()
+                    .unwrap_or_else(|| MANIFEST_FILE_NAME.into()),
+            );
             match manifest_of(&path) {
                 Some(manifest) => interpret_package(&manifest, &args, color),
                 // A single file, or a directory of sources without a manifest.

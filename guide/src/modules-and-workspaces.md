@@ -6,6 +6,19 @@ Finch keeps project structure predictable: a directory defines a module, declara
 
 Every directory containing `.finch` files forms a **module**. Files in the same directory share one module namespace and can see each other's module-private declarations without extra imports.
 
+A subdirectory is a module of its own, and so is a directory below it. Three
+names are different:
+
+- Finch does not enter a directory whose name starts with a dot, such as `.git`.
+- Finch does not enter `target`, where `finch build` writes its output.
+- `bin` directly in `src/` of a package holds [its other programs](#packages-binaries-and-libraries)
+  and is no module of the library. A `bin` further down is a module.
+
+Every other directory with `.finch` files is a module, `vendor` and
+`node_modules` too. A file in `target` or in `.cache` belongs to no module, so
+`import target` is the error `E0203`, "unknown module `target`". `finch`,
+`finchc`, `finch fmt` and the editor take this rule from one place.
+
 Declarations are **module-private by default**. Mark types, fields, functions, methods, traits, and type aliases with `pub` to export them to other modules or downstream packages.
 
 Create a library to record measurements. Run the next two commands in

@@ -6,6 +6,19 @@ use std::path::{Path, PathBuf};
 
 use super::{ModuleInput, PackageInput};
 
+#[cfg(any(kani, test))]
+mod contracts;
+
+/// Whether the directory `name` holds sources: every walker of the compiler,
+/// the build tool and the editor asks here, after it has decoded the file
+/// name. A dot-directory and `target` never do. `bin` at the source root of
+/// a library holds binaries (`library_root`), and a nested `bin` is an
+/// ordinary module, as is every other name, `node_modules` included.
+#[cfg_attr(kani, kani::ensures(|selected: &bool| *selected == contracts::in_scope(name, library_root)))]
+pub fn include_source_dir(name: &[u8], library_root: bool) -> bool {
+    !name.starts_with(b".") && name != b"target" && (!library_root || name != b"bin")
+}
+
 /// The sources of a package stand in `src`, or beside the manifest without it.
 pub fn source_root_of(package_dir: &Path) -> PathBuf {
     let src = package_dir.join("src");
@@ -65,8 +78,7 @@ fn collect_dir_modules(
                 .file_name()
                 .and_then(|s| s.to_str())
                 .map(ToString::to_string)
-                && !name.starts_with('.')
-                && name != "target"
+                && include_source_dir(name.as_bytes(), false)
             {
                 subdirs.push((path, name));
             }

@@ -21,7 +21,7 @@ use crate::protocol::TextDocumentContentChangeEvent;
 #[cfg(any(kani, feature = "kani-check"))]
 pub(crate) use discovery::{
     ManifestFileScope, ManifestlessDirClass, classify_manifest_file_scope,
-    classify_manifestless_dir, imports_reference_child_dir, is_ignored_module_subdir_name,
+    classify_manifestless_dir, imports_reference_child_dir,
 };
 pub use loader::{LoaderCacheStats, PackageLoadExtras};
 use loader::{

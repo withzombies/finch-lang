@@ -9,6 +9,7 @@ pub(crate) mod program;
 use core::cell::RefCell;
 use core::fmt;
 use finchc::live::ScopedDir;
+use finchc::project::parent_or_dot;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -824,11 +825,7 @@ pub fn archive_object_to_staticlib(
     object_bytes: &[u8],
     archive_path: &Path,
 ) -> Result<(), BuildError> {
-    let parent = archive_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let tmp_dir = ScopedDir::create_in(parent, ".finch-ar-")?;
+    let tmp_dir = ScopedDir::create_in(parent_or_dot(archive_path), ".finch-ar-")?;
 
     let obj_path = tmp_dir.path().join(format!("{pkg_name}.o"));
     fs::write(&obj_path, object_bytes)

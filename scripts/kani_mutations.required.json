@@ -1227,7 +1227,7 @@
   "verify::slot_contracts::proof_mir_slot_join_contract": [
     "slot-read-partial-init"
   ],
-  "workspace::contracts::proof_directory_scope_contract": [
+  "module_loader::directory::contracts::proof_directory_scope_contract": [
     "pkg-include-target",
     "pkg-skip-nested-bin"
   ],
