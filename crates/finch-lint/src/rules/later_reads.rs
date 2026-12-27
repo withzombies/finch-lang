@@ -303,10 +303,6 @@ impl Walk<'_> {
         conditions.iter().rev().fold(then, |mut next, condition| {
             let value = match condition {
                 HirCondition::Expr(value) => value,
-                HirCondition::Let { local, value } => {
-                    next.stored(&Source::local(*local));
-                    value
-                }
                 HirCondition::Case { pattern, value } => {
                     next = next.bound(pattern);
                     value

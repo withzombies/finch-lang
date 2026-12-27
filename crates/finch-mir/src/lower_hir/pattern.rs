@@ -9,7 +9,6 @@ use finch_sema::{HirExpr, HirExprKind, HirPattern, HirPatternKind, LocalId as Se
 use crate::ir::{BlockId, MirConst, Operand, Place};
 
 use super::fn_lower::FnLowerer;
-use super::types::OPT_SOME_TAG;
 
 impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// Binds the pattern of a `let`, `var` or `for` to `place`. Sema has
@@ -32,11 +31,16 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
     }
 
-    /// Gives the name of a binding pattern the value at `place`.
+    /// Gives the name of a binding pattern the value at `place`. The name can
+    /// have a wider type, as in `if let shape: any Shape = circle`.
     fn bind_name(&mut self, local: SemaLocalId, pattern: &HirPattern, place: Place) {
         let mty = self.lower_ty(&pattern.ty);
         let tmp = self.read_projected_place(place, mty, None, pattern.span);
-        self.init_local(local, Operand::move_local(tmp), pattern.span);
+        let mut value = Operand::move_local(tmp);
+        if let Some(declared) = self.local_tys.get(&local).cloned() {
+            value = self.coerce_to_expected(value, &pattern.ty, &declared, pattern.span);
+        }
+        self.init_local(local, value, pattern.span);
     }
 
     /// Tests whether `place` matches `pattern`; if so, binds all pattern variables and
@@ -206,72 +210,25 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                         self.b.branch(val, next_bb, on_fail, e.span);
                     }
                 }
-                HirCondition::Let { local, value } => {
-                    let Some(optional) = self.inspect(value, "cond_opt") else {
-                        return;
-                    };
-                    let bb_some = self.b.new_block();
-                    let bb_none = if self.owns_claim(&optional) {
-                        self.b.new_block()
-                    } else {
-                        on_fail
-                    };
-                    let place = optional.place.clone();
-                    self.b
-                        .switch_on_tag(place, OPT_SOME_TAG, bb_some, bb_none, value.span);
-                    if bb_none != on_fail {
-                        self.b.switch_to_block(bb_none);
-                        self.end_inspection(&optional, value.span);
-                        self.b.goto(on_fail, value.span);
-                    }
-                    self.b.switch_to_block(bb_some);
-                    let inner_ty = match self.resolve_ty(&value.ty) {
-                        Ty::Optional(inner) => *inner,
-                        other => other,
-                    };
-                    let inner_mty = self.ctx.lower_ty(&inner_ty);
-                    let mut payload =
-                        self.take_inspected(&optional, OPT_SOME_TAG, inner_mty, value.span);
-                    if let Some(expected @ Ty::Existential { .. }) =
-                        self.local_tys.get(local).cloned()
-                    {
-                        payload =
-                            self.coerce_to_expected(payload, &inner_ty, &expected, value.span);
-                    }
-                    self.init_local(*local, payload, value.span);
-                    self.b.goto(next_bb, value.span);
-                }
                 HirCondition::Case { pattern, value } => {
-                    let subj_val = self.lower_expr(value);
-                    if !self.is_live() {
+                    let Some(subject) = self.inspect(value, "cond_subj") else {
                         return;
-                    }
-                    let subj_mty = self.lower_ty(&value.ty);
-                    let managed = subj_mty.needs_arc(&self.ctx.module);
-                    let subj_tmp = self.b.save_as("case_subj", subj_val, subj_mty, value.span);
-                    // Only the bindings escape a successful guard, never
-                    // the whole subject (which can own ignored fields).
-                    if managed {
+                    };
+                    let place = subject.place.clone();
+                    if self.owns_claim(&subject) {
+                        // Only the bindings escape a successful guard, never
+                        // the whole subject (which can own ignored fields).
                         let matched = self.b.new_block();
                         let failed = self.b.new_block();
-                        self.test_and_bind_pattern(
-                            pattern,
-                            Place::local(subj_tmp),
-                            matched,
-                            failed,
-                        );
-                        for (edge, target) in [(matched, next_bb), (failed, on_fail)] {
-                            self.b.switch_to_block(edge);
-                            self.b.storage_dead(subj_tmp, value.span);
-                            self.b.goto(target, value.span);
-                        }
+                        self.test_and_bind_pattern(pattern, place, matched, failed);
+                        self.b.switch_to_block(failed);
+                        self.end_inspection(&subject, value.span);
+                        self.b.goto(on_fail, value.span);
+                        self.b.switch_to_block(matched);
+                        self.forget(&subject, value.span);
+                        self.b.goto(next_bb, value.span);
                     } else {
-                        self.test_and_bind_pattern(
-                            pattern,
-                            Place::local(subj_tmp),
-                            next_bb,
-                            on_fail,
-                        );
+                        self.test_and_bind_pattern(pattern, place, next_bb, on_fail);
                     }
                 }
             }

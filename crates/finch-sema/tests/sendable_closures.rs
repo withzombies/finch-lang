@@ -402,3 +402,64 @@ fn a_capture_that_is_not_send_has_one_headline() {
         assert_eq!(at, "box", "{body}");
     }
 }
+
+/// Each name of an `if let` keeps what is known about the closures in the
+/// optional, whether the condition takes a tuple apart or not.
+#[test]
+fn a_tuple_in_a_condition_keeps_the_proof_of_its_closures() {
+    let run = |pattern: &str, value: &str, call: &str| {
+        format!(
+            "func main() {{ var hits = 0
+                 let count = {{ (x: Int) -> Int in hits += x\n return hits }}
+                 let step = 2
+                 if {pattern} = Optional.some({value}) {{
+                     withScope {{ scope in scope.spawn {{ print({call}) }} }}
+                 }}
+                 print(count(1) + step) }}"
+        )
+    };
+    accept(&run("let f", "{ (x: Int) -> Int in x + step }", "f(1)"));
+    accept(&run(
+        "let (f, n)",
+        "({ (x: Int) -> Int in x + step }, 3)",
+        "f(n)",
+    ));
+    // A number is sendable, whatever is next to it.
+    accept(&run("let (_, n)", "(count, 3)", "n"));
+    for (pattern, value) in [("let f", "count"), ("let (f, _)", "(count, 3)")] {
+        let body = run(pattern, value, "f(1)");
+        let (message, at, _, _) = error_with(&body, "E0421");
+        assert_eq!(
+            message, "cannot share `f` across tasks: captures mutable `var hits`",
+            "{body}"
+        );
+        assert_eq!(at, "f", "{body}");
+    }
+}
+
+/// Every way to look into an optional function has the same rule: call it on
+/// this task, and do not take it to another one.
+#[test]
+fn every_condition_follows_a_function_out_of_an_optional() {
+    for (ty, pattern, value) in [
+        ("((Int) -> Int)?", "let f", "count"),
+        ("((Int) -> Int)?", "case .some(let f)", "count"),
+        ("((Int) -> Int, Int)?", "let (f, _)", "(count, 1)"),
+    ] {
+        let body = |work: &str| {
+            format!(
+                "func use(_ work: {ty}) {{ if {pattern} = work {{ {work} }} }}
+                 func main() {{ var hits = 0
+                     let count = {{ (x: Int) -> Int in hits += x\n return hits }}
+                     use(.some({value}))
+                     print(count(1)) }}"
+            )
+        };
+        accept(&body("print(f(1))"));
+        reject(
+            &body("withScope { scope in scope.spawn { print(f(1)) } }"),
+            "E0421",
+            "f(1)",
+        );
+    }
+}

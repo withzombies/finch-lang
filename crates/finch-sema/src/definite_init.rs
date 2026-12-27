@@ -437,10 +437,6 @@ impl<'a> InitChecker<'a> {
     fn check_condition(&mut self, cond: &HirCondition, state: &mut FlowState) {
         match cond {
             HirCondition::Expr(e) => self.check_expr(e, state),
-            HirCondition::Let { local, value } => {
-                self.check_expr(value, state);
-                state.locals.insert(*local, InitState::Init);
-            }
             HirCondition::Case { pattern, value } => {
                 self.check_expr(value, state);
                 self.mark_pattern_init(pattern, InitState::Init, state);

@@ -94,12 +94,12 @@ fn is_fixed(value: &HirExpr) -> bool {
 
 /// What the guard binds, if anything, and the value it takes apart.
 fn parts(condition: &HirCondition, guard: Span) -> Option<(Option<Span>, &HirExpr)> {
+    // The name and its type are what stands between `let` and `=`.
+    if let Some((_, value)) = condition.optional_binding() {
+        return (guard.start < value.span.start).then_some((Some(guard), value));
+    }
     match condition {
         HirCondition::Expr(value) => Some((None, value)),
-        // The name and its type are what stands between `let` and `=`.
-        HirCondition::Let { value, .. } => {
-            (guard.start < value.span.start).then_some((Some(guard), value))
-        }
         HirCondition::Case { pattern, value } => {
             let HirPatternKind::EnumCase {
                 enum_def,

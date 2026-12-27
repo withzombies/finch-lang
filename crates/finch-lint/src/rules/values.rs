@@ -2,7 +2,6 @@
 //! local identities. A method named count or a user-defined equality may
 //! have side effects, even if two expressions look the same.
 
-use finch_sema::hir::HirCondition;
 use finch_sema::{BuiltinProperty, HirExpr, HirExprKind as Expr, Ty};
 use finch_syntax::ast::BinaryOp as Op;
 
@@ -33,7 +32,10 @@ pub(super) fn check(e: &HirExpr, ctx: &mut LintContext<'_>) {
             then_branch,
             else_branch: Some(other),
         } => {
-            let [HirCondition::Let { local, value }] = conditions.as_slice() else {
+            let [condition] = conditions.as_slice() else {
+                return;
+            };
+            let Some((local, value)) = condition.optional_binding() else {
                 return;
             };
             let Expr::Block(other) = &other.kind else {
@@ -44,7 +46,7 @@ pub(super) fn check(e: &HirExpr, ctx: &mut LintContext<'_>) {
             };
             if !then_branch.stmts.is_empty()
                 || !other.stmts.is_empty()
-                || !matches!(yes.kind, Expr::Local(id) if id == *local)
+                || !matches!(yes.kind, Expr::Local(id) if id == local)
                 || !matches!(&value.ty, Ty::Optional(inner) if **inner == e.ty)
                 || no.ty != e.ty
             {

@@ -328,6 +328,21 @@ fn a_match_whose_other_arm_only_fails_the_test_becomes_require() {
     }
 ",
         ),
+        // Every condition of a `guard` in the arm can bind names.
+        (
+            "    match load(1) {
+        case let .ok(n) => {
+            guard let m = some else { return }
+            #expect(n < m)
+        }
+        case .err(_) => #expect(false)
+    }
+",
+            "    let n = #require(load(1))
+    guard let m = some else { return }
+    #expect(n < m)
+",
+        ),
         // The failing arm first, the same name again, and a name that is not used.
         (
             "    match load(1) {
@@ -400,6 +415,17 @@ fn a_match_that_the_code_after_it_depends_on_is_left_to_a_person() {
         // A constant and a function of the module.
         arm("limit", "print(limit)"),
         arm("size", "print(size())"),
+        // The same for a name that a `guard` in the arm binds.
+        "    match load(1) {
+        case let .ok(n) => {
+            guard let old = some else { return }
+            #expect(n < old)
+        }
+        case .err(_) => #expect(false)
+    }
+    print(old)
+"
+        .to_owned(),
         // The lamp would burn until the end of the test.
         "    match lamp() {
         case let .ok(found) => #expect(found.n == 1)

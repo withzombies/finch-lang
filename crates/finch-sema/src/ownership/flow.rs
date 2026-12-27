@@ -290,10 +290,8 @@ impl<'a> Checker<'a> {
                 Some(previous) => previous.join(state.clone()),
                 None => state.clone(),
             });
-            match cond {
-                HirCondition::Let { local, .. } => state.bind(*local, roots),
-                HirCondition::Case { pattern, .. } => self.bind_pattern(pattern, &roots, state),
-                HirCondition::Expr(_) => {}
+            if let HirCondition::Case { pattern, .. } = cond {
+                self.bind_pattern(pattern, &roots, state);
             }
         }
         failure.unwrap_or_else(|| state.clone())

@@ -62,11 +62,11 @@ impl TupleUses<'_> {
     /// `if let pair = value` takes a tuple pattern as well.
     fn conditions(&mut self, conditions: &[HirCondition]) {
         for condition in conditions {
-            if let HirCondition::Let { local, value } = condition
+            if let Some((local, value)) = condition.optional_binding()
                 && let Some(info) = self.names.get(local.index())
             {
                 let declaration = info.span.merge_or_self(value.span);
-                self.declare(*local, &info.ty, info.span, declaration);
+                self.declare(local, &info.ty, info.span, declaration);
             }
         }
     }

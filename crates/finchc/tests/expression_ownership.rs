@@ -2346,3 +2346,51 @@ func main() {
     let expected = "true 1\ntrue 2\nfalse 2\ntrue 0\ntrue 0\ntrue 1\ntrue\n";
     check_both("nested_order", source, expected);
 }
+
+/// A name, a tuple and a written case take the content out of an optional in
+/// the same way. The content outlives a change of the field it came from.
+#[test]
+fn every_binding_condition_takes_its_own_claim() {
+    check_both(
+        "binding_conditions",
+        r#"
+import sync
+
+let ended = Atomic(0)
+
+trait Shape { func area() -> Int }
+struct Square { let side: Int }
+impl Shape for Square { func area() -> Int { self.side * self.side } }
+
+class Token { let n: Int }
+impl Drop for Token { func drop() { _ = ended.add(self.n) } }
+
+class Shelf { var one: Token?  var two: (Token, Token)?  var last: Result<Token, String> }
+
+func square(_ side: Int) -> Square? { if side > 0 { .some(Square(side: side)) } else { nil } }
+func labeled(_ side: Int) -> (any Shape, Int)? { .some((Square(side: side), side)) }
+
+func main() {
+    let shelf = Shelf(
+        one: .some(Token(n: 1)), two: .some((Token(n: 2), Token(n: 3))), last: .ok(Token(n: 4)))
+    if let a = shelf.one {
+        shelf.one = nil
+        print(f"one {a.n} {ended.read()}")
+    }
+    if let (_, b) = shelf.two {
+        shelf.two = nil
+        print(f"two {b.n} {ended.read()}")
+    }
+    if case .ok(let c) = shelf.last {
+        shelf.last = .err("gone")
+        print(f"last {c.n} {ended.read()}")
+    }
+    if case .ok(_) = shelf.last { print("wrong") } else { print(f"gone {ended.read()}") }
+    if let shape: any Shape = square(3) { print(shape.area()) }
+    if let (shape, side): (any Shape, Int) = labeled(4) { print(shape.area() + side) }
+}
+"#,
+        // The token beside the bound one ends with the field.
+        "one 1 0\ntwo 3 3\nlast 4 6\ngone 10\n9\n20\n",
+    );
+}

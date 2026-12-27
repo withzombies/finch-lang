@@ -510,10 +510,6 @@ impl<'a> Summary<'a> {
             HirCondition::Expr(e) => {
                 self.expr(e, inv_counts, in_loop, in_cross_task);
             }
-            HirCondition::Let { local, value } => {
-                let origins = self.expr(value, inv_counts, in_loop, in_cross_task);
-                self.origins.bind(*local, &origins, None);
-            }
             HirCondition::Case { pattern, value } => {
                 let origins = self.expr(value, inv_counts, in_loop, in_cross_task);
                 self.hides(&origins, &value.ty);

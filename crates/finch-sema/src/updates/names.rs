@@ -3,9 +3,7 @@
 use std::collections::HashSet;
 
 use crate::LocalId;
-use crate::hir::{
-    HirAssignTarget, HirCondition, HirExpr, HirExprKind, HirPattern, HirStmt, HirStmtKind,
-};
+use crate::hir::{HirAssignTarget, HirExpr, HirExprKind, HirPattern, HirStmt, HirStmtKind};
 use crate::visit::{Visitor, visit_expr};
 
 /// The variables that an expression declares, and those that it uses.
@@ -45,14 +43,6 @@ impl Names {
             HirAssignTarget::Wildcard => {}
         }
     }
-
-    fn conditions(&mut self, conditions: &[HirCondition]) {
-        for condition in conditions {
-            if let HirCondition::Let { local, .. } = condition {
-                self.declared.insert(*local);
-            }
-        }
-    }
 }
 
 impl Visitor<'_> for Names {
@@ -60,9 +50,6 @@ impl Visitor<'_> for Names {
         match &statement.kind {
             HirStmtKind::ParLet { local, .. } => {
                 self.declared.insert(*local);
-            }
-            HirStmtKind::Guard { conditions, .. } | HirStmtKind::While { conditions, .. } => {
-                self.conditions(conditions);
             }
             HirStmtKind::Assign { target, .. } => self.changes(target),
             _ => {}
@@ -82,7 +69,6 @@ impl Visitor<'_> for Names {
                 self.uses(*id);
                 self.changed.push(Some(*id));
             }
-            HirExprKind::If { conditions, .. } => self.conditions(conditions),
             HirExprKind::Closure {
                 params,
                 captures,

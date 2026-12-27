@@ -35,6 +35,11 @@ impl FnChecker<'_> {
     ) -> HirExpr {
         let local = self.add_local("_receiver", inner.clone(), Span::DUMMY);
         self.locals[local.index()].is_temporary = true;
+        let binding = HirPattern {
+            kind: HirPatternKind::Binding(local),
+            ty: inner.clone(),
+            span: Span::DUMMY,
+        };
         let member = check(
             self,
             HirExpr {
@@ -60,10 +65,7 @@ impl FnChecker<'_> {
         let ty = present.ty.clone();
         HirExpr {
             kind: HirExprKind::If {
-                conditions: vec![HirCondition::Let {
-                    local,
-                    value: receiver,
-                }],
+                conditions: vec![HirCondition::unwrapping(binding, receiver)],
                 then_branch: HirBlock {
                     stmts: vec![],
                     tail_expr: Some(Box::new(present)),

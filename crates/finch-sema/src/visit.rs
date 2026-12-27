@@ -116,9 +116,7 @@ macro_rules! traversal {
 
         fn visit_cond<$($life)?>(cond: &$($life)? $($access)? HirCondition, visitor: &mut impl Visitor<$($life)?>) {
             match cond {
-                HirCondition::Expr(e) | HirCondition::Let { value: e, .. } => {
-                    visit_expr(e, visitor);
-                }
+                HirCondition::Expr(e) => visit_expr(e, visitor),
                 HirCondition::Case { pattern, value } => {
                     visitor.pattern(pattern);
                     visit_expr(value, visitor);

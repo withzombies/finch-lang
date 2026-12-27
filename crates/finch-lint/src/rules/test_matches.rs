@@ -163,13 +163,8 @@ fn keeps_meaning(
                 Stmt::ParLet { .. } => return false,
                 Stmt::Guard { conditions, .. } => {
                     for condition in conditions {
-                        match condition {
-                            HirCondition::Expr(_) => {}
-                            HirCondition::Case { pattern, .. } => {
-                                moved.add(pattern);
-                            }
-                            // It has no span for its name.
-                            HirCondition::Let { .. } => return false,
+                        if let HirCondition::Case { pattern, .. } = condition {
+                            moved.add(pattern);
                         }
                     }
                 }

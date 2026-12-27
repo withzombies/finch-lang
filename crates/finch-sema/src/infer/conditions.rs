@@ -1,12 +1,12 @@
-//! `if let`, `guard let` and `while let`. A name keeps its own condition in
-//! the HIR. A tuple becomes the case `.some((a, b))`, so ownership, closures
-//! and code generation treat both spellings alike.
+//! `if let`, `guard let` and `while let`. A name becomes the case `.some(x)`
+//! in the HIR and a tuple `.some((a, b))`, so ownership, closures and code
+//! generation know one kind of condition that binds names.
 
 use finch_diagnostics::Span;
-use finch_syntax::ast::{Pattern, PatternKind};
+use finch_syntax::ast::Pattern;
 
 use super::{FnChecker, Ty};
-use crate::hir::{HirCondition, HirExpr, HirPattern, HirPatternKind};
+use crate::hir::{HirCondition, HirExpr};
 
 impl FnChecker<'_> {
     /// Open the one optional of a condition.
@@ -23,33 +23,17 @@ impl FnChecker<'_> {
         self.unwrap_optional_or(ty, span, hint)
     }
 
+    /// `payload` is what the optional holds, and `declared` the type that the
+    /// condition gives it. They differ in `if let shape: any Shape = circle`.
     pub(super) fn bind_condition(
         &mut self,
         pattern: &Pattern,
-        ty: &Ty,
+        declared: &Ty,
+        payload: Ty,
         value: HirExpr,
     ) -> HirCondition {
-        if let PatternKind::Binding { name, .. } = &pattern.kind {
-            let local = self.declare(&name.name, ty.clone(), name.span).id;
-            return HirCondition::Let { local, value };
-        }
-        let content = self.check_pattern(pattern, ty, false);
-        let optional = self.where_env.normalize(self.ctx, &value.ty);
-        let kind = match self.resolve_enum_case(&optional, "some") {
-            Some((enum_def, tag, _)) => HirPatternKind::EnumCase {
-                enum_def,
-                tag,
-                case_name: "some".to_string(),
-                name_span: Span::DUMMY,
-                args: vec![content],
-            },
-            None => HirPatternKind::Error,
-        };
-        let pattern = HirPattern {
-            kind,
-            ty: optional,
-            span: pattern.span,
-        };
-        HirCondition::Case { pattern, value }
+        let mut content = self.check_pattern(pattern, declared, false);
+        content.ty = payload;
+        HirCondition::unwrapping(content, value)
     }
 }

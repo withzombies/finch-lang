@@ -623,14 +623,19 @@ impl<'a> ClosureEnforcer<'a> {
 
     fn check_cond(&mut self, cond: &mut HirCondition, in_cross_task: bool, in_loop: bool) {
         match cond {
-            HirCondition::Let { local, value } => {
-                // Unwrapping preserves the payload's environment. This also
-                // covers the implicit binding in an optional member access.
-                let proof = self.check_operand(value, in_cross_task, in_loop);
-                self.bind_value(*local, proof);
-            }
-            HirCondition::Expr(e) | HirCondition::Case { value: e, .. } => {
+            HirCondition::Expr(e) => {
                 let _ = self.check_operand(e, in_cross_task, in_loop);
+            }
+            HirCondition::Case { pattern, value } => {
+                // Taking a value apart preserves the environment of each part.
+                // This also covers the implicit binding in an optional member
+                // access. A sendable part needs no proof, whatever is next to it.
+                let proof = self.check_operand(value, in_cross_task, in_loop);
+                pattern.for_each_binding(&mut |local| {
+                    if !is_ty_send(self.ctx, &self.locals[local.index()].ty, &self.where_env) {
+                        self.bind_value(local, proof.clone());
+                    }
+                });
             }
         }
     }

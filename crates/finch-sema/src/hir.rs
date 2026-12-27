@@ -1142,15 +1142,57 @@ pub fn assigned_local(mut expr: &HirExpr) -> Option<LocalId> {
 #[derive(Debug, Clone)]
 pub enum HirCondition {
     Expr(HirExpr),
-    Let { local: LocalId, value: HirExpr },
-    Case { pattern: HirPattern, value: HirExpr },
+    /// `if case .ok(n) = v`. Also `if let x = v`, as the pattern `.some(x)`.
+    Case {
+        pattern: HirPattern,
+        value: HirExpr,
+    },
 }
 
 impl HirCondition {
     /// The expression that the condition evaluates, before any binding.
     pub fn value(&self) -> &HirExpr {
         match self {
-            Self::Expr(value) | Self::Let { value, .. } | Self::Case { value, .. } => value,
+            Self::Expr(value) | Self::Case { value, .. } => value,
+        }
+    }
+
+    /// Take `content` out of the optional `value`, as `if let` does. Nothing
+    /// in the source names the case, so its name has a dummy span.
+    pub(crate) fn unwrapping(content: HirPattern, value: HirExpr) -> Self {
+        let pattern = HirPattern {
+            span: content.span,
+            ty: value.ty.clone(),
+            kind: HirPatternKind::EnumCase {
+                enum_def: crate::ids::WellKnown::Optional.def_id(),
+                tag: OPTIONAL_SOME_TAG,
+                case_name: "some".to_string(),
+                name_span: Span::DUMMY,
+                args: vec![content],
+            },
+        };
+        Self::Case { pattern, value }
+    }
+
+    /// The name and the optional of `if let x = v`. A condition that writes
+    /// the case, such as `if case .some(let x) = v`, is not one of these.
+    pub fn optional_binding(&self) -> Option<(LocalId, &HirExpr)> {
+        let Self::Case { pattern, value } = self else {
+            return None;
+        };
+        match &pattern.kind {
+            HirPatternKind::EnumCase {
+                name_span, args, ..
+            } if name_span.is_dummy() => match args.as_slice() {
+                [
+                    HirPattern {
+                        kind: HirPatternKind::Binding(local),
+                        ..
+                    },
+                ] => Some((*local, value)),
+                _ => None,
+            },
+            _ => None,
         }
     }
 }
@@ -1794,6 +1836,9 @@ impl CheckSource {
     }
 }
 
+/// The tag of `.some`. The declaration of `Optional` has `.none` first.
+const OPTIONAL_SOME_TAG: u32 = 1;
+
 impl HirExprKind {
     pub(crate) fn some(value: HirExpr) -> Self {
         Self::Call {
@@ -1801,7 +1846,7 @@ impl HirExprKind {
             receiver: None,
             target: CallTarget::EnumVariant {
                 enum_def: crate::ids::WellKnown::Optional.def_id(),
-                tag: 1,
+                tag: OPTIONAL_SOME_TAG,
             },
             args: vec![value],
             names: CallNames::default(),

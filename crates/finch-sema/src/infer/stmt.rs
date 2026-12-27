@@ -455,9 +455,9 @@ impl FnChecker<'_> {
                         self.check_assignable(&a, &unwrapped, *span, "`if let` binding");
                         a
                     } else {
-                        unwrapped
+                        unwrapped.clone()
                     };
-                    out.push(self.bind_condition(pattern, &final_ty, hv));
+                    out.push(self.bind_condition(pattern, &final_ty, unwrapped, hv));
                 }
                 IfCondition::Case { pattern, value, .. } => {
                     let hv = self.check_expr(value, None);

@@ -171,6 +171,28 @@ fn reading_an_argument_and_its_let_fields_counts_nothing() {
     );
 }
 
+/// `if let x = cart.items` and the longer pattern look into the field and
+/// claim only what they bind.
+#[test]
+fn a_condition_reads_a_stored_optional_in_place() {
+    let module = lower(
+        r#"
+class Cart { var items: [Int]?  var pair: (String, [Int])? }
+func short(_ cart: Cart) -> Int { if let x = cart.items { x.count } else { 0 } }
+func long(_ cart: Cart) -> Int { if case .some(let x) = cart.items { x.count } else { 0 } }
+func parts(_ cart: Cart) -> Int { if let (_, x) = cart.pair { x.count } else { 0 } }
+func main() {
+    let cart = Cart(items: .some([1]), pair: nil)
+    print(short(cart) + long(cart) + parts(cart))
+}
+"#,
+    );
+    for name in ["short", "long", "parts"] {
+        let shown = format_module(&module);
+        assert_eq!(counted(&module, name), 2, "{name}\n{shown}");
+    }
+}
+
 #[test]
 fn a_function_owns_what_it_stores_returns_or_changes() {
     let module = lower(

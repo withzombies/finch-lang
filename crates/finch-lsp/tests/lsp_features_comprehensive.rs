@@ -1581,6 +1581,40 @@ func main() {
     );
 }
 
+/// The names in `if let` are found like those of any other pattern. The
+/// optional that the condition opens adds no use of its own.
+#[test]
+fn the_names_of_an_if_let_are_found_with_their_uses() {
+    let src = r#"func place() -> (Int, Int)? { .some((1, 2)) }
+
+func main() {
+    let bird: String? = .some("wren")
+    if let name = bird { print(name) }
+    if let bird { print(bird) }
+    if let (row, seat) = place() { print(row + seat) }
+    print(bird?.trimmed() == nil)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+    let mut check = |at: &str, expected: &[&str]| {
+        let at = find_pos_after(src, at);
+        assert_eq!(reference_texts(&mut h, &uri, src, at), expected, "{at:?}");
+    };
+    check("if let ", &["name = bird { print(name) }", "name) }"]);
+    check("print(na", &["name = bird { print(name) }", "name) }"]);
+    check(
+        "if let (",
+        &[
+            "row, seat) = place() { print(row + seat) }",
+            "row + seat) }",
+        ],
+    );
+    check(
+        "(row, ",
+        &["seat) = place() { print(row + seat) }", "seat) }"],
+    );
+}
+
 /// A call is a reference to a type only where it writes a name for the type.
 #[test]
 fn a_type_is_found_in_the_calls_that_write_its_name() {

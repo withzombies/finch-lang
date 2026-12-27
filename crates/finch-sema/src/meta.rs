@@ -1012,21 +1012,13 @@ fn hash_conditions(conds: &[HirCondition], scopes: &[&[HirLocal]], h: &mut Fnv1a
     conds.len().hash(h);
     for c in conds {
         match c {
-            HirCondition::Expr(e) => {
-                0u8.hash(h);
-                hash_expr(e, scopes, h);
-            }
-            HirCondition::Let { local, value } => {
-                1u8.hash(h);
-                local.hash(h);
-                hash_expr(value, scopes, h);
-            }
-            HirCondition::Case { pattern, value } => {
+            HirCondition::Expr(_) => 0u8.hash(h),
+            HirCondition::Case { pattern, .. } => {
                 2u8.hash(h);
                 hash_pattern(pattern, h);
-                hash_expr(value, scopes, h);
             }
         }
+        hash_expr(c.value(), scopes, h);
     }
 }
 
