@@ -3,7 +3,8 @@
 //! The harness runs one case at a time, in a cancellation boundary of its
 //! own. A task belongs to the case if it or a task above it began inside. A
 //! failure that ends the case cancels the boundary, so the case leaves on the
-//! path of any other cancellation, with every cleanup.
+//! path of any other cancellation, with every cleanup. Then the actions of
+//! `testing.afterwards` run, each in a boundary of its own.
 
 use std::io::Write as _;
 use std::sync::atomic::Ordering;
@@ -17,19 +18,27 @@ use crate::collections::string::{string_as_str, string_from_str};
 use crate::core_io::{decode_diag_str, format_trap_message};
 use crate::sched::callers::Way;
 use crate::sched::current_task;
+use crate::scope::claim::{ClosureEntry, Compiled};
 use crate::scope::scope::Scope;
-use crate::sync::bridge::{Clock as _, RuntimeClock, TimerHandle};
+use crate::sync::bridge::{Clock as _, Interruption, RuntimeClock, TimerHandle};
 use crate::test_log;
 
 struct Case {
     /// Unlike an index, no two cases of a process share it. Zero means none.
     number: u64,
+    /// What a failure ends now: the test itself or one of its actions.
     boundary: Arc<Scope>,
+    /// Failures since that began.
     failures: usize,
+    failed: bool,
     skipped: bool,
     /// It has been cancelled.
     ending: bool,
     timer: Option<TimerHandle>,
+    /// The test itself has ended, and its actions run.
+    is_over: bool,
+    /// What `testing.afterwards` asked for. The last one runs first.
+    afterwards: Vec<Compiled>,
 }
 
 /// A failed check in a loop must not fill the disk.
@@ -37,6 +46,7 @@ const MOST_FAILURES: usize = 20;
 
 impl Case {
     fn note(&mut self, text: &str) {
+        self.failed = true;
         self.failures += 1;
         if self.failures <= MOST_FAILURES {
             print_failure(text);
@@ -50,7 +60,9 @@ impl Case {
 
     /// Only the first reason counts.
     fn skip(&mut self, why: &str) {
-        if !self.skipped {
+        if self.is_over {
+            self.note(&format!("the test has already run: {why}"));
+        } else if !self.skipped {
             self.skipped = true;
             test_log::record(RecordKind::Skipped, why);
         }
@@ -134,9 +146,12 @@ pub extern "C" fn rt_test_case_begin(limit_ms: i64) {
         number,
         boundary,
         failures: 0,
+        failed: false,
         skipped: false,
         ending: false,
         timer: None,
+        is_over: false,
+        afterwards: Vec::new(),
     });
     drop(cases);
     enter(number);
@@ -146,8 +161,8 @@ pub extern "C" fn rt_test_case_begin(limit_ms: i64) {
     }
 }
 
-/// Wait for everything that the case started and judge it. `completed` tells
-/// whether the test returned.
+/// Wait for everything that the case started, run what it left for the end and
+/// judge it. `completed` tells whether the test returned.
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_test_case_end(completed: u8) -> i64 {
     let boundary = cases()
@@ -155,29 +170,54 @@ pub extern "C" fn rt_test_case_end(completed: u8) -> i64 {
         .as_ref()
         .map(|case| Arc::clone(&case.boundary));
     // A child can still fail while the boundary drains.
-    let outer = boundary.and_then(|boundary| boundary.finish_boundary());
+    let mut outer = boundary.and_then(|boundary| boundary.finish_boundary());
+    if let Some(case) = cases().current.as_mut() {
+        if completed == 0 && outer.is_none() && !case.failed && !case.skipped {
+            // No failure asked for this. Never report it as a success.
+            case.note("the test was cancelled");
+        }
+        case.is_over = true;
+    }
+    while outer.is_none()
+        && let Some((boundary, action)) = next_action()
+    {
+        outer = run_action(&boundary, action);
+    }
     enter(0);
-    let case = cases().current.take();
-    let (failures, skipped, timer) = case.map_or((0, false, None), |case| {
-        (case.failures, case.skipped, case.timer)
-    });
-    if let Some(timer) = timer {
+    let mut case = cases().current.take();
+    // The limit covers the actions too.
+    if let Some(timer) = case.as_mut().and_then(|case| case.timer.take()) {
         RuntimeClock.cancel_timer(timer);
     }
-    let verdict = if outer.is_some() {
-        Verdict::Interrupted
-    } else if failures > 0 {
-        Verdict::Failed
-    } else if skipped {
-        Verdict::Skipped
-    } else if completed == 0 {
-        // No failure asked for this. Never report it as a success.
-        print_failure("the test was cancelled");
-        Verdict::Failed
-    } else {
-        Verdict::Passed
+    let verdict = match &case {
+        _ if outer.is_some() => Verdict::Interrupted,
+        Some(case) if case.failed => Verdict::Failed,
+        Some(case) if case.skipped => Verdict::Skipped,
+        _ => Verdict::Passed,
     };
     verdict as i64
+}
+
+/// The last action that is left, with a new boundary that its failures end.
+fn next_action() -> Option<(Arc<Scope>, Compiled)> {
+    let mut cases = cases();
+    let case = cases.current.as_mut()?;
+    let action = case.afterwards.pop()?;
+    let boundary = Scope::begin(None);
+    case.boundary = Arc::clone(&boundary);
+    case.failures = 0;
+    case.ending = false;
+    Some((boundary, action))
+}
+
+/// Run one action and everything that it starts. It may wait, and a failure in
+/// it ends only this action.
+fn run_action(boundary: &Arc<Scope>, action: Compiled) -> Option<Interruption> {
+    boundary.spawn_unnamed(action);
+    boundary.drain();
+    let outer = boundary.has_outer_interruption();
+    boundary.end();
+    outer
 }
 
 fn print_failure(text: &str) {
@@ -216,6 +256,32 @@ fn end_case(why: impl FnOnce(&mut Case)) -> Result<(), Elsewhere> {
     Ok(())
 }
 
+/// `testing.afterwards`. A cancelled task can still ask for its cleanup.
+///
+/// # Safety
+/// As for [`Compiled::closure`].
+// KANI: proof_par_result_ownership
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_test_afterwards_closure(entry: ClosureEntry, captures: *mut u8) {
+    // SAFETY: The compiler passes both halves of a closure that it hands over.
+    // KANI: proof_par_result_ownership
+    let action = unsafe { Compiled::closure(entry, captures) };
+    or_stop(keep_action(action), || {
+        let why = placed("`testing.afterwards` needs a running test");
+        format!("finch runtime trap: {why}")
+    });
+}
+
+fn keep_action(action: Compiled) -> Result<(), Elsewhere> {
+    let mut cases = cases();
+    let case = cases.current.as_mut().ok_or(Elsewhere::Program)?;
+    if case.number != of_current_task() {
+        return Err(Elsewhere::ForeignTask);
+    }
+    case.afterwards.push(action);
+    Ok(())
+}
+
 /// Note one failure and go on, unless there were too many.
 fn note(text: &str) -> Result<(), Elsewhere> {
     let boundary = {
@@ -236,7 +302,7 @@ fn or_stop(ended: Result<(), Elsewhere>, message: impl FnOnce() -> String) {
         Ok(()) => return,
         Err(Elsewhere::Program) => message(),
         Err(Elsewhere::ForeignTask) => {
-            "finch runtime trap: this task does not belong to the test, so it cannot end it".into()
+            "finch runtime trap: this task does not belong to the running test".into()
         }
     };
     crate::trap::stop(&message);

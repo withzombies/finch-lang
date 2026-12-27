@@ -66,7 +66,7 @@ impl Place {
     }
 }
 
-type ClosureEntry = unsafe extern "C" fn(*mut u8, *mut u8) -> u8;
+pub(crate) type ClosureEntry = unsafe extern "C" fn(*mut u8, *mut u8) -> u8;
 
 /// A generated child that has not started. Dropping it releases its captures.
 pub(crate) enum Compiled {
@@ -195,6 +195,28 @@ fn value_outcome(mut scope: RtScope, status: u8, word: usize, discard: Discard) 
 }
 
 impl Compiled {
+    /// A closure without arguments or a result.
+    ///
+    /// # Safety
+    /// `entry` is a compiled `(outcome, captures) -> status` entry that takes
+    /// over `captures` once it runs. The caller transfers one strong reference
+    /// to these sendable captures, or passes null if there are none.
+    // KANI: proof_par_result_ownership
+    pub(crate) unsafe fn closure(entry: ClosureEntry, captures: *mut u8) -> Self {
+        // SAFETY: An unstarted closure owns one strong reference or null.
+        // KANI: proof_par_result_ownership
+        unsafe extern "C" fn release(captures: *mut u8) {
+            // SAFETY: The caller transferred one ARC claim or a null handle.
+            // KANI: proof_par_result_ownership
+            unsafe { crate::arc::header::rt_rc_dec(captures.cast()) };
+        }
+        // SAFETY: The caller transfers the captures, and the entry takes
+        // responsibility for them once it runs.
+        // KANI: proof_par_result_ownership
+        let env = unsafe { Pack::new(captures, release) };
+        Self::Closure { entry, env }
+    }
+
     /// Run on the task that a worker started for this child.
     pub(super) fn run(self, child: &ChildContext) -> ChildOutcome {
         let id = child.child_id();

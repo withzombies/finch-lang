@@ -1,0 +1,53 @@
+// Let tasks wait until something has happened.
+//
+// ```finch
+// import sync
+// import time
+// func main() {
+//     let isReady = sync.Gate()
+//     withScope { scope in
+//         scope.spawn { print("reading the settings"); isReady.open() }
+//         isReady.wait()
+//         precondition(isReady.wait(within: time.Duration.seconds(1)))
+//     }
+// }
+// ```
+
+import time
+
+/// Tasks wait at a gate until another task opens it. It opens once and stays open.
+///
+/// Any number of tasks can wait, and a waiting task gives its thread to others. The gate
+/// wakes them, so nothing asks again and again. What a task did before `open` is visible
+/// to every task that has passed. `open` is allowed in `onExit` and `drop`.
+pub class Gate {
+    // Closed as long as the gate holds the only permit. A task that passes takes the
+    // permit and gives it back, which wakes the next one.
+    let permit: Semaphore
+    let opened: Atomic<Int> = Atomic(0)
+}
+
+impl Gate {
+    /// A closed gate.
+    pub init() {
+        self.permit = Semaphore(1)
+        // This never waits, so a cancelled task gets a closed gate too.
+        _ = self.permit.tryAcquire()
+    }
+
+    /// Let everyone pass, now and later. Opening it again changes nothing.
+    pub func open() {
+        if self.opened.fetchAdd(1) == 0 { self.permit.release() }
+    }
+
+    /// Wait until the gate is open. This has no limit of its own, so a gate that nobody
+    /// opens holds the task until it is cancelled.
+    pub func wait() {
+        if self.opened.read() == 0 { self.permit.withPermit {} }
+    }
+
+    /// Wait at most this long. Returns whether the gate is open. Zero does not wait.
+    pub func wait(within longest: time.Duration) -> Bool {
+        self.opened.read() > 0 || self.permit.withPermit(waitingAtMost: longest) {}.isSome
+    }
+}

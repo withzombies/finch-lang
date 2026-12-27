@@ -174,20 +174,42 @@ pub(super) fn spawn(
     if let Some(Operand::Const(MirConst::FnPtr(thunk))) = call.operands.get(1) {
         return spawn_par(fl, fb, *thunk, scope, call);
     }
+    let [function, environment] = owned_closure(fl, fb, call)?;
+    let args = [scope, function, environment];
+    let status = fl.runtime_value(fb, symbols::RT_SCOPE_SPAWN_CLOSURE_VOID, &args)?;
+    dispatch_status(fl, fb, status, call.exits)
+}
+
+/// `testing.afterwards`. The running case takes the closure over.
+pub(super) fn after_test(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    call: &Call<'_>,
+) -> Result<(), CodegenError> {
+    let closure = owned_closure(fl, fb, call)?;
+    fl.call_runtime(fb, symbols::RT_TEST_AFTERWARDS_CLOSURE, &closure)?;
+    fb.ins().jump(call.exits.ok, &[]);
+    Ok(())
+}
+
+/// The entry and the captures of the closure in argument 1. MIR has already
+/// promoted the captures, and the runtime takes them over.
+fn owned_closure(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    call: &Call<'_>,
+) -> Result<[Value; 2], CodegenError> {
     let [
         _,
         (LoweredValue::Addr { addr, .. }, MirType::Closure { .. }),
     ] = call.args
     else {
-        return Err(fl.invalid("scope.spawn needs a scope and a closure", call.span));
+        return Err(fl.invalid("a child task needs a scope and a closure", call.span));
     };
-    // MIR has already promoted the environment, and the scope takes it over.
     let function = load_ptr(fb, *addr, 0);
     let environment = load_ptr(fb, *addr, PTR_SIZE);
     let function = callbacks::owned_entry(fl, fb, function, environment)?;
-    let args = [scope, function, environment];
-    let status = fl.runtime_value(fb, symbols::RT_SCOPE_SPAWN_CLOSURE_VOID, &args)?;
-    dispatch_status(fl, fb, status, call.exits)
+    Ok([function, environment])
 }
 
 /// `par let x = f(args...)` as `(scope, thunk, args...)`.

@@ -121,6 +121,10 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
             finch_rt::test_case::rt_test_note as *const () as usize,
         ),
         (
+            symbols::RT_TEST_AFTERWARDS_CLOSURE,
+            finch_rt::test_case::rt_test_afterwards_closure as *const () as usize,
+        ),
+        (
             symbols::RT_TEST_REQUIRE,
             finch_rt::test_case::rt_test_require as *const () as usize,
         ),

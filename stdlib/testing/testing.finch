@@ -1,4 +1,5 @@
-// End or skip a test with a reason. `#expect` and `#require` need no import.
+// End or skip a test with a reason, clean up after it and wait for something in it.
+// `#expect` and `#require` need no import.
 //
 // ```finch
 // import strings
@@ -15,6 +16,9 @@
 // }
 // ```
 
+import tasks
+import time
+
 /// Fail the running test with a reason and end it. Every `onExit` and `Drop` on the
 /// way runs, and the children of the test end. A helper can call this where it needs a
 /// value to go on. Outside of a test the program stops with the reason.
@@ -29,3 +33,38 @@ pub func fail(_ why: String) -> Never {
 pub func skip(_ why: String) -> Never {
     while true { _ = rt_test_skip(why) }
 }
+
+/// Run `action` when the test has ended, for cleanup that has to wait, such as removing a
+/// database from a server. Anything else can clean up in its `Drop`.
+///
+/// It runs after a pass, a failure, a skip and a cancellation, when every child of the
+/// test has ended. The last action runs first. Each has the test's rules: a failed
+/// `#expect` or `#require` fails the test, and `#require` ends only this action. A trap
+/// stops the process, so nothing runs after one.
+///
+/// `action` runs on another task, so it can capture only what tasks can share. Outside of
+/// a test the program stops.
+pub func afterwards(_ action: () -> Void) { runAfterTest(action) }
+
+/// Ask again until `holds` returns true. Returns false if that did not happen in time, and
+/// cancels a question that is still waiting then.
+///
+/// Use this only where nothing can tell you, as with a row that another program writes.
+/// Another task of the test can open a `sync.Gate`, which needs no questions. Write
+/// `#require(testing.eventually { ... })` to end the test with the text of the condition.
+pub func eventually(within longest: time.Duration = time.Duration.seconds(10), _ holds: () -> Bool) -> Bool {
+    let ended = tasks.withTimeout(longest) { () -> Result<Void, Never> in
+        var pause = 1
+        while !holds() {
+            tasks.sleep(time.Duration.milliseconds(pause))
+            if pause < longestPause { pause = pause * 2 }
+        }
+        return .ok(())
+    }
+    return ended.isOk
+}
+
+// Private helpers
+
+// Milliseconds. Short waits stay short, and long ones cost little.
+let longestPause = 16

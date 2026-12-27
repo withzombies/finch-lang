@@ -1,0 +1,95 @@
+import sync
+import tasks
+import testing
+import time
+
+// Opened by the cleanup of a child, which has to come before every action.
+func said(_ name: String) -> sync.Gate {
+    let gate = sync.Gate()
+    testing.afterwards { print(f"{name} {gate.wait(within: time.Duration.zero())}") }
+    return gate
+}
+
+func pause() { tasks.sleep(time.Duration.milliseconds(5)) }
+func say(_ text: String) { testing.afterwards { pause(); print("did " + text) } }
+
+@Test
+func passes() {
+    withScope { scope in
+        for _ in 0..<3 {
+            scope.spawn { testing.afterwards { print("did shared") } }
+        }
+    }
+    say("p1")
+    say("p2")
+    print("body of passes")
+}
+
+@Test
+func requires() {
+    say("r1")
+    let ended = said("child ended")
+    withScope { scope in
+        scope.spawn { scoped { tasks.sleep(time.Duration.minutes(5)) } onExit: { ended.open() } }
+        scope.spawn { say("r2"); pause(); #require(1 == 2) }
+    }
+    say("never")
+}
+
+@Test
+func returnsAnError() -> Result<Void, String> {
+    say("e1")
+    return .err("no birds")
+}
+
+@Test
+func skips() {
+    say("s1")
+    testing.skip("no server")
+}
+
+@Test
+func cancelledInside() {
+    let stop = tasks.Cancellation()
+    let ended = said("cut")
+    let cut = tasks.withCancellation(stop) { () -> Result<Void, Never> in
+        scoped {
+            stop.cancel()
+            pause()
+        } onExit: { ended.open() }
+        return .ok(())
+    }
+    #expect(cut.isErr)
+    say("c1")
+}
+
+@Test
+func cleanupFailsToo() {
+    say("f1")
+    testing.afterwards { #expect("second" == "failure"); print("went on") }
+    testing.afterwards {
+        testing.afterwards { print("did f3") }
+        let ended = said("cleanup child ended")
+        withScope { scope in
+            scope.spawn { scoped { tasks.sleep(time.Duration.minutes(5)) } onExit: { ended.open() } }
+            scope.spawn { #require("third" == "one") }
+        }
+        print("never here")
+    }
+    #require("first" == "failure")
+}
+
+@Test
+func onlyTheCleanupFails() {
+    testing.afterwards { testing.fail("the folder is gone") }
+    print("body of onlyTheCleanupFails")
+}
+
+@Test
+func skipsTooLate() { testing.afterwards { testing.skip("no server") } }
+
+@Test
+func manyFailuresDoNotHideTheCleanup() {
+    testing.afterwards { #expect("last" == "one") }
+    while true { #expect(1 == 2) }
+}

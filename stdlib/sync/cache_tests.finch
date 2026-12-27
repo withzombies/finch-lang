@@ -3,20 +3,6 @@
 
 import tasks
 
-// Tasks wait here until another one opens it, so the tests need no fixed times.
-class Gate { let closed: Semaphore }
-
-impl Gate {
-    static func new() -> Gate {
-        let closed = Semaphore(1)
-        closed.acquire()
-        return Gate(closed: closed)
-    }
-
-    func open() { self.closed.release() }
-    func pass() { self.closed.withPermit {} }
-}
-
 class Hand { let at: Atomic<Int> = Atomic(0) }
 
 impl Hand {
@@ -34,17 +20,17 @@ func cacheAt(_ hand: Hand, atMost: Int = 64, staleFor: Int = 0) -> Tested {
 
 // A load that begins, and ends when the test says so.
 class SlowLoad {
-    let started: Gate = Gate.new()
-    let ended: Gate = Gate.new()
+    let started: Gate = Gate()
+    let ended: Gate = Gate()
 }
 
 impl SlowLoad {
     func run(_ answer: Result<Int, String>) -> Result<Int, String> {
         self.started.open()
-        self.ended.pass()
+        self.ended.wait()
         return answer
     }
-    func waitForStart() { self.started.pass() }
+    func waitForStart() { self.started.wait() }
     func end() { self.ended.open() }
 }
 
@@ -57,9 +43,9 @@ func askers(_ cache: Tested, _ key: String) -> Int {
 
 // Run `body` on a child that will wait for a load, and give it time to get there.
 func waiting(_ scope: Scope, _ body: () -> Void) {
-    let started = Gate.new()
+    let started = Gate()
     scope.spawn { started.open(); body() }
-    started.pass()
+    started.wait()
     let never = Semaphore(1)
     never.acquire()
     #expect(never.withPermit(waitingAtMost: time.Duration.milliseconds(20)) {}.isNone)
@@ -420,11 +406,11 @@ func cacheForgetsALoadThatACancelledTaskPushedOut() {
         let cache = Cache<FusedKey, String, Never>.new(atMost: 4)
         let stop = tasks.Cancellation()
         let fuse = Fuse(left: Atomic(at), cancel: { stop.cancel() })
-        let slow = Gate.new()
-        let begun = Gate.new()
+        let slow = Gate()
+        let begun = Gate()
         withScope { scope in
-            scope.spawn { _ = cache.get(plain("page")) { begun.open(); slow.pass(); return .ok("old") } }
-            begun.pass()
+            scope.spawn { _ = cache.get(plain("page")) { begun.open(); slow.wait(); return .ok("old") } }
+            begun.wait()
             for name in ["a", "b", "c"] { _ = cache.get(plain(name)) { .ok(name) } }
             let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(stop) {
                 _ = cache.get(FusedKey(name: "d", fuse: .some(fuse))) { .ok("d") }

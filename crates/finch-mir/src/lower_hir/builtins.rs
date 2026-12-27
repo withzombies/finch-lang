@@ -277,6 +277,10 @@ impl FnLowerer<'_, '_> {
             TasksWithPoolLimit | TasksWithPoolHandle => {
                 self.lower_with_pool(wk == TasksWithPoolLimit, args, ret_ty, span)
             }
+            // Like a child task, but without a scope to name.
+            TestAfterwards => {
+                self.lower_publication(RT_TEST_AFTERWARDS, Operand::NULL, args, ret_ty, span)
+            }
             RangePosition | RangeValue => {
                 let [arg] = args else { return None };
                 let walks = wk == RangePosition;

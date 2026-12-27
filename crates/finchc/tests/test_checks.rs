@@ -127,6 +127,10 @@ fn a_program_stops_at_a_failed_require() {
             "testing.skip(\"no bird\")",
             "finch runtime trap: main.finch:3: no bird\n",
         ),
+        (
+            "testing.afterwards { print(\"never\") }",
+            "finch runtime trap: main.finch:3: `testing.afterwards` needs a running test\n",
+        ),
     ] {
         let dir = TempDir::new().unwrap();
         let source = format!("import testing\nfunc main() {{\n    {statement}\n}}\n");
@@ -372,4 +376,85 @@ fn the_failures_stand_together_at_the_end() {
             .out
             .contains("failures")
     );
+}
+
+/// The lines that `name` printed and its failures.
+fn case_of<'a>(run: &'a Run, name: &str) -> Vec<&'a str> {
+    let start = format!("test {name} ...");
+    let lines = run.out.lines().skip_while(|line| *line != start).skip(1);
+    lines.take_while(|line| !line.starts_with("test")).collect()
+}
+
+/// After a pass, a failure, an error, a skip and a cancellation, last one first.
+/// A failure in the cleanup is reported behind the first one.
+#[test]
+fn afterwards_runs_its_actions_whatever_ended_the_test() {
+    let source = include_str!("test_checks/afterwards.finch");
+    for mode in MODES {
+        let run = run(source, mode);
+        assert_eq!(run.code, Some(1), "{}\n{}", run.out, run.err);
+        for (name, lines) in [
+            (
+                "passes",
+                &[
+                    "body of passes",
+                    "did p2",
+                    "did p1",
+                    "did shared",
+                    "did shared",
+                    "did shared",
+                ][..],
+            ),
+            ("requires", &["did r2", "child ended true", "did r1"]),
+            ("returnsAnError", &["did e1"]),
+            ("cancelledInside", &["did c1", "cut true"]),
+            (
+                "cleanupFailsToo",
+                &["cleanup child ended true", "did f3", "went on", "did f1"],
+            ),
+            ("onlyTheCleanupFails", &["body of onlyTheCleanupFails"]),
+        ] {
+            assert_eq!(case_of(&run, name), lines, "{name}\n{}", run.out);
+        }
+        assert!(run.out.contains("did s1"), "{}", run.out);
+        assert!(run.out.contains("skipped: no server"), "{}", run.out);
+        let mut rest = run.err.as_str();
+        for text in [
+            "#require(\"first\" == \"failure\")",
+            "#require(\"third\" == \"one\")",
+            "#expect(\"second\" == \"failure\")",
+            "the folder is gone",
+            "the test has already run: no server",
+            "20 checks failed, so the test ends here",
+            "#expect(\"last\" == \"one\")",
+        ] {
+            let at = rest
+                .find(text)
+                .unwrap_or_else(|| panic!("{text}\n{}", run.err));
+            rest = &rest[at..];
+        }
+    }
+}
+
+#[test]
+fn afterwards_takes_only_what_tasks_can_share() {
+    let task_local = r#"class Nest { var eggs: Int }
+@Test
+func counts() {
+    let nest = Nest(eggs: 1)
+    testing.afterwards { nest.eggs = 0 }
+}
+"#;
+    let borrowed = r#"@Test
+func counts() {
+    let eggs = Atomic(0)
+    testing.afterwards { _ = eggs.add(1) }
+}
+"#;
+    for (source, code, place) in [(task_local, "E0421", ":6:26"), (borrowed, "E0443", ":5:30")] {
+        let run = run(&format!("import testing\n{source}"), &[]);
+        assert_eq!(run.code, Some(1), "{}", run.err);
+        let shown = run.err.contains(code) && run.err.contains(place);
+        assert!(shown, "{}", run.err);
+    }
 }

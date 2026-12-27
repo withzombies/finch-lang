@@ -22,3 +22,38 @@ func requireGivesBackWhatIsInside() {
     #expect(#require(nested) == nil)
     #require(some == .some(3))
 }
+
+@Test
+func eventuallyAsksUntilTheAnswerIsYes() {
+    let arrived = Atomic(0)
+    withScope { scope in
+        scope.spawn {
+            tasks.sleep(time.Duration.milliseconds(20))
+            _ = arrived.add(1)
+        }
+        #expect(eventually { arrived.read() == 1 })
+    }
+    var asked = 0
+    #expect(eventually { asked += 1; return asked == 3 })
+    #expect(asked == 3)
+}
+
+@Test
+func eventuallyGivesUp() {
+    let begun = time.elapsed()
+    #expect(!eventually(within: time.Duration.milliseconds(20)) { false })
+    // A question that never comes back is cut off too.
+    #expect(!eventually(within: time.Duration.milliseconds(20)) { tasks.sleep(time.Duration.hours(1)); return true })
+    #expect(time.elapsed().subtractingClamped(begun) < time.Duration.minutes(5))
+}
+
+@Test
+func manyTasksCanWaitForTheSameThing() {
+    let arrived = Atomic(0)
+    let passed = Atomic(0)
+    withScope { scope in
+        for _ in 0..<64 { scope.spawn { if (eventually { arrived.read() == 64 }) { _ = passed.add(1) } } }
+        for _ in 0..<64 { scope.spawn { _ = arrived.add(1) } }
+    }
+    #expect(passed.read() == 64)
+}

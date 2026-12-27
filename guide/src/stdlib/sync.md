@@ -13,7 +13,7 @@ func main() {
 }
 ```
 
-The `sync` module provides `Atomic<Int>`, `Mutex<T>`, deadlock-free multi-lock acquisition via `sync.withLocks`, `Semaphore`, `Service<State>`, 32-shard `ConcurrentSet<T>` and `ConcurrentMap<K, V>`, the bounded `Cache<K, V, E>`, and higher-level concurrency utilities including `OnceFlag`, `TokenBucket`, `BoundedQueue`, and `ActorCell`.
+The `sync` module provides `Atomic<Int>`, `Mutex<T>`, deadlock-free multi-lock acquisition via `sync.withLocks`, `Semaphore`, `Gate`, `Service<State>`, 32-shard `ConcurrentSet<T>` and `ConcurrentMap<K, V>`, the bounded `Cache<K, V, E>`, and higher-level concurrency utilities including `OnceFlag`, `TokenBucket`, `BoundedQueue`, and `ActorCell`.
 
 > **Guide:** See [Scoped cleanup, actors, mutexes, and streams](../actors-locks-and-cleanup.md) and [Task isolation and `move`](../isolation-and-sending.md) for patterns and examples.
 
@@ -279,7 +279,7 @@ func transfer(_ from: Mutex<Int>, _ to: Mutex<Int>, amount: Int) -> Transfer {
 Counting semaphore for bounding concurrent access to pools, rate-limited backends, or external resources.
 A permit does not belong to a task. A block that asks the same semaphore again needs a second permit, and with none free it waits for itself.
 
-- **Construction**: `Semaphore(permits)` or `sync.Semaphore(permits)`, with at least one permit. A semaphore is not a signal. Zero permits, or releasing more than were acquired, traps. To wake another task, cancel a `tasks.Cancellation`.
+- **Construction**: `Semaphore(permits)` or `sync.Semaphore(permits)`, with at least one permit. Zero permits, or releasing more than were acquired, traps. A semaphore is not a signal. To tell other tasks that something has happened, open a [`Gate`](#gate).
 - **`Send`**: Always `Send`.
 - **Committed grants**: Just like `Mutex`, a permit granted while waking is committed and released once via cleanup even if cancellation fires before the body runs.
 
@@ -298,6 +298,44 @@ pub enum PermitAttempt {
 | `acquire` | `func acquire() -> Void` | No (parks) | Acquires one permit, suspending until available. |
 | `tryAcquire` | `func tryAcquire() -> PermitAttempt` | **Yes** | Non-blocking acquisition returning `.granted` or `.busy`. |
 | `release` | `func release() -> Void` | **Yes** | Releases one permit back to the semaphore. |
+
+---
+
+## `Gate`
+
+Tasks wait at a gate until another task opens it. It opens once and stays open.
+
+```finch
+import sync
+
+func main() {
+    let settingsAreRead = sync.Gate()
+    withScope { scope in
+        for n in 1...3 {
+            scope.spawn {
+                settingsAreRead.wait()
+                print(f"worker {n} starts")
+            }
+        }
+        print("reading the settings")
+        settingsAreRead.open()
+    }
+}
+```
+
+- **Construction**: `sync.Gate()` is closed.
+- **`Send`**: Always `Send`. It is a class, so pass it to as many tasks as you like.
+- **Waiting**: A waiting task gives its thread to others, and `open` wakes it. What a task did before `open` is visible to every task that has passed.
+
+| Method | Signature | Safe in `onExit` | Description |
+| :--- | :--- | :---: | :--- |
+| `open` | `func open() -> Void` | **Yes** | Lets everyone pass, now and later. Opening it again changes nothing. |
+| `wait` | `func wait() -> Void` | No (parks) | Waits until the gate is open, or until the task is cancelled. |
+| `wait(within:)` | `func wait(within: time.Duration) -> Bool` | No (parks) | Waits at most this long. Returns whether the gate is open. Zero does not wait. |
+
+A gate cannot be closed again. For a limited number of tasks at once use a
+[`Semaphore`](#semaphore-and-permitattempt), and to *stop* work use a
+[`tasks.Cancellation`](tasks.md#taskswithcancellation).
 
 ---
 

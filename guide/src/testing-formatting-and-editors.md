@@ -158,6 +158,92 @@ Where everything must run, such as in CI, add `--deny-skips`. Then a skipped
 test makes the run fail. A check that failed before the skip, or in the
 cleanup after it, still fails the test.
 
+### Wait for another task
+
+A test of tasks often has to wait until one of them has got somewhere. Give it a
+[`sync.Gate`](stdlib/sync.md#gate), and let the task open it:
+
+```finch
+import sync
+import time
+
+@Test
+func theNestIsBuiltFirst() {
+    let nestIsReady = sync.Gate()
+    withScope { scope in
+        scope.spawn { nestIsReady.open() }
+        #require(nestIsReady.wait(within: time.Duration.seconds(10)))
+    }
+}
+```
+
+The gate wakes the test, so there is no fixed time to choose. If nobody opens it,
+the test ends at this line. `nestIsReady.wait()` has no limit of its own.
+
+Sometimes nothing can tell you, for example when another program writes a file.
+Then ask again and again with `testing.eventually`:
+
+```finch
+import fs
+import tempfile
+import testing
+
+@Test
+func theReportIsWritten() {
+    let folder = #require(tempfile.TempDir.create())
+    let report = folder.path() + "/report.txt"
+    withScope { scope in
+        scope.spawn { #require(fs.writeString(report, "3 finches")) }
+        #require(testing.eventually { fs.exists(report) })
+    }
+}
+```
+
+It returns `true` as soon as the block does, and `false` after 10 seconds.
+`testing.eventually(within: time.Duration.minutes(1)) { ... }` waits longer. A
+question that is still running at the limit is cancelled. The test sleeps between
+two questions, at first for a millisecond and later for 16. Do not write a loop with
+`while` for this, because it never ends when something is broken.
+
+### Clean up after a test
+
+A value that cleans up in its `Drop`, such as a `tempfile.TempDir`, needs nothing.
+It disappears when the test ends, however it ends. A helper can return such a value,
+or a class that holds several of them.
+
+A `Drop` must not wait. For cleanup that has to, such as `DROP DATABASE` on a server,
+use `testing.afterwards`:
+
+```finch
+import sqlite
+import testing
+
+func birdsTable(_ db: sqlite.SqliteDb) {
+    testing.afterwards { #expect(db.execute("DROP TABLE birds", params: []).isOk) }
+    #require(db.execute("CREATE TABLE birds (name TEXT)", params: []))
+}
+
+@Test
+func startsWithoutBirds() {
+    let db = #require(sqlite.inMemory())
+    birdsTable(db)
+    let birds = #require(db.query("SELECT name FROM birds", params: []))
+    #expect(birds.rows.isEmpty)
+}
+```
+
+The action runs when the test and all its tasks have ended: after a pass, a failure, a
+skip and a cancellation. With several actions the last one runs first, so what was
+made last goes first. Ask for the cleanup before you make the thing. Then it also
+runs if the test is cancelled halfway.
+
+A failed check in an action fails the test and is shown after the failures of the
+test itself. `#require` ends only this action, and the others still run. A trap, such
+as an index out of range, stops the process, and no action runs then.
+
+The action runs on another task. **Reject** a capture that tasks cannot share with
+`E0421`, as for `scope.spawn`. Outside of a test the call stops the program.
+
 ### Returning an error from a test
 
 A test returns nothing or `Result<Void, E>`. With a `Result`, use `?` for

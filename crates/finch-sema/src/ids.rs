@@ -628,6 +628,7 @@ well_known! {
     SocketUnconfirmedBytesMethod = 511,
     SharedFileFromInput = 512,
     SharedFileMetadata = 513,
+    TestAfterwards = 518,
 
     // ---- The fields of a record type (`guide/src/stdlib/codecs.md#ask-a-type-for-its-fields`) ----
     FieldVisitor = 514,

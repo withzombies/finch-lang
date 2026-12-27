@@ -102,6 +102,8 @@ runtime_symbols! {
     RT_TEST_NOTE(Ptr, Ptr, I64, I32) = "rt_test_note";
     /// Fail the case and cancel it. Always answers that the task is cancelled.
     RT_TEST_REQUIRE(Ptr, Ptr, I64, I32) -> I8 = "rt_test_require";
+    /// Keep a closure for the end of the case.
+    RT_TEST_AFTERWARDS_CLOSURE(Ptr, Ptr) = "rt_test_afterwards_closure";
 
     // Memory / ARC / Weak / Cycle Collection / Outcomes
     RT_ALLOC_OBJ(Ptr) -> Ptr = "rt_alloc_obj";
@@ -438,6 +440,9 @@ runtime_symbols! {
 
     /// Codegen expands this into a read of the boxed error.
     RT_UNPACK_PAR_ERR = "rt_unpack_par_err";
+    /// Codegen passes the two halves of the closure to
+    /// [`RT_TEST_AFTERWARDS_CLOSURE`].
+    RT_TEST_AFTERWARDS = "rt_test_afterwards";
 }
 
 /// Private file in which a test program records what became of its case. The

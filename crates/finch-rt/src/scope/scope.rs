@@ -692,7 +692,7 @@ impl Scope {
     }
 
     /// The same for a child that nobody can join. Its slot is used again.
-    pub(super) fn spawn_unnamed(self: &Arc<Self>, work: Compiled) -> bool {
+    pub(crate) fn spawn_unnamed(self: &Arc<Self>, work: Compiled) -> bool {
         self.spawn_generated(false, false, work).is_some()
     }
 
@@ -1700,19 +1700,11 @@ pub unsafe extern "C" fn rt_scope_spawn_closure_void(
     fn_ptr: unsafe extern "C" fn(*mut u8, *mut u8) -> u8,
     env_ptr: *mut u8,
 ) -> u8 {
-    // SAFETY: An unstarted closure owns one strong environment reference.
-    // KANI: proof_par_result_ownership
-    unsafe extern "C" fn release_env(ptr: *mut u8) {
-        // SAFETY: The caller transferred one ARC claim or a null handle.
-        // KANI: proof_par_result_ownership
-        unsafe { crate::arc::header::rt_rc_dec(ptr.cast()) };
-    }
-    // SAFETY: The caller transfers the sendable environment and guarantees
-    // the entry takes responsibility for it once invoked.
-    // KANI: proof_par_result_ownership
-    let env = unsafe { super::owned_par::Pack::new(env_ptr, release_env) };
     // Take ownership before checking. A skipped body must still release
     // the captures the parent transferred to the spawn.
+    // SAFETY: The caller makes the same promises about both halves.
+    // KANI: proof_par_result_ownership
+    let work = unsafe { Compiled::closure(fn_ptr, env_ptr) };
     if crate::sched::worker::current_task_cancelled() {
         return CallStatus::Cancel.as_u8();
     }
@@ -1721,7 +1713,6 @@ pub unsafe extern "C" fn rt_scope_spawn_closure_void(
     let Some(scope) = (unsafe { scope.as_ref() }) else {
         return CallStatus::Cancel.as_u8();
     };
-    let work = Compiled::Closure { entry: fn_ptr, env };
     if scope.scope.spawn_unnamed(work) {
         CallStatus::Ok.as_u8()
     } else {

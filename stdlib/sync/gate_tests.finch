@@ -1,0 +1,67 @@
+import tasks
+
+@Test
+func aGateLetsEveryoneThatWaitsPass() {
+    let gate = Gate()
+    let value = Atomic(0)
+    let seen = Atomic(0)
+    withScope { scope in
+        for n in 0..<200 {
+            scope.spawn {
+                if n % 2 == 0 { gate.wait() } else { #require(gate.wait(within: time.Duration.seconds(30))) }
+                _ = seen.add(value.read())
+            }
+        }
+        for _ in 0..<20 { tasks.yieldNow() }
+        #expect(seen.read() == 0)
+        _ = value.add(7)
+        gate.open()
+    }
+    #expect(seen.read() == 1400)
+}
+
+@Test
+func aGateStaysOpenAndCanBeOpenedAgain() {
+    let gate = Gate()
+    #expect(!gate.wait(within: time.Duration.zero()))
+    #expect(!gate.wait(within: time.Duration.milliseconds(5)))
+    withScope { scope in
+        for _ in 0..<20 { scope.spawn { gate.open() } }
+    }
+    gate.wait()
+    #expect(gate.wait(within: time.Duration.zero()))
+}
+
+@Test
+func aCancelledTaskLeavesTheGateToTheOthers() {
+    let gate = Gate()
+    let passed = Atomic(0)
+    withScope { scope in
+        scope.spawn { gate.wait(); _ = passed.add(1) }
+        for _ in 0..<20 {
+            let cut = tasks.withTimeout(time.Duration.milliseconds(1)) { () -> Result<Void, Never> in
+                gate.wait()
+                return .ok(())
+            }
+            #expect(cut == .err(.expired))
+        }
+        #expect(passed.read() == 0)
+        gate.open()
+    }
+    #expect(passed.read() == 1)
+}
+
+// A task that was cancelled can still make a gate and open one on its way out.
+@Test
+func aGateOpensDuringCleanup() {
+    let (gate, stop) = (Gate(), tasks.Cancellation())
+    let ended = tasks.withCancellation(stop) { () -> Result<Void, Never> in
+        scoped {
+            stop.cancel()
+            tasks.sleep(time.Duration.minutes(1))
+        } onExit: { gate.open() }
+        return .ok(())
+    }
+    #expect(ended == .err(.cancelled))
+    #expect(gate.wait(within: time.Duration.zero()))
+}

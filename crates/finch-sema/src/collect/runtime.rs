@@ -142,6 +142,17 @@ impl SemaContext {
         }
     }
 
+    /// `testing.afterwards` gives its action to the running case.
+    pub(super) fn seed_test_cleanup(&mut self, module: ModuleId) {
+        declare! { self, Owner::Private(module);
+            TestAfterwards "runAfterTest"(
+                arg("action", func([], Ty::Void)).retained().at_most_once()
+                    .on_child_task("`testing.afterwards` runs its action on another task"),
+            ) -> Ty::Void,
+                spawns("testing.afterwards", "`testing.afterwards` starts a task later");
+        }
+    }
+
     /// Expose the scoped factory only to the verified iterator library.
     /// Both callbacks use normal closure ABI and their precise generic types.
     pub(super) fn seed_pull_stream_factory(&mut self, module: ModuleId) {

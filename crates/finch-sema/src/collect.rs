@@ -904,6 +904,9 @@ impl SemaContext {
             if lm.trusted_toolchain.contains(&ModuleId::STD_TASKS) {
                 ctx.seed_scoped_slots(mid);
             }
+            if lm.trusted_toolchain.contains(&ModuleId::STD_TESTING) {
+                ctx.seed_test_cleanup(mid);
+            }
             if lm.trusted_toolchain.contains(&ModuleId::STD_RANGES) {
                 ctx.seed_range_positions(mid);
             }

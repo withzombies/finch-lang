@@ -50,20 +50,20 @@ func syncConcurrentMapTasksNestShardsInOppositeOrder() {
     var far = "east"
     while shardIndexFor(far) == shardIndexFor("west") { far = far + "!" }
     let right = neighbours(far, "r", count: 2)
-    let first = Gate.new()
-    let second = Gate.new()
+    let first = Gate()
+    let second = Gate()
     withScope { scope in
         scope.spawn {
             _ = map.getOrInsert(left[0]) {
                 first.open()
-                second.pass()
+                second.wait()
                 return map.getOrInsert(right[0]) { 1 }
             }
         }
         scope.spawn {
             _ = map.upsert(right[1], default: {
                 second.open()
-                first.pass()
+                first.wait()
                 return map.upsert(left[1], default: { 2 }, update: { n in n })
             }, update: { n in n })
         }
@@ -75,17 +75,17 @@ func syncConcurrentMapTasksNestShardsInOppositeOrder() {
 func syncConcurrentMapSlowCallbackHoldsUpNoOtherKey() {
     let map: ConcurrentMap<String, Int> = ConcurrentMap.new()
     let others = neighbours("slow", "k", count: 20)
-    let started = Gate.new()
-    let finish = Gate.new()
+    let started = Gate()
+    let finish = Gate()
     withScope { scope in
         scope.spawn {
             _ = map.getOrInsert("slow") {
                 started.open()
-                finish.pass()
+                finish.wait()
                 return 1
             }
         }
-        started.pass()
+        started.wait()
         for key in others {
             #expect(map.set(key, 1) == nil)
             #expect(map.getOrInsert(key) { 9 } == 1)
@@ -102,7 +102,7 @@ func syncConcurrentMapSlowCallbackHoldsUpNoOtherKey() {
 @Test
 func syncConcurrentMapNextTaskTakesOverFromACancelledOne() {
     let map: ConcurrentMap<String, Int> = ConcurrentMap.new()
-    let started = Gate.new()
+    let started = Gate()
     let made = Atomic(0)
     withScope { scope in
         scope.spawn {
@@ -115,7 +115,7 @@ func syncConcurrentMapNextTaskTakesOverFromACancelledOne() {
             }
             #expect(cut.isErr)
         }
-        started.pass()
+        started.wait()
         for _ in 0..<5 {
             scope.spawn {
                 let value = map.getOrInsert("k") {
@@ -183,13 +183,13 @@ func syncConcurrentMapReleasesTheKeyOfEveryCancelledTask() {
 func syncConcurrentMapGivesUpTheTurnsOfABurst() {
     let map: ConcurrentMap<String, Int> = ConcurrentMap.new()
     let started = Atomic(0)
-    let all = Gate.new()
+    let all = Gate()
     withScope { scope in
         for n in 0..<500 {
             scope.spawn {
                 _ = map.getOrInsert(f"key {n}") {
                     if started.add(1) == 500 { all.open() }
-                    all.pass()
+                    all.wait()
                     return n
                 }
             }
@@ -202,18 +202,18 @@ func syncConcurrentMapGivesUpTheTurnsOfABurst() {
 @Test
 func syncConcurrentMapChangesWaitForACallbackOnTheirKey() {
     let map: ConcurrentMap<String, Int> = ConcurrentMap.new()
-    let started = Gate.new()
-    let finish = Gate.new()
+    let started = Gate()
+    let finish = Gate()
     withScope { scope in
         scope.spawn {
             let made = map.getOrInsert("k") {
                 started.open()
-                finish.pass()
+                finish.wait()
                 return 1
             }
             #expect(made == 1)
         }
-        started.pass()
+        started.wait()
         // Each change sees the finished value, or that of the change before it.
         scope.spawn {
             let old = map.set("k", 2)
@@ -230,14 +230,14 @@ func syncConcurrentMapChangesWaitForACallbackOnTheirKey() {
 @Test
 func syncConcurrentMapClearDropsTheResultOfARunningCallback() {
     let map: ConcurrentMap<String, Int> = ConcurrentMap.from([("up", 1)])
-    let started = Gate.new()
-    let update = Gate.new()
-    let finish = Gate.new()
+    let started = Gate()
+    let update = Gate()
+    let finish = Gate()
     withScope { scope in
         scope.spawn {
             let made = map.getOrInsert("k") {
                 started.open()
-                finish.pass()
+                finish.wait()
                 return 1
             }
             #expect(made == 1)
@@ -245,13 +245,13 @@ func syncConcurrentMapClearDropsTheResultOfARunningCallback() {
         scope.spawn {
             let next = map.upsert("up", default: { 0 }, update: { n in
                 update.open()
-                finish.pass()
+                finish.wait()
                 return n + 1
             })
             #expect(next == 2)
         }
-        started.pass()
-        update.pass()
+        started.wait()
+        update.wait()
         map.clear()
         #expect(map.isEmpty())
         // The key is free again, although the old callback still runs.

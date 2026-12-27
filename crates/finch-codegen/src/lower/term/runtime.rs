@@ -378,6 +378,7 @@ pub(super) fn lower(
         RT_UNPACK_PAR_ERR => tasks::take_error(fl, fb, call)?,
         RT_SCOPE_SIGNAL_ERR => tasks::signal_error(fl, fb, call)?,
         RT_SCOPE_SPAWN => tasks::spawn(fl, fb, call)?,
+        RT_TEST_AFTERWARDS => tasks::after_test(fl, fb, call)?,
         RT_TASK_JOIN => tasks::join(fl, fb, call)?,
         RT_SCOPE_WITH_TIMEOUT | RT_TASKS_WITH_CANCELLATION_RUN => {
             boundary::lower(fl, fb, name, call)?;

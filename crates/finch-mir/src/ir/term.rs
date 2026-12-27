@@ -109,7 +109,7 @@ impl MirCallee {
     /// borrow only the receiver before their payload.
     pub(crate) fn publication(&self) -> Option<Publication> {
         match self.runtime_name()? {
-            symbols::RT_SCOPE_SPAWN => Some(Publication::Spawn),
+            symbols::RT_SCOPE_SPAWN | symbols::RT_TEST_AFTERWARDS => Some(Publication::Spawn),
             symbols::RT_CHANNEL_SEND => Some(Publication::Channel),
             symbols::RT_SERVICE_CALL => Some(Publication::Service { callback: 1 }),
             symbols::RT_SERVICE_SERVE => Some(Publication::Service { callback: 2 }),
