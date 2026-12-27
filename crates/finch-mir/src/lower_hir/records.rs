@@ -34,8 +34,8 @@ impl FnLowerer<'_, '_> {
                     return;
                 };
                 self.write_record_step(writer, WriteStep::Begin(&record.name), record.span);
-                for (index, field) in record.fields.iter().enumerate() {
-                    let ty = self.resolve_ty(&field.ty);
+                let fields = self.ctx.record_fields(target, span);
+                for (index, (field, ty)) in fields.into_iter().enumerate() {
                     let op = Operand::Copy(value.clone().field(index));
                     self.write_record_step(
                         writer,
@@ -144,20 +144,13 @@ impl FnLowerer<'_, '_> {
     }
 
     pub(super) fn decode_record(&mut self, target: &Ty, decoder: &Ty, span: Span) {
-        let rec_ty = match decoder {
-            Ty::Opaque { def, .. } if *def == WellKnown::Decoder.def_id() => {
-                Some(Ty::well_known_opaque(WellKnown::RecordDecoder, vec![]))
-            }
-            _ => self
-                .ctx
-                .find_conformance(decoder, WellKnown::Decoder.def_id())
-                .and_then(|(c, subst)| {
-                    c.assoc_bindings
-                        .get("Record")
-                        .map(|ty| ty.substitute(&subst, Some(decoder)))
-                }),
-        };
-        let (Some(rec_ty), Some(def)) = (rec_ty, target.nominal_def()) else {
+        let rec_ty = self.resolve_ty(&Ty::AssocProj {
+            base: Box::new(decoder.clone()),
+            trait_def: WellKnown::Decoder.def_id(),
+            assoc_name: "Record".into(),
+        });
+        let found = !matches!(rec_ty, Ty::AssocProj { .. });
+        let Some(def) = target.nominal_def().filter(|_| found) else {
             self.emit_internal_error("missing Decoder.Record type", span);
             return;
         };
@@ -170,9 +163,9 @@ impl FnLowerer<'_, '_> {
                     self.emit_internal_error("missing struct for Decode", span);
                     return;
                 };
-                let mut operands = Vec::with_capacity(record.fields.len());
-                for field in &record.fields {
-                    let ty = self.resolve_ty(&field.ty);
+                let fields = self.ctx.record_fields(target, span);
+                let mut operands = Vec::with_capacity(fields.len());
+                for (field, ty) in fields {
                     operands.push(Operand::move_local(self.decode_field_local(
                         &rec,
                         &field.name,
@@ -245,17 +238,16 @@ impl FnLowerer<'_, '_> {
     /// Tell the visitor in the first argument about every field that
     /// [`Self::decode_record`] reads. An enum has cases and no fields.
     pub(super) fn visit_fields(&mut self, target: &Ty, visitor: &Ty, span: Span) {
-        let record = match target {
-            Ty::Struct { def, .. } => self.ctx.structs.get(def).copied(),
+        let fields = match target {
+            Ty::Struct { .. } => Some(self.ctx.record_fields(target, span)),
             _ => None,
         };
-        for field in record.iter().flat_map(|record| &record.fields) {
-            let ty = self.resolve_ty(&field.ty);
+        for (field, ty) in fields.iter().flatten() {
             let Some(visit) = self.ctx.resolve_trait_method_func(
                 WellKnown::FieldVisitor.def_id(),
                 WellKnown::FieldVisitorFieldMethod.def_id(),
                 visitor,
-                std::slice::from_ref(&ty),
+                std::slice::from_ref(ty),
             ) else {
                 self.emit_internal_error("missing FieldVisitor.field", span);
                 return;
@@ -268,7 +260,7 @@ impl FnLowerer<'_, '_> {
             self.call_direct(visit, args, None, field.span);
         }
         self.b
-            .return_value(Operand::const_bool(record.is_some()), span);
+            .return_value(Operand::const_bool(fields.is_some()), span);
     }
 
     /// If every value of a case has a default, `data` can be missing too.
@@ -366,12 +358,10 @@ impl FnLowerer<'_, '_> {
             self.read_record_step(&record.ty, record.reader, key, &wrapped, Some(ty), span);
         let ty = self.lower_ty(ty);
         let out = self.b.new_temp(ty, Some(format!("field_{key}")), span);
-        let tag = self.b.tag(result, span);
         let missing = self.b.new_block();
         let present = self.b.new_block();
         let done = self.b.new_block();
-        self.b
-            .switch_int(Operand::move_local(tag), vec![(0, missing)], present, span);
+        self.b.switch_on_tag(result, 0, missing, present, span);
 
         self.b.switch_to_block(present);
         self.b.set(out, Operand::payload(result, 1), span);

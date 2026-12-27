@@ -223,6 +223,7 @@ impl FnLowerer<'_, '_> {
         let previous = self
             .b
             .runtime_value(RT_POOL_PUSH_AMBIENT, pool, handle, span);
+        let depth = self.cleanup_stack.len();
         self.cleanup_stack.push(CleanupFrame::RuntimeCall {
             symbol: RT_POOL_POP_AMBIENT,
             argument: previous,
@@ -230,9 +231,8 @@ impl FnLowerer<'_, '_> {
         let ty = self.lower_ty(ret_ty);
         let out = self.result_slot(ty, None, span);
         self.call_closure_into(body, Vec::new(), out, span);
-        self.cleanup_stack.pop();
-        let previous = vec![Operand::copy_local(previous)];
-        self.emit_runtime_call(RT_POOL_POP_AMBIENT, previous, None, span);
+        self.drain_child_scopes_to(depth, span);
+        self.cleanup_stack.truncate(depth);
         Some(Operand::result(out))
     }
 
