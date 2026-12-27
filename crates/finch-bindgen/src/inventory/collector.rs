@@ -17,8 +17,8 @@ use super::lexer::{
     tokenize_rust,
 };
 use super::types::{
-    CrateInventory, OpaqueTypeKind, ReceiverKind, RustFunctionItem, RustParam, RustType,
-    RustTypeItem,
+    CrateInventory, OpaqueTypeKind, ReceiverKind, RustFunctionItem, RustItemSource, RustParam,
+    RustType, RustTypeItem,
 };
 
 /// Active compilation configuration used when filtering `#[cfg(...)]` attributes
@@ -250,12 +250,14 @@ impl CrateSourceCollector {
         mod_is_pub: bool,
     ) -> Result<(), BindgenError> {
         let mut active_cfg = true;
+        let mut doc_above = None;
 
         while *idx < tokens.len() {
             if stop_at_rbrace.is_some() && is_punct(&tokens[*idx], '}') {
                 *idx += 1;
                 return Ok(());
             }
+            gather_doc(&mut doc_above, &tokens[*idx]);
 
             // Handle outer and inner attributes `#[...]` / `#![...]`.
             if is_punct(&tokens[*idx], '#') {
@@ -279,6 +281,7 @@ impl CrateSourceCollector {
             let effectively_pub = mod_is_pub && item_is_pub;
             let cfg_enabled = active_cfg;
             active_cfg = true;
+            let doc = doc_above.take();
 
             if *idx >= tokens.len() {
                 break;
@@ -296,7 +299,6 @@ impl CrateSourceCollector {
                 break;
             }
 
-            let line = tokens[*idx].line;
             match &tokens[*idx].kind {
                 TokKind::Ident(kw) if kw == "fn" => {
                     *idx += 1;
@@ -308,8 +310,8 @@ impl CrateSourceCollector {
                         mod_path,
                         effectively_pub,
                         &qualifiers,
-                        Some(file_path.display().to_string()),
-                        Some(line),
+                        file_path,
+                        doc,
                     ) && cfg_enabled
                     {
                         if item_is_pub {
@@ -327,6 +329,7 @@ impl CrateSourceCollector {
                         OpaqueTypeKind::Enum
                     };
                     *idx += 1;
+                    let source = item_source(file_path, tokens.get(*idx), doc);
                     if let Some(name) = next_ident(tokens, idx) {
                         let generics = parse_generic_params(tokens, idx);
                         skip_item_tail(tokens, idx);
@@ -343,8 +346,7 @@ impl CrateSourceCollector {
                                     kind,
                                     is_pub: effectively_pub,
                                     generics,
-                                    source_file: Some(file_path.display().to_string()),
-                                    line: Some(line),
+                                    source,
                                 },
                             );
                         }
@@ -513,11 +515,13 @@ impl CrateSourceCollector {
         // Enter `{ ... }` of inherent `impl`.
         *idx += 1;
         let mut item_cfg = true;
+        let mut doc_above = None;
         while *idx < tokens.len() {
             if is_punct(&tokens[*idx], '}') {
                 *idx += 1;
                 break;
             }
+            gather_doc(&mut doc_above, &tokens[*idx]);
             if is_punct(&tokens[*idx], '#') {
                 *idx += 1;
                 if *idx < tokens.len() && is_punct(&tokens[*idx], '!') {
@@ -535,12 +539,12 @@ impl CrateSourceCollector {
             let method_is_pub = parse_visibility(tokens, idx);
             let cfg_ok = item_cfg;
             item_cfg = true;
+            let doc = doc_above.take();
 
             let qualifiers = parse_qualifiers(tokens, idx);
             if *idx >= tokens.len() {
                 break;
             }
-            let line = tokens[*idx].line;
             if matches!(&tokens[*idx].kind, TokKind::Ident(kw) if kw == "fn") {
                 *idx += 1;
                 if let Some(func) = parse_fn_item(
@@ -551,8 +555,8 @@ impl CrateSourceCollector {
                     mod_path,
                     mod_is_pub && method_is_pub,
                     &qualifiers,
-                    Some(file_path.display().to_string()),
-                    Some(line),
+                    file_path,
+                    doc,
                 ) && cfg_ok
                 {
                     if method_is_pub {
@@ -710,9 +714,10 @@ fn parse_fn_item(
     mod_path: &[String],
     is_pub: bool,
     qualifiers: &Qualifiers,
-    source_file: Option<String>,
-    line: Option<usize>,
+    file_path: &Path,
+    doc: Option<String>,
 ) -> Option<RustFunctionItem> {
+    let source = item_source(file_path, tokens.get(*idx), doc);
     let item_name = next_ident(tokens, idx)?;
     let inputs_start = *idx;
     let mut generics = impl_generics.to_vec();
@@ -764,8 +769,34 @@ fn parse_fn_item(
         is_unsafe: qualifiers.is_unsafe,
         params,
         return_type,
-        source_file,
-        line,
+        source,
+    })
+}
+
+/// The doc comment of an item can stand above its attributes or between them.
+fn gather_doc(doc: &mut Option<String>, tok: &Tok) {
+    let Some(more) = &tok.doc else {
+        return;
+    };
+    match doc {
+        Some(text) => {
+            text.push('\n');
+            text.push_str(more);
+        }
+        None => *doc = Some(more.clone()),
+    }
+}
+
+fn item_source(file: &Path, name: Option<&Tok>, doc: Option<String>) -> Option<RustItemSource> {
+    let name = name?;
+    let TokKind::Ident(text) = &name.kind else {
+        return None;
+    };
+    Some(RustItemSource {
+        file: file.to_path_buf(),
+        line: name.line,
+        columns: name.column..name.column + text.encode_utf16().count(),
+        doc,
     })
 }
 

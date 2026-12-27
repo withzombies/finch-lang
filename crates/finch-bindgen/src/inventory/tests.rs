@@ -407,3 +407,70 @@ fn receiver_parser_handles_lifetimes_and_rejects_glued_mutself() {
     );
     assert_eq!(inv.functions["Widget::glued"].receiver, ReceiverKind::None);
 }
+
+/// The line, the columns of the name and the doc of an item.
+fn place(source: &Option<RustItemSource>) -> (usize, std::ops::Range<usize>, Option<&str>) {
+    let source = source.as_ref().expect("a scanned item has a source");
+    (source.line, source.columns.clone(), source.doc.as_deref())
+}
+
+#[test]
+fn records_where_the_bound_item_stands_and_its_doc_comment() {
+    // A line scanner would stop at the first `Handle` and the first `get`,
+    // count the braces in the string and miss the doc above the attribute.
+    let src = r#"mod hidden {
+    /// Not this one.
+    struct Handle;
+    impl Handle {
+        /// Nor this.
+        fn get(&self) -> i64 { 0 }
+    }
+}
+const TEXT: &str = "{{{
+";
+/// Never built here.
+#[cfg(windows)]
+pub fn count() -> i64 { 0 }
+pub mod shape {
+    //// A frame, not a doc.
+    /// Holds a number.
+    ///
+    /// Second paragraph.
+    #[derive(Debug)]
+    /// After the attribute.
+    pub struct Handle { n: i64 }
+    impl Handle {
+        /* é𝄞 */ pub fn get(&self) -> i64 { self.n }
+    }
+}
+// An ordinary comment.
+pub fn count() -> i64 { 1 }
+pub use shape::Handle as Grip;
+"#;
+    let ctx = ExtractContext::new(SupportedTarget::MacOsArm64, []);
+    let inv = parse_rust_source("places", src, &ctx).expect("parse ok");
+
+    assert_eq!(
+        place(&inv.types["hidden::Handle"].source),
+        (3, 11..17, Some("Not this one."))
+    );
+    let doc = "Holds a number.\n\nSecond paragraph.\nAfter the attribute.";
+    assert_eq!(
+        place(&inv.types["shape::Handle"].source),
+        (21, 15..21, Some(doc))
+    );
+    // A re-export leads to the declaration, under either name.
+    assert_eq!(inv.types["Grip"].source, inv.types["shape::Handle"].source);
+    assert_eq!(
+        inv.functions["Grip::get"].source,
+        inv.functions["shape::Handle::get"].source
+    );
+    // `é` is one UTF-16 unit and `𝄞` is two. In bytes the name starts at 28.
+    assert_eq!(
+        place(&inv.functions["shape::Handle::get"].source),
+        (23, 25..28, None)
+    );
+    assert_eq!(place(&inv.functions["count"].source), (27, 7..12, None));
+    let file = inv.functions["count"].source.as_ref().map(|s| &s.file);
+    assert_eq!(file, Some(&std::path::PathBuf::from("src/lib.rs")));
+}

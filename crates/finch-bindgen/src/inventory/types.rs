@@ -2,6 +2,8 @@
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::path::PathBuf;
 
 use crate::error::UnsupportedItemInfo;
 
@@ -539,6 +541,19 @@ pub struct CrateInventory {
     pub unsupported_public_items: Vec<UnsupportedItemInfo>,
 }
 
+/// The name of a scanned item in its file, for an editor. A re-export keeps
+/// the place of the declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RustItemSource {
+    pub file: PathBuf,
+    /// 1-based.
+    pub line: usize,
+    /// The columns of the name, 0-based and in UTF-16 code units.
+    pub columns: Range<usize>,
+    /// The `///` lines above the item, without the marker.
+    pub doc: Option<String>,
+}
+
 /// A nominal Rust `struct` or `enum` discovered in the crate inventory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RustTypeItem {
@@ -552,10 +567,8 @@ pub struct RustTypeItem {
     pub is_pub: bool,
     /// Declared generic parameters (non-empty means unsupported for direct C-ABI binding).
     pub generics: Vec<String>,
-    /// Optional source file where the item was found.
-    pub source_file: Option<String>,
-    /// Optional 1-based line number.
-    pub line: Option<usize>,
+    /// Where a scan found the item. An explicit inventory has no sources.
+    pub source: Option<RustItemSource>,
 }
 
 /// A Rust free function or inherent `impl` method discovered in the crate inventory.
@@ -584,10 +597,8 @@ pub struct RustFunctionItem {
     pub params: Vec<RustParam>,
     /// Return type.
     pub return_type: RustType,
-    /// Optional source file where the item was found.
-    pub source_file: Option<String>,
-    /// Optional 1-based line number.
-    pub line: Option<usize>,
+    /// Where a scan found the item. An explicit inventory has no sources.
+    pub source: Option<RustItemSource>,
 }
 
 impl RustFunctionItem {

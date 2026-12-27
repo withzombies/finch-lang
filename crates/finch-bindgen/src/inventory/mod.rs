@@ -15,6 +15,6 @@ pub(crate) use collector::read_cargo_package_metadata;
 pub use collector::{ExtractContext, extract_crate_inventory, parse_rust_source};
 pub use resolve::{ResolvedExports, resolve_exports};
 pub use types::{
-    CrateInventory, FinchType, OpaqueTypeKind, ReceiverKind, RustFunctionItem, RustParam, RustType,
-    RustTypeItem,
+    CrateInventory, FinchType, OpaqueTypeKind, ReceiverKind, RustFunctionItem, RustItemSource,
+    RustParam, RustType, RustTypeItem,
 };

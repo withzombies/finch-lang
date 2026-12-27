@@ -13,7 +13,58 @@ pub(super) enum TokKind {
 #[derive(Debug, Clone)]
 pub(super) struct Tok {
     pub(super) kind: TokKind,
+    /// 1-based.
     pub(super) line: usize,
+    /// 0-based, in UTF-16 code units, as an editor counts.
+    pub(super) column: usize,
+    /// The `///` lines since the token before, without the marker.
+    pub(super) doc: Option<String>,
+}
+
+/// The tokens so far, with the place and the doc comment of the next one.
+struct TokenSink<'a> {
+    bytes: &'a [u8],
+    tokens: Vec<Tok>,
+    /// `line` and `column` are those of this offset.
+    seen: usize,
+    line: usize,
+    column: usize,
+    doc: Vec<&'a str>,
+}
+
+impl TokenSink<'_> {
+    fn push(&mut self, kind: TokKind, start: usize) {
+        for &byte in self.bytes.get(self.seen..start).unwrap_or_default() {
+            match byte {
+                b'\n' => {
+                    self.line += 1;
+                    self.column = 0;
+                }
+                // A continuation byte belongs to the scalar its lead counted.
+                0x80..=0xBF => {}
+                // Four bytes of UTF-8 are a surrogate pair.
+                0xF0.. => self.column += 2,
+                _ => self.column += 1,
+            }
+        }
+        self.seen = self.seen.max(start);
+        let doc = (!self.doc.is_empty()).then(|| std::mem::take(&mut self.doc).join("\n"));
+        self.tokens.push(Tok {
+            kind,
+            line: self.line,
+            column: self.column,
+            doc,
+        });
+    }
+}
+
+/// The text of an outer doc comment line. `////` and `//!` are none.
+fn outer_doc_line(comment: &str) -> Option<&str> {
+    let text = comment.strip_prefix("///")?;
+    if text.starts_with('/') {
+        return None;
+    }
+    Some(text.strip_prefix(' ').unwrap_or(text).trim_end())
 }
 
 pub(super) fn next_ident(tokens: &[Tok], idx: &mut usize) -> Option<String> {
@@ -244,26 +295,29 @@ pub(super) fn render_tokens(tokens: &[Tok]) -> String {
 
 pub(super) fn tokenize_rust(src: &str) -> Vec<Tok> {
     let bytes = src.as_bytes();
-    let mut tokens = Vec::new();
+    let mut sink = TokenSink {
+        bytes,
+        tokens: Vec::new(),
+        seen: 0,
+        line: 1,
+        column: 0,
+        doc: Vec::new(),
+    };
     let mut i = 0usize;
-    let mut line = 1usize;
 
     while i < bytes.len() {
         let b = bytes[i];
-        if b == b'\n' {
-            line += 1;
-            i += 1;
-            continue;
-        }
         if b.is_ascii_whitespace() {
             i += 1;
             continue;
         }
         // Line comment `//...`
         if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            let start = i;
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
+            sink.doc.extend(outer_doc_line(&src[start..i]));
             continue;
         }
         // Nested block comment `/* ... */`
@@ -271,10 +325,7 @@ pub(super) fn tokenize_rust(src: &str) -> Vec<Tok> {
             i += 2;
             let mut depth = 1usize;
             while i < bytes.len() && depth > 0 {
-                if bytes[i] == b'\n' {
-                    line += 1;
-                    i += 1;
-                } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
                     depth += 1;
                     i += 2;
                 } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
@@ -288,13 +339,9 @@ pub(super) fn tokenize_rust(src: &str) -> Vec<Tok> {
         }
         // Raw string literal `r"..."`, `r#"..."#`, `br#"..."#`
         if (b == b'r' || (b == b'b' && bytes.get(i + 1) == Some(&b'r')))
-            && let Some((lit, new_i, added_lines)) = try_scan_raw_string(src, i)
+            && let Some((lit, new_i)) = try_scan_raw_string(src, i)
         {
-            tokens.push(Tok {
-                kind: TokKind::Literal(lit),
-                line,
-            });
-            line += added_lines;
+            sink.push(TokKind::Literal(lit), i);
             i = new_i;
             continue;
         }
@@ -310,19 +357,13 @@ pub(super) fn tokenize_rust(src: &str) -> Vec<Tok> {
                     i = (i + 2).min(bytes.len());
                     continue;
                 }
-                if bytes[i] == b'\n' {
-                    line += 1;
-                }
                 if bytes[i] == b'"' {
                     i += 1;
                     break;
                 }
                 i += 1;
             }
-            tokens.push(Tok {
-                kind: TokKind::Literal(src[start..i].to_string()),
-                line,
-            });
+            sink.push(TokKind::Literal(src[start..i].to_string()), start);
             continue;
         }
         // Lifetime `'a` or char literal `'x'` / `'\n'`
@@ -333,37 +374,25 @@ pub(super) fn tokenize_rust(src: &str) -> Vec<Tok> {
                 // Escaped char literal.
                 i += 1;
                 while i < bytes.len() && bytes[i] != b'\'' {
-                    if bytes[i] == b'\n' {
-                        line += 1;
-                    }
                     i += 1;
                 }
                 if i < bytes.len() {
                     i += 1;
                 }
-                tokens.push(Tok {
-                    kind: TokKind::Literal(src[start..i].to_string()),
-                    line,
-                });
+                sink.push(TokKind::Literal(src[start..i].to_string()), start);
                 continue;
             }
             if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
                 // Single-char literal `'a'`.
                 i += 2;
-                tokens.push(Tok {
-                    kind: TokKind::Literal(src[start..i].to_string()),
-                    line,
-                });
+                sink.push(TokKind::Literal(src[start..i].to_string()), start);
                 continue;
             }
             // Lifetime `'ident`
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
-            tokens.push(Tok {
-                kind: TokKind::Lifetime(src[start..i].to_string()),
-                line,
-            });
+            sink.push(TokKind::Lifetime(src[start..i].to_string()), start);
             continue;
         }
         // Identifier or raw identifier `r#ident`
@@ -374,19 +403,13 @@ pub(super) fn tokenize_rust(src: &str) -> Vec<Tok> {
                 while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                     i += 1;
                 }
-                tokens.push(Tok {
-                    kind: TokKind::Ident(src[start + 2..i].to_string()),
-                    line,
-                });
+                sink.push(TokKind::Ident(src[start + 2..i].to_string()), start);
                 continue;
             }
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
-            tokens.push(Tok {
-                kind: TokKind::Ident(src[start..i].to_string()),
-                line,
-            });
+            sink.push(TokKind::Ident(src[start..i].to_string()), start);
             continue;
         }
         // Number literal
@@ -397,41 +420,29 @@ pub(super) fn tokenize_rust(src: &str) -> Vec<Tok> {
             {
                 i += 1;
             }
-            tokens.push(Tok {
-                kind: TokKind::Literal(src[start..i].to_string()),
-                line,
-            });
+            sink.push(TokKind::Literal(src[start..i].to_string()), start);
             continue;
         }
         // Two-char punctuation `::` and `->`
         if b == b':' && bytes.get(i + 1) == Some(&b':') {
-            tokens.push(Tok {
-                kind: TokKind::DoubleColon,
-                line,
-            });
+            sink.push(TokKind::DoubleColon, i);
             i += 2;
             continue;
         }
         if b == b'-' && bytes.get(i + 1) == Some(&b'>') {
-            tokens.push(Tok {
-                kind: TokKind::Arrow,
-                line,
-            });
+            sink.push(TokKind::Arrow, i);
             i += 2;
             continue;
         }
         // Single-char punctuation
-        tokens.push(Tok {
-            kind: TokKind::Punct(b as char),
-            line,
-        });
+        sink.push(TokKind::Punct(b as char), i);
         i += 1;
     }
 
-    tokens
+    sink.tokens
 }
 
-fn try_scan_raw_string(src: &str, start: usize) -> Option<(String, usize, usize)> {
+fn try_scan_raw_string(src: &str, start: usize) -> Option<(String, usize)> {
     let bytes = src.as_bytes();
     let mut i = start;
     if bytes.get(i) == Some(&b'b') {
@@ -450,11 +461,7 @@ fn try_scan_raw_string(src: &str, start: usize) -> Option<(String, usize, usize)
         return None;
     }
     i += 1;
-    let mut added_lines = 0usize;
     while i < bytes.len() {
-        if bytes[i] == b'\n' {
-            added_lines += 1;
-        }
         if bytes[i] == b'"' {
             let mut matched = 0usize;
             while matched < hashes && bytes.get(i + 1 + matched) == Some(&b'#') {
@@ -462,12 +469,12 @@ fn try_scan_raw_string(src: &str, start: usize) -> Option<(String, usize, usize)
             }
             if matched == hashes {
                 let end = i + 1 + hashes;
-                return Some((src[start..end].to_string(), end, added_lines));
+                return Some((src[start..end].to_string(), end));
             }
         }
         i += 1;
     }
-    Some((src[start..].to_string(), bytes.len(), added_lines))
+    Some((src[start..].to_string(), bytes.len()))
 }
 
 // ============================================================================

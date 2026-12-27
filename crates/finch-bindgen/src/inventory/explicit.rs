@@ -143,8 +143,7 @@ impl ExplicitInventory {
                     kind: ty.kind,
                     is_pub: ty.is_pub,
                     generics: ty.generics,
-                    source_file: None,
-                    line: None,
+                    source: None,
                 },
             );
         }
@@ -179,8 +178,7 @@ impl ExplicitInventory {
                     is_unsafe: func.is_unsafe,
                     params,
                     return_type,
-                    source_file: None,
-                    line: None,
+                    source: None,
                 },
             );
         }

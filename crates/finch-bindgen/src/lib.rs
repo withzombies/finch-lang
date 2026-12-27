@@ -2,6 +2,8 @@
 //! inventory extractor, Finch naming/label mapper, C-ABI `staticlib` shim
 //! generator, and fingerprinted binding summary builder (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 
+use std::collections::BTreeMap;
+
 mod call_abi;
 pub mod error;
 pub mod files;
@@ -23,7 +25,7 @@ pub use error::{BindgenError, UnsupportedItemInfo};
 pub use finch_abi::{ABI_VERSION, SupportedTarget};
 pub use inventory::{
     CrateInventory, ExtractContext, FinchType, OpaqueTypeKind, ReceiverKind, ResolvedExports,
-    RustFunctionItem, RustParam, RustType, RustTypeItem, extract_crate_inventory,
+    RustFunctionItem, RustItemSource, RustParam, RustType, RustTypeItem, extract_crate_inventory,
     parse_rust_source, resolve_exports,
 };
 pub use manifest::{
@@ -57,10 +59,34 @@ pub struct GeneratedPackageBinding {
     pub summary: BindingPackageSummary,
     /// Companion Rust `staticlib` wrapper crate (`Cargo.toml` + `src/lib.rs`).
     pub shim_crate: GeneratedShimCrate,
+    /// Where an editor finds the bound items. No part of the fingerprint.
+    pub sources: BindingSources,
     /// Local dependencies can try Cargo's offline mode first.
     prefer_offline: bool,
     /// The crates that the wrapper may use.
     cargo: CargoPolicy,
+}
+
+/// The declarations of the scanned types and functions, by `rust_path`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BindingSources {
+    pub types: BTreeMap<String, RustItemSource>,
+    pub functions: BTreeMap<String, RustItemSource>,
+}
+
+impl BindingSources {
+    fn of(resolved: &ResolvedExports) -> Self {
+        let types = resolved.exported_types.iter();
+        let functions = resolved.exported_functions.iter();
+        Self {
+            types: types
+                .filter_map(|ty| Some((ty.rust_path.clone(), ty.source.clone()?)))
+                .collect(),
+            functions: functions
+                .filter_map(|func| Some((func.rust_path.clone(), func.source.clone()?)))
+                .collect(),
+        }
+    }
 }
 
 /// Runs the full bindgen pipeline for a single `[rust.<pkg>]` package using a
@@ -95,6 +121,7 @@ fn bind_inventory(
     Ok(GeneratedPackageBinding {
         summary,
         shim_crate,
+        sources: BindingSources::of(&resolved),
         prefer_offline: config.version.is_none(),
         cargo: options.cargo.clone(),
     })

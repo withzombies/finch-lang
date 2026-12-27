@@ -1,14 +1,14 @@
 //! External Rust FFI declaration locator (`finch.toml` `[rust.<pkg>]` sections
-//! and exported `struct` / `enum` / `fn` items in `src/**/*.rs`).
+//! and the `struct` / `enum` / `fn` items that bindgen bound).
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use finch_bindgen::{BindingPackageSummary, RustPackageConfig};
+use finch_bindgen::{GeneratedPackageBinding, RustItemSource};
 
 use super::canonical_or_normalized;
-use super::loader::PackageLoadExtras;
+use super::loader::RustLocEntry;
 use crate::position::path_to_file_uri;
 use crate::protocol::{Location, Position, Range};
 
@@ -38,70 +38,45 @@ pub(super) fn locate_manifest_rust_section(manifest_path: &Path, rust_pkg: &str)
     }
 }
 
-#[derive(Default)]
-struct RustDeclIndex {
-    types: HashMap<String, (Location, Option<String>)>,
-    free_funcs: HashMap<String, (Location, Option<String>)>,
-    methods: HashMap<(String, String), (Location, Option<String>)>,
+/// Records where bindgen found each bound type and function, under the name
+/// of the wrapper. An item without a scanned declaration has no entry.
+pub(super) fn index_rust_binding_locations(
+    wrapper: &str,
+    binding: &GeneratedPackageBinding,
+    type_locations: &mut HashMap<(String, String), RustLocEntry>,
+    func_locations: &mut HashMap<String, RustLocEntry>,
+) {
+    let mut uris = HashMap::new();
+    for ty in &binding.summary.types {
+        if let Some(source) = binding.sources.types.get(&ty.rust_path) {
+            let key = (wrapper.to_owned(), ty.finch_name.clone());
+            type_locations.insert(key, source_entry(&mut uris, source));
+        }
+    }
+    for func in &binding.summary.functions {
+        if let Some(source) = binding.sources.functions.get(&func.rust_path) {
+            func_locations.insert(func.c_symbol.clone(), source_entry(&mut uris, source));
+        }
+    }
 }
 
-pub(super) fn index_rust_binding_locations(
-    manifest_dir: &Path,
-    rust_pkg: &str,
-    rust_cfg: &RustPackageConfig,
-    summary: &BindingPackageSummary,
-    extras: &mut PackageLoadExtras,
-) {
-    let Some(raw_dir) = rust_cfg.adapter.as_deref().or(rust_cfg.path.as_deref()) else {
-        return;
+fn source_entry<'a>(
+    uris: &mut HashMap<&'a Path, String>,
+    source: &'a RustItemSource,
+) -> RustLocEntry {
+    let uri = uris
+        .entry(source.file.as_path())
+        .or_insert_with(|| path_to_file_uri(&canonical_or_normalized(&source.file)));
+    let line = source.line.saturating_sub(1) as u32;
+    let range = Range::new(
+        Position::new(line, source.columns.start as u32),
+        Position::new(line, source.columns.end as u32),
+    );
+    let location = Location {
+        uri: uri.clone(),
+        range,
     };
-    let crate_dir = if raw_dir.is_absolute() {
-        raw_dir.to_path_buf()
-    } else {
-        manifest_dir.join(raw_dir)
-    };
-    let src_dir = if crate_dir.join("src").is_dir() {
-        crate_dir.join("src")
-    } else {
-        crate_dir
-    };
-
-    let mut rs_files = Vec::new();
-    collect_rs_files_sorted(&src_dir, &mut rs_files);
-
-    let mut index = RustDeclIndex::default();
-    for rs_path in &rs_files {
-        if let Ok(content) = fs::read_to_string(rs_path) {
-            let uri = path_to_file_uri(&canonical_or_normalized(rs_path));
-            scan_rust_source_decls(&uri, &content, &mut index);
-        }
-    }
-
-    for ty in &summary.types {
-        let short_name = ty.rust_path.rsplit("::").next().unwrap_or(&ty.rust_path);
-        if let Some(entry) = index.types.get(short_name) {
-            extras
-                .rust_type_locations
-                .insert((rust_pkg.to_string(), ty.finch_name.clone()), entry.clone());
-        }
-    }
-
-    for func in &summary.functions {
-        let loc_opt = if let Some((owner_raw, method_name)) = func.rust_path.rsplit_once("::") {
-            let owner_short = owner_raw.rsplit("::").next().unwrap_or(owner_raw);
-            index
-                .methods
-                .get(&(owner_short.to_string(), method_name.to_string()))
-                .or_else(|| index.free_funcs.get(method_name))
-        } else {
-            index.free_funcs.get(&func.rust_path)
-        };
-        if let Some(entry) = loc_opt {
-            extras
-                .rust_func_locations
-                .insert(func.c_symbol.clone(), entry.clone());
-        }
-    }
+    (location, source.doc.clone())
 }
 
 pub(super) fn collect_rs_files_sorted(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -111,7 +86,7 @@ pub(super) fn collect_rs_files_sorted(dir: &Path, out: &mut Vec<PathBuf>) {
     let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     paths.sort();
 
-    // Visit `lib.rs` first so primary re-exports/declarations take priority.
+    // `lib.rs` first, then the other files, then the folders.
     let mut subdirs = Vec::new();
     let mut other_rs = Vec::new();
     for p in paths {
@@ -133,148 +108,62 @@ pub(super) fn collect_rs_files_sorted(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn scan_rust_source_decls(uri: &str, content: &str, index: &mut RustDeclIndex) {
-    let mut pending_docs: Vec<String> = Vec::new();
-    let mut brace_depth: usize = 0;
-    let mut current_impl: Option<(String, usize)> = None;
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::fs;
 
-    for (line_idx, raw_line) in content.lines().enumerate() {
-        let trimmed = raw_line.trim();
-        if let Some(doc) = trimmed.strip_prefix("///") {
-            pending_docs.push(doc.strip_prefix(' ').unwrap_or(doc).to_string());
-            continue;
-        }
-        if trimmed.starts_with("#[") {
-            continue;
-        }
-
-        let doc_opt = if pending_docs.is_empty() {
-            None
-        } else {
-            Some(pending_docs.join("\n"))
-        };
-
-        // Detect `impl <Type>` blocks (inherent impls without `for`).
-        if current_impl.is_none()
-            && let Some(impl_ty) = parse_rust_inherent_impl_owner(trimmed)
-        {
-            let opens = raw_line.bytes().filter(|&b| b == b'{').count();
-            let closes = raw_line.bytes().filter(|&b| b == b'}').count();
-            if opens > closes {
-                current_impl = Some((impl_ty, brace_depth));
-            }
-            brace_depth = brace_depth.saturating_add(opens).saturating_sub(closes);
-            pending_docs.clear();
-            continue;
-        }
-
-        // Detect `struct <Name>` / `enum <Name>` at top/module scope.
-        if current_impl.is_none()
-            && let Some((name, col_bytes)) = find_rust_decl_name(raw_line, "struct ")
-                .or_else(|| find_rust_decl_name(raw_line, "enum "))
-        {
-            let loc = make_ident_location(uri, raw_line, line_idx, col_bytes, &name);
-            index.types.entry(name).or_insert((loc, doc_opt));
-            pending_docs.clear();
-        } else if let Some((name, col_bytes)) = find_rust_decl_name(raw_line, "fn ") {
-            let loc = make_ident_location(uri, raw_line, line_idx, col_bytes, &name);
-            if let Some((owner, _)) = &current_impl {
-                index
-                    .methods
-                    .entry((owner.clone(), name))
-                    .or_insert((loc, doc_opt));
-            } else {
-                index.free_funcs.entry(name).or_insert((loc, doc_opt));
-            }
-            pending_docs.clear();
-        } else if !trimmed.is_empty() && !trimmed.starts_with("//") {
-            pending_docs.clear();
-        }
-
-        let opens = raw_line.bytes().filter(|&b| b == b'{').count();
-        let closes = raw_line.bytes().filter(|&b| b == b'}').count();
-        brace_depth = brace_depth.saturating_add(opens).saturating_sub(closes);
-        if let Some((_, enter_depth)) = &current_impl
-            && brace_depth <= *enter_depth
-        {
-            current_impl = None;
-        }
-    }
-}
-
-fn parse_rust_inherent_impl_owner(trimmed: &str) -> Option<String> {
-    let after = trimmed.strip_prefix("impl")?.trim_start();
-    // Skip optional generic parameter list `impl<...>`
-    let rest = if let Some(after_lt) = after.strip_prefix('<') {
-        let close = after_lt.find('>')?;
-        after_lt.get(close + 1..)?.trim_start()
-    } else {
-        after
+    use finch_bindgen::{
+        ExtractContext, FinchManifest, ShimGenOptions, extract_crate_inventory,
+        generate_package_binding_from_inventory,
     };
-    // Trait impls (`impl Trait for Type`) are not inherent method blocks.
-    if rest.contains(" for ") {
-        return None;
-    }
-    let head = rest.split(['{', '<', ' ', '\t']).next()?;
-    let short = head.rsplit("::").next().unwrap_or(head);
-    if !short.is_empty()
-        && short
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
-        Some(short.to_string())
-    } else {
-        None
-    }
-}
 
-fn find_rust_decl_name(raw_line: &str, keyword_with_space: &str) -> Option<(String, usize)> {
-    let trimmed = raw_line.trim_start();
-    if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
-        return None;
-    }
-    let kw_pos = raw_line.find(keyword_with_space)?;
-    // Ensure keyword is at word boundary (start of line or preceded by whitespace).
-    if kw_pos > 0
-        && !raw_line
-            .as_bytes()
-            .get(kw_pos - 1)
-            .is_some_and(|b| b.is_ascii_whitespace())
-    {
-        return None;
-    }
-    let after_kw_start = kw_pos + keyword_with_space.len();
-    let after_kw = raw_line.get(after_kw_start..)?;
-    let ws_len = after_kw.len() - after_kw.trim_start().len();
-    let ident_start = after_kw_start + ws_len;
-    let ident_slice = raw_line.get(ident_start..)?;
-    let ident_len = ident_slice
-        .bytes()
-        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-        .count();
-    if ident_len == 0 {
-        return None;
-    }
-    let name = ident_slice.get(..ident_len)?.to_string();
-    Some((name, ident_start))
-}
+    use super::index_rust_binding_locations;
 
-fn make_ident_location(
-    uri: &str,
-    raw_line: &str,
-    line_idx: usize,
-    col_bytes: usize,
-    ident: &str,
-) -> Location {
-    let start_col = raw_line
-        .get(..col_bytes)
-        .map_or(0, |s| s.encode_utf16().count()) as u32;
-    let end_col = start_col.saturating_add(ident.encode_utf16().count() as u32);
-    Location {
-        uri: uri.to_string(),
-        range: Range::new(
-            Position::new(line_idx as u32, start_col),
-            Position::new(line_idx as u32, end_col),
-        ),
+    /// A registry crate has neither `path` nor `adapter` in `finch.toml`.
+    /// Its items are found where Cargo keeps the crate.
+    #[test]
+    fn a_registry_crate_has_locations() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().join("registry/gauge-1.0.0");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"gauge\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/lib.rs"),
+            "/// A level.\npub struct Gauge;\nimpl Gauge {\n    /// Reads it.\n    pub fn level(&self) -> i64 { 1 }\n}\n",
+        )
+        .unwrap();
+        let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[rust.gauge]\ncrate = \"gauge\"\nversion = \"1\"\nexports = \"*\"\n";
+        let (manifest, target) = FinchManifest::parse_str(manifest, None).unwrap();
+        let inventory = extract_crate_inventory(&dir, &ExtractContext::new(target, [])).unwrap();
+        let binding = generate_package_binding_from_inventory(
+            "gauge",
+            &manifest.rust["gauge"],
+            &inventory,
+            target,
+            &ShimGenOptions::default(),
+        )
+        .unwrap();
+
+        let (mut types, mut funcs) = (HashMap::new(), HashMap::new());
+        index_rust_binding_locations("gauge", &binding, &mut types, &mut funcs);
+
+        let (at, doc) = &types[&("gauge".to_owned(), "Gauge".to_owned())];
+        assert!(
+            at.uri.ends_with("registry/gauge-1.0.0/src/lib.rs"),
+            "{}",
+            at.uri
+        );
+        assert_eq!((at.range.start.line, at.range.start.character), (1, 11));
+        assert_eq!(at.range.end.character, 16);
+        assert_eq!(doc.as_deref(), Some("A level."));
+        let symbol = &binding.summary.functions[0].c_symbol;
+        let (at, doc) = &funcs[symbol];
+        assert_eq!((at.range.start.line, at.range.start.character), (4, 11));
+        assert_eq!(doc.as_deref(), Some("Reads it."));
     }
 }

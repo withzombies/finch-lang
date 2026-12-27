@@ -16,8 +16,9 @@ use std::process::Command;
 use finch_abi::ABI_VERSION;
 use finch_bindgen::{
     BindgenError, BindingPackageSummary, ExecutionMode, ExportedFunctionSummary, ExtractContext,
-    FinchManifest, FinchType, GeneratedPackageBinding, ShimGenOptions,
-    generate_package_binding_from_dir, parse_rust_source, resolve_exports,
+    FinchManifest, FinchType, GeneratedPackageBinding, ShimGenOptions, extract_crate_inventory,
+    generate_package_binding_from_dir, generate_package_binding_from_inventory, parse_rust_source,
+    resolve_exports,
 };
 use tempfile::TempDir;
 
@@ -700,6 +701,54 @@ exports = "*"
         }
         other => panic!("expected UnsupportedWholeCrateItems, got {other:?}"),
     }
+}
+
+/// A registry crate has neither `path` nor `adapter`. Cargo names its folder,
+/// and the binding says where in it each item stands.
+#[test]
+fn a_registry_binding_records_sources_outside_the_fingerprint() {
+    let tmp = TempDir::new().expect("tempdir");
+    let toml_src = r#"
+[package]
+name = "app"
+version = "0.1.0"
+
+[rust.gauge]
+crate = "gauge"
+version = "1"
+exports = "*"
+"#;
+    let (m, target) = FinchManifest::parse_str(toml_src, Some("aarch64-apple-darwin")).unwrap();
+    let bind_copy = |name: &str, lib_rs: &str| {
+        let dir = tmp.path().join(name).join("gauge-1.0.0");
+        write_rust_crate(&dir, "gauge", lib_rs, &[]);
+        let inventory = extract_crate_inventory(&dir, &ExtractContext::new(target, [])).unwrap();
+        let options = ShimGenOptions::default();
+        let config = &m.rust["gauge"];
+        generate_package_binding_from_inventory("gauge", config, &inventory, target, &options)
+            .expect("bind the registry crate")
+    };
+    let plain = "pub struct Gauge;\nimpl Gauge {\n    pub fn level(&self) -> i64 { 1 }\n}\n";
+    let moved = "\n/// A level.\npub struct Gauge;\nimpl Gauge {\n    /// Reads it.\n    pub fn level(&self) -> i64 { 1 }\n}\n";
+    let first = bind_copy("a", plain);
+    let second = bind_copy("b", moved);
+
+    let lib_rs = tmp.path().join("b/gauge-1.0.0/src/lib.rs");
+    let ty = &second.sources.types["Gauge"];
+    assert_eq!(
+        (&ty.file, ty.line, ty.columns.clone()),
+        (&lib_rs, 3, 11..16)
+    );
+    assert_eq!(ty.doc.as_deref(), Some("A level."));
+    let func = &second.sources.functions["Gauge::level"];
+    assert_eq!((func.line, func.columns.clone()), (6, 11..16));
+    assert_eq!(func.doc.as_deref(), Some("Reads it."));
+    assert_eq!(first.sources.types["Gauge"].line, 1);
+
+    // The place and the doc of a declaration change no call.
+    assert_ne!(first.sources, second.sources);
+    assert_eq!(first.summary, second.summary);
+    assert_eq!(first.shim_crate, second.shim_crate);
 }
 
 #[test]

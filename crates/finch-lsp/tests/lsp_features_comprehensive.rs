@@ -1951,6 +1951,88 @@ func main() {
     );
 }
 
+/// The editor leads to the item that was bound. Another module can declare
+/// the same name, and `#[cfg]` can leave a declaration out.
+#[test]
+fn rust_definition_is_the_bound_item_among_equal_names() {
+    let tmp = TempDir::new().unwrap();
+    let app = tmp.path().join("app");
+    let write = |file: &str, text: &str| {
+        let path = app.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(
+        "finch.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[rust.native]\ncrate = \"native_rs\"\npath = \"rust\"\nexports = \"*\"\n",
+    );
+    write(
+        "rust/Cargo.toml",
+        "[package]\nname = \"native_rs\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write(
+        "rust/src/lib.rs",
+        r#"mod a_hidden;
+pub mod shape;
+
+/// Never built on these targets.
+#[cfg(windows)]
+pub fn measure() -> i64 { 0 }
+
+/// Measures the bound handle.
+pub fn measure() -> i64 { 1 }
+"#,
+    );
+    write(
+        "rust/src/a_hidden.rs",
+        "/// A private handle.\nstruct Handle;\nimpl Handle {\n    /// A private reader.\n    fn get(&self) -> i64 { 0 }\n}\n",
+    );
+    write(
+        "rust/src/shape.rs",
+        r#"const OPEN: &str = "{";
+
+/// The bound handle.
+pub struct Handle { n: i64 }
+
+impl Handle {
+    pub fn new() -> Self { Self { n: 1 } }
+    /// Reads the bound handle.
+    pub fn get(&self) -> i64 { self.n }
+}
+"#,
+    );
+    let source = "import native\n\nfunc main() {\n    let made = native.Handle.new()\n    print(made.get() + native.measure())\n}\n";
+    write("src/main.finch", source);
+
+    let uri = path_to_file_uri(&app.join("src/main.finch"));
+    let mut h = LspHarness::new(Some(path_to_file_uri(&app)));
+    h.open_clean(&uri, source);
+    for (place, file, line, columns, doc) in [
+        ("Handle.new", "shape.rs", 3, 11..17, "The bound handle."),
+        ("get()", "shape.rs", 8, 11..14, "Reads the bound handle."),
+        (
+            "measure()",
+            "lib.rs",
+            8,
+            7..14,
+            "Measures the bound handle.",
+        ),
+    ] {
+        let pos = find_pos(source, place);
+        let found = h.definition(&uri, pos).expect(place);
+        assert!(found.uri.ends_with(file), "{place}: {}", found.uri);
+        let range = found.range;
+        assert_eq!((range.start.line, range.end.line), (line, line), "{place}");
+        assert_eq!(
+            range.start.character..range.end.character,
+            columns,
+            "{place}"
+        );
+        let hover = h.hover(&uri, pos).expect(place).contents.value;
+        assert!(hover.contains(doc), "{place}: {hover}");
+    }
+}
+
 #[test]
 fn one_alias_in_two_packages_leads_to_the_rust_part_of_each() {
     let tmp = TempDir::new().unwrap();

@@ -44,9 +44,9 @@ pub struct PackageLoadExtras {
     /// Location of `[rust.<pkg>]` in `finch.toml` (`wrapper -> Location`).
     pub rust_module_locations: HashMap<String, Location>,
     /// Exported opaque Rust type locations & docs (`(wrapper, finch_type_name) -> (Location, doc)`).
-    pub rust_type_locations: HashMap<(String, String), (Location, Option<String>)>,
+    pub rust_type_locations: HashMap<(String, String), RustLocEntry>,
     /// Exported Rust function/method locations & docs keyed by unique C-ABI shim symbol.
-    pub rust_func_locations: HashMap<String, (Location, Option<String>)>,
+    pub rust_func_locations: HashMap<String, RustLocEntry>,
 }
 
 /// Lightweight `(path, mtime, len)` file metadata fingerprint for cache validation.
@@ -85,15 +85,14 @@ struct RustBindingCacheKey {
     target: SupportedTarget,
 }
 
-type RustLocEntry = (Location, Option<String>);
+/// The declaration of a bound Rust item and its doc comment.
+pub(super) type RustLocEntry = (Location, Option<String>);
 
 #[derive(Clone)]
 struct CachedRustSuccess {
     /// The binding under its alias. Each program names the wrapper itself.
     dep: ResolvedRustDep,
     module_location: Location,
-    type_locations: Vec<((String, String), RustLocEntry)>,
-    func_locations: Vec<(String, RustLocEntry)>,
 }
 
 #[derive(Clone)]
@@ -608,23 +607,14 @@ fn apply_cached_rust_outcome(
             return;
         }
     };
-    if wrapper == import.alias {
-        extras
-            .rust_type_locations
-            .extend(cached.type_locations.iter().cloned());
-        extras
-            .rust_func_locations
-            .extend(cached.func_locations.iter().cloned());
-    } else {
-        // The symbols carry the name of the wrapper, which depends on the
-        // other packages of this program.
-        let summary = extras.rust_bindings[known].binding.summary.clone();
+    // The symbols carry the name of the wrapper, which depends on the other
+    // packages of this program.
+    if let Some(dep) = extras.rust_bindings.get(known) {
         index_rust_binding_locations(
-            import.manifest_dir,
             &wrapper,
-            import.config,
-            &summary,
-            extras,
+            &dep.binding,
+            &mut extras.rust_type_locations,
+            &mut extras.rust_func_locations,
         );
     }
     extras
@@ -651,18 +641,8 @@ fn compute_rust_binding_outcome(import: RustImport<'_>, manifest_path: &Path) ->
             return CachedRustOutcome::Err(binding_error(import.alias, manifest_path, &err));
         }
     };
-    let mut found = PackageLoadExtras::default();
-    index_rust_binding_locations(
-        import.manifest_dir,
-        import.alias,
-        import.config,
-        &dep.binding.summary,
-        &mut found,
-    );
     CachedRustOutcome::Ok(std::sync::Arc::new(CachedRustSuccess {
         module_location: locate_manifest_rust_section(manifest_path, import.alias),
-        type_locations: found.rust_type_locations.into_iter().collect(),
-        func_locations: found.rust_func_locations.into_iter().collect(),
         dep,
     }))
 }

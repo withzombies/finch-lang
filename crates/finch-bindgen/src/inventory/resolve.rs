@@ -171,8 +171,7 @@ pub fn resolve_exports(
                 kind: OpaqueTypeKind::Struct,
                 is_pub: true,
                 generics: Vec::new(),
-                source_file: None,
-                line: None,
+                source: None,
             });
         }
     }
