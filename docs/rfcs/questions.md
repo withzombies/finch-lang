@@ -21,6 +21,13 @@ Ryan answered these on 26 December 2026.
 - **174.** Yes: a trait requires a property with `var count: Int`, without `{ get }`.
 - **175.** No: `query` on an ordinary PostgreSQL or MySQL pool does not refuse to write. A read pool does.
 - **176.** No short form of `sorted(byKey:)` for the largest first.
+- **177.** Yes: `a - b` of two durations names the line of the program when it goes below zero. Not built yet.
+- **178.** Yes: `strings.parseInt(_:radix:)` becomes `Int.parse(_:radix:)`. Not built yet.
+- **179.** `Duration.zero()` keeps its parentheses.
+- **180.** No `sum()` for an array of texts. `join` stays the way to put them together.
+- **181.** Yes: a method that changes a value under a lock and never waits finishes before a cancellation takes effect.
+- **182.** Yes: `finch lint --fix` also turns `case .err(_) => #expect(false)` into `#require`. Not built yet.
+- **183.** Yes: the tests of the library are converted with that fix, in one commit of their own.
 
 Questions 144 to 153 of [RFC 0045](0045-smaller-traits.md#unresolved-questions) were answered on 26 December 2026.
 Questions 136 to 143 of [RFC 0044](0044-collections.md#unresolved-questions) were answered on 26 December 2026.
@@ -31,4 +38,4 @@ Questions 113 to 122 of [RFC 0042](0042-published-libraries.md#unresolved-questi
 
 Questions 105 to 112 are in the paused [RFC 0039](0039-locale-formats.md#unresolved-questions), all answered on 26 December 2026.
 
-The next free number is 177.
+The next free number is 184.
