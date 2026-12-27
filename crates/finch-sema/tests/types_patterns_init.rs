@@ -1157,31 +1157,33 @@ fn a_call_of_a_built_in_type_name_is_decided_by_the_name() {
         ("E0363".to_string(), "Never()".to_string())
     );
 
-    // An empty collection needs its type arguments in the call.
+    // `Map` is the prelude alias and `Set` has a constructor. `Array` and
+    // `Dictionary` are no declared types, so calling the name finds nothing.
     let sema = assert_ok(
-        "func main() { let a = Array<Int>(); let d = Dictionary<String, Int>(); \
-         let m = Map<String, Int>(); let s = Set<Int>(); let t: Set<Int> = Set() }",
+        "func main() { let m = Map<String, Int>(); let s = Set<Int>(); let t: Set<Int> = Set() }",
     );
     let main = &sema.package.modules[&sema.package.root_module].functions[0];
     let types: Vec<String> = main.locals.iter().map(|l| l.ty.to_string()).collect();
-    assert_eq!(
-        types,
-        [
-            "[Int]",
-            "[String: Int]",
-            "[String: Int]",
-            "Set<Int>",
-            "Set<Int>"
-        ]
-    );
-    for (call, code) in [
-        ("Array()", "E0233"),
-        ("Dictionary()", "E0233"),
-        ("Dictionary<Int>()", "E0367"),
-        ("Array<Int, Int>()", "E0367"),
+    assert_eq!(types, ["[String: Int]", "Set<Int>", "Set<Int>"]);
+    for call in [
+        "Array()",
+        "Dictionary()",
+        "Array<Int>()",
+        "Dictionary<String, Int>()",
+        "Dictionary<Int>()",
+        "Array<Int, Int>()",
     ] {
         let source = format!("func main() {{ let x = {call} }}");
-        assert_eq!(only_error(&source), (code.to_string(), call.to_string()));
+        assert_eq!(only_error(&source), ("E0233".to_string(), call.to_string()));
+    }
+
+    // The module cannot declare a type with one of these names either.
+    for (declaration, name) in [
+        ("struct Array<T> {}", "Array"),
+        ("struct Dictionary<K, V> {}", "Dictionary"),
+    ] {
+        let source = format!("{declaration}\nfunc main() {{}}");
+        assert_eq!(only_error(&source), ("E0209".to_string(), name.to_string()));
     }
 
     // A conversion takes the bare name of a number type.

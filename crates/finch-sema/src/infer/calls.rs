@@ -355,10 +355,9 @@ impl FnChecker<'_> {
         self.check_indirect_call(fn_expr, explicit_type_args.len(), args, &arg_labels, span)
     }
 
-    /// A call of the name of a built-in type: `Int(x)`, `Set(items)`,
-    /// `Array<Int>()`. `applied` is set for a callee that is itself
-    /// `Name<...>`, which is no conversion. No result means the name is
-    /// tried as a declared type.
+    /// A call of the name of a built-in type: `Int(x)`, `Set(items)`.
+    /// `applied` is set for a callee that is itself `Name<...>`, which is no
+    /// conversion. No result means the name is tried as a declared type.
     fn builtin_construction(
         &mut self,
         name: &str,
@@ -382,10 +381,13 @@ impl FnChecker<'_> {
                 );
                 HirExpr::error(span)
             }
-            // With its type arguments written an empty collection is a
-            // literal. A bare `Array()` has nothing to take them from.
+            // Only an applied callee builds the empty literal. The parser
+            // gives `Array<Int>()` to the caller as a plain name with type
+            // arguments, and there the name is looked up as a declared type:
+            // `Map` finds the prelude alias. No module can declare `Array` or
+            // `Dictionary`, so those are reported with E0233.
             BuiltinType::Array | BuiltinType::Dictionary
-                if args.is_empty() && !targs.is_empty() =>
+                if applied && args.is_empty() && !targs.is_empty() =>
             {
                 let expected = builtin.params().len();
                 if !crate::collect::check_type_arity(name, expected, targs.len(), span, self.bag) {
