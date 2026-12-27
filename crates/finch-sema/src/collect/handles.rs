@@ -266,15 +266,6 @@ impl SemaContext {
             ) -> Ty::Void, bound(item.ty(), Send), spawns("Stream", stage);
             StreamToArrayMethod "toArray"() -> Ty::array(item.ty());
         }
-
-        let item = self.opaque_parameter(WellKnown::Channel, "T");
-        declare! { self, Owner::Method(WellKnown::Channel);
-            ChannelSendMethod "send"(arg("value", item.ty()).transfer())
-                -> Ty::result(Ty::Void, plain_enum(WellKnown::SendError)),
-                parks("Channel.send", "`Channel.send` can park waiting for buffer space");
-            ChannelRecvMethod "recv"() -> Ty::optional(item.ty()),
-                parks("Channel.recv", "`Channel.recv` can park waiting for an item");
-        }
     }
 
     fn seed_io_methods(&mut self) {

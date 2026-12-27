@@ -305,12 +305,12 @@ impl ClassDef {
     }
 }
 
-/// Opaque runtime or FFI handle metadata (e.g. `Scope`, `Mutex`, `Socket`, `Channel`).
+/// Opaque runtime or FFI handle metadata (e.g. `Scope`, `Mutex`, `Socket`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpaqueDef {
     /// Unique ID in [`MirModule::opaques`](crate::ir::MirModule::opaques).
     pub id: OpaqueId,
-    /// Display name (e.g. `"Channel<Node>"`, `"Mutex<Int>"`, `"Scope"`).
+    /// Display name (e.g. `"Mutex<Int>"`, `"Stream<Node>"`, `"Scope"`).
     pub name: String,
     /// Whether this handle participates in ARC retain/release.
     pub needs_arc: bool,

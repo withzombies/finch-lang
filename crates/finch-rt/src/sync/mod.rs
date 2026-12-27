@@ -1,11 +1,9 @@
 //! Synchronization primitives, scheduler bridge, lock diagnostics, atomics,
-//! task-owned mutexes, counting semaphores, internal channels, and `Service`
-//! actor mailboxes.
+//! task-owned mutexes, counting semaphores, and `Service` actor mailboxes.
 
 pub mod actor;
 pub mod atomic;
 pub mod bridge;
-pub mod channel;
 pub mod diagnostics;
 pub(crate) mod hold;
 pub(crate) mod ids;
@@ -39,10 +37,6 @@ pub use bridge::{
     CancelMaskGuard, Clock, DefaultSchedulerHooks, Interruption, RuntimeClock, SchedulerHooks,
     ScopeId, TaskId, TimerHandle, WaitResult, WaiterHandle, register_scheduler_hooks,
     run_in_fresh_task, scheduler_hooks,
-};
-pub use channel::{
-    Channel, ChannelRecvError, ChannelSendError, RtChannel, rt_channel_close, rt_channel_free,
-    rt_channel_new, rt_channel_recv, rt_channel_send,
 };
 pub use diagnostics::{
     ConfirmedCycle, CycleEdge, DumpThresholds, HoldRecord, LockDiagnostics, WaitReason, WaitRecord,

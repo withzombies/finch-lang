@@ -1,5 +1,4 @@
-//! Tasks that wait for a mutex, a permit or the other side of a channel, in
-//! order of arrival. Each list is guarded by the lock of its owner. Under
+//! Tasks that wait for a mutex or a permit, in order of arrival. Each list is guarded by the lock of its owner. Under
 //! that lock an entry is either still in the list or has been answered, so
 //! an answer and an interruption cannot both win.
 

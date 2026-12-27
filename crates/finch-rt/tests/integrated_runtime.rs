@@ -56,10 +56,10 @@ use finch_rt::scope::{
 };
 use finch_rt::sync::{
     Interruption, Mutex, PermitAttempt, Semaphore, Service, rt_atomic_add, rt_atomic_fetch_add,
-    rt_atomic_new, rt_atomic_read, rt_atomic_store, rt_channel_recv, rt_channel_send,
-    rt_mutex_init, rt_mutex_lock, rt_mutex_lock_multi, rt_mutex_unlock, rt_mutex_unlock_multi,
-    rt_semaphore_acquire, rt_semaphore_acquire_within, rt_semaphore_new, rt_semaphore_release,
-    rt_semaphore_try_acquire, rt_service_new, run_in_fresh_task, scheduler_hooks, with_locks_2,
+    rt_atomic_new, rt_atomic_read, rt_atomic_store, rt_mutex_init, rt_mutex_lock,
+    rt_mutex_lock_multi, rt_mutex_unlock, rt_mutex_unlock_multi, rt_semaphore_acquire,
+    rt_semaphore_acquire_within, rt_semaphore_new, rt_semaphore_release, rt_semaphore_try_acquire,
+    rt_service_new, run_in_fresh_task, scheduler_hooks, with_locks_2,
 };
 
 #[macro_use]
@@ -97,22 +97,15 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
             .unwrap_or_else(|| panic!("`{name}` has no row in the symbol table"));
         assert!(!symbols::is_inline(name), "`{name}` is an inline operation");
         assert_ne!(shape.address, 0, "`{name}` resolved to null");
-        match row.signature {
-            Some((params, results)) => {
-                let row = (params.to_vec(), results.to_vec());
-                if row != shape.signature() {
-                    differing.push(format!(
-                        "{name}: row {row:?}, function {:?}",
-                        shape.signature()
-                    ));
-                }
-            }
-            // Codegen takes the signature of the two channel functions from
-            // the call.
-            None => assert!(
-                [symbols::RT_CHANNEL_SEND, symbols::RT_CHANNEL_RECV].contains(&name),
-                "the row of `{name}` has no signature"
-            ),
+        let (params, results) = row
+            .signature
+            .unwrap_or_else(|| panic!("the row of `{name}` has no signature"));
+        let signature = (params.to_vec(), results.to_vec());
+        if signature != shape.signature() {
+            differing.push(format!(
+                "{name}: row {signature:?}, function {:?}",
+                shape.signature()
+            ));
         }
         assert!(checked.insert(row.name), "`{name}` is checked twice");
     };
@@ -274,7 +267,6 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
         rt_atomic_fetch_add,
         rt_mutex_unlock_multi,
         rt_semaphore_acquire_within,
-        rt_channel_recv,
         finch_rt::collections::string::rt_string_has_prefix,
         finch_rt::collections::string::rt_string_has_suffix,
         finch_rt::collections::string::rt_string_contains,
@@ -327,7 +319,6 @@ fn all_abi_runtime_symbols_are_exported_and_resolvable() {
         rt_set_insert,
         rt_mutex_lock,
         finch_rt::sync::rt_actor_enter,
-        rt_channel_send,
         finch_rt::collections::string::rt_string_byte_offset_of,
         finch_rt::collections::string::rt_string_replacing,
         finch_rt::collections::keys::rt_key_hash_string,

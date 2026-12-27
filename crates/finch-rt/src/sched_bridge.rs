@@ -2,7 +2,7 @@
 //!
 //! Automatically installed when a [`crate::sched::Runtime`] boots:
 //! - When executing inside a green thread on a Finch worker OS thread, `Scope`,
-//!   `Mutex`, `Semaphore`, `Channel`, `Service`, and `withTimeout` cooperatively
+//!   `Mutex`, `Semaphore`, `Service`, and `withTimeout` cooperatively
 //!   park/resume on the green-thread stack via [`crate::sched::park::ParkStateMachine`],
 //!   spawn children onto the M:N work-stealing runtime, and schedule timers on
 //!   the runtime's dedicated `kqueue` reactor — never blocking OS worker threads.

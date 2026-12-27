@@ -344,15 +344,11 @@ pub(crate) fn argument_mismatch(
     None
 }
 
-/// Diagnostic when a private prelude type (such as `Channel`) is constructed or
+/// Diagnostic when a private type of another module is constructed or
 /// accessed statically outside trusted standard library modules.
 #[cold]
-pub(crate) fn private_stdlib_type(name: &str, is_channel: bool, span: Span) -> Diagnostic {
-    let mut diag = Diagnostic::error(format!("type `{name}` is internal to the standard library"))
+pub(crate) fn private_stdlib_type(name: &str, span: Span) -> Diagnostic {
+    Diagnostic::error(format!("type `{name}` is internal to the standard library"))
         .with_code("E0216")
-        .with_primary_label(span, "private to the standard library");
-    if is_channel {
-        diag = diag.with_help("use a stream for a sequence of values or a service for requests");
-    }
-    diag
+        .with_primary_label(span, "private to the standard library")
 }

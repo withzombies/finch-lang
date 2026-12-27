@@ -5,7 +5,7 @@
 //! initialization, it calls [`register_scheduler_hooks`] once with its static
 //! implementation. Until then (and in standalone unit/stress tests), a complete
 //! multi-threaded OS-thread + `Condvar` + timer-thread fallback is active so
-//! every scope, cancellation, timeout, mutex, semaphore, channel, and service
+//! every scope, cancellation, timeout, mutex, semaphore, and service
 //! invariant runs for real.
 
 use super::hold::Hold;

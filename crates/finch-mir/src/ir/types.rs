@@ -179,7 +179,7 @@ pub enum MirType {
         /// Whether `& Send` is part of the existential bound.
         is_send: bool,
     },
-    /// Opaque runtime or FFI handle (e.g. `Scope`, `Mutex`, `Socket`, `File`, `Channel`).
+    /// Opaque runtime or FFI handle (e.g. `Scope`, `Mutex`, `Socket`, `File`).
     OpaqueHandle(OpaqueId),
     /// Compiler-internal raw pointer (e.g. runtime task/scope/outcome pointer).
     /// Never exposed directly to safe Finch code.

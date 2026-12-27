@@ -79,11 +79,9 @@ impl ModuleCodegen<'_> {
                                 match known_runtime_signature(name, default_call_conv(self.target))
                                 {
                                     Some(sig) => sig,
-                                    // The two channel functions and a foreign
-                                    // function take their signature from the call.
-                                    None if runtime
-                                        && finch_abi::lookup_runtime_symbol(name).is_none() =>
-                                    {
+                                    // Only a foreign function takes its
+                                    // signature from the call.
+                                    None if runtime => {
                                         return Err(CodegenError::Module(format!(
                                             "unknown runtime operation {name}"
                                         )));

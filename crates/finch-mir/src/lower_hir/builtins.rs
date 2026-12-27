@@ -148,7 +148,6 @@ impl FnLowerer<'_, '_> {
             }
             ScopeServeMethod => self.lower_publication(RT_SERVICE_SERVE, value, args, ret_ty, span),
             ServiceCallMethod => self.lower_publication(RT_SERVICE_CALL, value, args, ret_ty, span),
-            ChannelSendMethod => self.lower_publication(RT_CHANNEL_SEND, value, args, ret_ty, span),
             ArrayStreamMethod
             | SetStreamMethod
             | RangeStreamMethod

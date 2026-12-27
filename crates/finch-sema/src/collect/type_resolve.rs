@@ -142,9 +142,8 @@ fn lookup_bare_type(
         .get(&ModuleId::PRELUDE)
         .and_then(|m| m.types.get(name))
     {
-        if !ctx.defs[&id].vis.is_pub() && !ctx.is_trusted_stdlib_module(mid) {
-            emit_private_prelude_type(name, id, at, bag);
-        } else if let Some(m) = ctx.modules.get_mut(&mid) {
+        // Every type of the prelude is public.
+        if let Some(m) = ctx.modules.get_mut(&mid) {
             m.consulted_prelude.insert(name.to_owned());
         }
         return Ok(Some(id));

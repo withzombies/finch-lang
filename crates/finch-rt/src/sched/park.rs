@@ -72,13 +72,13 @@ pub enum ParkState {
 /// Reason a wait registration was woken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeReason {
-    /// I/O, channel, timer, or manual readiness arrived.
+    /// I/O, timer, or manual readiness arrived.
     Ready,
     /// Task or scope cancellation arrived (`scope_id == 0` for untargeted cancel).
     Cancelled { scope_id: u64 },
     /// Wait timeout expired.
     TimedOut,
-    /// Underlying resource (socket, listener, file, channel) was closed.
+    /// Underlying resource (socket, listener, file) was closed.
     Closed,
     /// A committed ownership grant (e.g. `Mutex` or `Semaphore` permit) was assigned.
     Grant { payload: usize },

@@ -209,7 +209,6 @@ impl<'a> Checker<'a> {
         {
             result.extend(&rec);
         }
-        let channel = def == Some(WellKnown::ChannelSendMethod.def_id());
         // A replacement returned by a lock body can keep a captured
         // reference in the protected state after this call returns.
         let protected_reference = |e: &HirExpr| {
@@ -393,7 +392,6 @@ impl<'a> Checker<'a> {
                 supplied.extend(&roots);
             }
             if actor
-                || channel
                 || concurrent
                 || effect.is_some_and(|e| e.crosses_task)
                 || cb.is_some_and(|s| s.requires_shared_value())
@@ -429,9 +427,9 @@ impl<'a> Checker<'a> {
                 || rust
                     .as_ref()
                     .is_some_and(|binding| binding.consumes(position))
-                || ((actor || channel) && private)
+                || (actor && private)
                 || (noncopyable && matches!(target, CallTarget::ClassInit { .. }))
-                || (!channel && !same_turn && param.is_some_and(|p| p.is_sending));
+                || (!same_turn && param.is_some_and(|p| p.is_sending));
             if noncopyable && matches!(target, CallTarget::ExternalFfi { .. }) {
                 self.emit(
                     arg.span,
@@ -440,7 +438,7 @@ impl<'a> Checker<'a> {
                         .with_primary_label(arg.span, "its lifetime cannot be verified"),
                 );
             }
-            if actor || channel {
+            if actor {
                 self.check_destination(&arg.ty, arg.span, "request argument");
             }
             if !moved && needs_move && !self.fresh_argument(arg, &roots, state) {
@@ -525,7 +523,7 @@ impl<'a> Checker<'a> {
             }
             if spawn {
                 self.borrow_for_scope(&rec, &roots, arg.span, state);
-            } else if actor || channel || effect.is_some_and(|e| e.published) {
+            } else if actor || effect.is_some_and(|e| e.published) {
                 self.publish(&roots, arg.span, state);
             } else if !borrows_scope
                 && (retained

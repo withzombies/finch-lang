@@ -1066,10 +1066,45 @@ impl Send for Local {}
 }
 
 #[test]
-fn raw_channels_have_no_public_constructor() {
-    assert_reject(
-        "func main() { _ = Channel<Int>() }",
-        "internal to the standard library",
+fn there_is_no_channel_type() {
+    // The prelude once had a private `Channel<T>`, and naming it was E0216.
+    // Now the name is unknown until the program declares it.
+    for (source, code, message, at) in [
+        (
+            "func main() { _ = Channel<Int>() }",
+            "E0233",
+            "cannot find function `Channel` in this scope",
+            "Channel<Int>()",
+        ),
+        (
+            "func submit(_ queue: Channel<Int>) {}",
+            "E0213",
+            "cannot find type `Channel` in this scope",
+            "Channel<Int>",
+        ),
+    ] {
+        let out = check_source("test.finch", source);
+        let found: Vec<_> = out
+            .diagnostics
+            .diagnostics()
+            .iter()
+            .map(|d| {
+                let label = d.labels.first().map(|l| l.span);
+                let at = label.map(|span| &source[span.start.0 as usize..span.end.0 as usize]);
+                (d.code.map(|c| c.as_str().to_owned()), d.message.clone(), at)
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [(Some(code.to_owned()), message.to_owned(), Some(at))],
+            "{source}"
+        );
+    }
+    assert_ok(
+        r#"
+class Channel<T> { var last: T }
+func main() { print(Channel<Int>(last: 1).last) }
+"#,
     );
 }
 

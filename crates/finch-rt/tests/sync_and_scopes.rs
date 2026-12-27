@@ -29,18 +29,17 @@ use finch_rt::scope::{
 #[cfg(not(miri))]
 use finch_rt::scope::{rt_scope_with_timeout, with_timeout};
 use finch_rt::sync::{
-    AtomicInt, AtomicOverflowError, CancelMaskGuard, Channel, ChannelSendError, Clock,
-    DumpThresholds, FakeClock, Interruption, LockDiagnostics, Mutex, MutexError, NoPermit,
-    PermitAttempt, RtMutex, Semaphore, Service, ServiceCallError, ServiceError, StartupError,
-    TaskId, WaitReason, acquire_multi_cores, acquire_multi_cores_with_hook, format_task_lock_dump,
-    rt_atomic_add, rt_atomic_fetch_add, rt_atomic_free, rt_atomic_new, rt_atomic_read,
-    rt_atomic_store, rt_channel_close, rt_channel_free, rt_channel_new, rt_channel_recv,
-    rt_channel_send, rt_mutex_destroy, rt_mutex_init, rt_mutex_lock, rt_mutex_lock_multi,
-    rt_mutex_unlock, rt_mutex_unlock_multi, rt_semaphore_acquire, rt_semaphore_acquire_within,
-    rt_semaphore_free, rt_semaphore_new, rt_semaphore_release, rt_semaphore_try_acquire,
-    rt_service_call, rt_service_close, rt_service_free, rt_service_new, rt_service_serve,
-    run_in_fresh_task, scheduler_hooks, with_locks_2, with_locks_3, with_locks_4, with_locks_5,
-    with_locks_6, with_locks_7, with_locks_8, with_locks_9, with_locks_10, with_locks_slice,
+    AtomicInt, AtomicOverflowError, CancelMaskGuard, Clock, DumpThresholds, FakeClock,
+    Interruption, LockDiagnostics, Mutex, MutexError, NoPermit, PermitAttempt, RtMutex, Semaphore,
+    Service, ServiceCallError, ServiceError, StartupError, TaskId, WaitReason, acquire_multi_cores,
+    acquire_multi_cores_with_hook, format_task_lock_dump, rt_atomic_add, rt_atomic_fetch_add,
+    rt_atomic_free, rt_atomic_new, rt_atomic_read, rt_atomic_store, rt_mutex_destroy,
+    rt_mutex_init, rt_mutex_lock, rt_mutex_lock_multi, rt_mutex_unlock, rt_mutex_unlock_multi,
+    rt_semaphore_acquire, rt_semaphore_acquire_within, rt_semaphore_free, rt_semaphore_new,
+    rt_semaphore_release, rt_semaphore_try_acquire, rt_service_call, rt_service_close,
+    rt_service_free, rt_service_new, rt_service_serve, run_in_fresh_task, scheduler_hooks,
+    with_locks_2, with_locks_3, with_locks_4, with_locks_5, with_locks_6, with_locks_7,
+    with_locks_8, with_locks_9, with_locks_10, with_locks_slice,
 };
 
 /// Lightweight deterministic one-shot signal for orchestrating interleavings
@@ -2072,91 +2071,6 @@ fn c_abi_semaphore_operations() {
 }
 
 // ===========================================================================
-// 7. Internal `Channel` (`guide/src/stdlib/prelude.md#scoped`)
-// ===========================================================================
-
-#[test]
-fn internal_channel_rendezvous_bounded_and_single_drop_on_rejection() {
-    run_in_fresh_task(|_| {
-        // Rendezvous (`capacity == 0`) commit & single-drop.
-        let ch: Channel<DropTracker> = Channel::new(0);
-        let drops = Arc::new(AtomicUsize::new(0));
-        let scope = Scope::begin(None);
-
-        let ch_s = ch.clone();
-        let d_s = Arc::clone(&drops);
-        let hs = scope
-            .spawn_par_let(move |_| ch_s.send(DropTracker::new(d_s, 77)).is_ok())
-            .unwrap();
-
-        let item = ch.recv().unwrap();
-        assert_eq!(item.value, 77);
-        assert_eq!(drops.load(Ordering::SeqCst), 0);
-        drop(item);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert!(scope.join_typed::<bool>(hs).unwrap());
-
-        // Pending -> Rejected on close: sender adopts & drops value exactly once!
-        let ch_s2 = ch.clone();
-        let d_s2 = Arc::clone(&drops);
-        let sender_drops = Arc::new(AtomicUsize::new(0));
-        let sd_clone = Arc::clone(&sender_drops);
-        let hs2 = scope
-            .spawn_par_let(move |_| match ch_s2.send(DropTracker::new(d_s2, 88)) {
-                Err(ChannelSendError::Closed(rejected)) => {
-                    assert_eq!(rejected.value, 88);
-                    drop(rejected);
-                    sd_clone.fetch_add(1, Ordering::SeqCst);
-                    true
-                }
-                other => panic!("expected Closed(88), got {other:?}"),
-            })
-            .unwrap();
-
-        thread::sleep(Duration::from_millis(10));
-        ch.close();
-        assert!(scope.join_typed::<bool>(hs2).unwrap());
-        assert_eq!(sender_drops.load(Ordering::SeqCst), 1);
-        assert_eq!(drops.load(Ordering::SeqCst), 2);
-        assert!(matches!(scope.drain(), ScopeExitOutcome::Normal));
-        scope.end();
-    });
-}
-
-#[test]
-fn c_abi_channel_drop_on_reject_vs_transfer_on_recv() {
-    static C_DROPS: AtomicUsize = AtomicUsize::new(0);
-    unsafe extern "C" fn count_drop(_word: usize) {
-        C_DROPS.fetch_add(1, Ordering::SeqCst);
-    }
-
-    run_in_fresh_task(|_| {
-        C_DROPS.store(0, Ordering::SeqCst);
-        let ch = rt_channel_new(1);
-        // SAFETY: Valid pointer from `rt_channel_new`.
-        unsafe {
-            assert_eq!(
-                rt_channel_send(ch, 55, Some(count_drop)),
-                CallStatus::Ok.as_u8()
-            );
-            let mut out: usize = 0;
-            assert_eq!(rt_channel_recv(ch, &mut out), CallStatus::Ok.as_u8());
-            assert_eq!(out, 55);
-            assert_eq!(C_DROPS.load(Ordering::SeqCst), 0);
-
-            rt_channel_close(ch);
-            // Send on closed channel rejects and drops `word` exactly once!
-            assert_eq!(
-                rt_channel_send(ch, 66, Some(count_drop)),
-                CallStatus::Err.as_u8()
-            );
-            assert_eq!(C_DROPS.load(Ordering::SeqCst), 1);
-            rt_channel_free(ch);
-        }
-    });
-}
-
-// ===========================================================================
 // 8. `Service<State>` Mailbox, Startup/Retry, Self-Call, & Lost Reply
 // ===========================================================================
 
@@ -3286,56 +3200,4 @@ fn rt_timeout_call_three_exit_releases_env_on_pre_cancelled_task() {
             "pre-cancelled timeout must release transferred env_ptr once"
         );
     });
-}
-
-#[test]
-fn rt_channel_arc_retains_handle_across_aliases_and_drops_rejected_items_once() {
-    use finch_rt::arc::{rt_rc_inc, rt_rc_is_unique};
-
-    static DROPPED_SUM: AtomicUsize = AtomicUsize::new(0);
-    unsafe extern "C" fn record_drop(word: usize) {
-        DROPPED_SUM.fetch_add(word, Ordering::SeqCst);
-    }
-
-    DROPPED_SUM.store(0, Ordering::SeqCst);
-    let ch = rt_channel_new(2);
-    assert!(!ch.is_null());
-    // SAFETY: `ch` is a live ARC-backed `RtChannel` handle; we retain a second
-    // alias with `rt_rc_inc`, drop the first via `rt_channel_free`, continue
-    // operating through the surviving alias, and release the last claim once.
-    unsafe {
-        assert!(rt_rc_is_unique(ch));
-        rt_rc_inc(ch);
-        assert!(!rt_rc_is_unique(ch));
-
-        assert_eq!(
-            rt_channel_send(ch, 11, Some(record_drop)),
-            CallStatus::Ok.as_u8()
-        );
-        assert_eq!(
-            rt_channel_send(ch, 23, Some(record_drop)),
-            CallStatus::Ok.as_u8()
-        );
-
-        // Drop first alias; surviving alias keeps buffered items intact.
-        rt_channel_free(ch);
-        assert!(rt_rc_is_unique(ch));
-
-        let mut out = 0usize;
-        assert_eq!(rt_channel_recv(ch, &mut out), CallStatus::Ok.as_u8());
-        assert_eq!(out, 11);
-        assert_eq!(DROPPED_SUM.load(Ordering::SeqCst), 0);
-
-        // Close with `23` still buffered, reject `37`, then free final handle:
-        // both `37` (rejected) and `23` (undelivered buffered) drop once!
-        rt_channel_close(ch);
-        assert_eq!(
-            rt_channel_send(ch, 37, Some(record_drop)),
-            CallStatus::Err.as_u8()
-        );
-        assert_eq!(DROPPED_SUM.load(Ordering::SeqCst), 37);
-
-        rt_channel_free(ch);
-    }
-    assert_eq!(DROPPED_SUM.load(Ordering::SeqCst), 37 + 23);
 }

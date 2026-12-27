@@ -74,11 +74,6 @@ impl Parameter {
         }))
     }
 
-    pub(super) fn transfer(mut self) -> Self {
-        self.signature.is_sending = true;
-        self
-    }
-
     pub(super) fn usage(mut self, usage: ParamSummary) -> Self {
         self.usage = usage;
         self

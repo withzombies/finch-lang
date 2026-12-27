@@ -993,21 +993,6 @@ pub(super) fn record_binding(
     );
 }
 
-pub(super) fn emit_private_prelude_type(
-    name: &str,
-    id: DefId,
-    span: Span,
-    bag: &mut DiagnosticBag,
-) {
-    let mut diag = Diagnostic::error(format!("type `{name}` is internal to the standard library"))
-        .with_code("E0216")
-        .with_primary_label(span, "private to the standard library");
-    if id == WellKnown::Channel.def_id() {
-        diag = diag.with_help("use a stream for a sequence of values or a service for requests");
-    }
-    bag.emit(diag);
-}
-
 /// These types are seeded in the prelude for name lookup. Only their canonical
 /// standard-library source owns inherent APIs.
 pub(super) fn owns_seeded_type(ctx: &SemaContext, module: ModuleId, nominal: DefId) -> bool {

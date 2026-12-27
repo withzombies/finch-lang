@@ -241,11 +241,9 @@ impl FnLowerer<'_, '_> {
         let operands = self.eval_all(vec![receiver], args)?;
         let ty = self.lower_ty(&payload.ty);
         let handoff = ty.needs_arc(&self.ctx.module).then(|| {
-            // Callback captures have already passed the task checks. Channel
-            // elements can also carry private state via an exclusive move.
-            let shareable = publication.is_callback(index) || ty.is_send(&self.ctx.module);
-            let mode = if shareable
-                && matches!(operands.last(), Some(Operand::Copy(_)))
+            // The payload is a callback, and its captures have already
+            // passed the task checks.
+            let mode = if matches!(operands.last(), Some(Operand::Copy(_)))
                 && !matches!(payload.kind, HirExprKind::Move { .. })
             {
                 HandoffMode::ShareCopy

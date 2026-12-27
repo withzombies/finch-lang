@@ -161,10 +161,12 @@ review:
   `break` and early return preserve that cursor. For a stream, `for` or
   `withCursor` owns and drains the traversal. Never let a borrowed cursor
   escape. Preserve aliasing when optimizing allocations.
-- Keep channels internal. Use explicit `buffer(capacity:)` or `latest()`.
-  Preserve array order, unordered dictionary and set iteration, completion
-  order for `parMap` and input order for `parMapOrdered`. Merge ready
-  sources without head-of-line blocking. Bound work and pending reads.
+- Finch has no channel type. Pass values between tasks through a stream
+  with an explicit `buffer(capacity:)` or `latest()`, or through the
+  `Feeder` of a `streams.worklist`. Preserve array order, unordered
+  dictionary and set iteration, completion order for `parMap` and input
+  order for `parMapOrdered`. Merge ready sources without head-of-line
+  blocking. Bound work and pending reads.
 
 ## Standard library and resource lifetimes
 

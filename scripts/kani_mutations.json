@@ -589,7 +589,7 @@
   {
     "id": "result-forget-zero",
     "path": "crates/finch-rt/src/scope/scope.rs",
-    "before": "if let Some(f) = self.drop_fn.take() {\n            // SAFETY: `from_safe` stores safe functions and `from_unsafe`\n            // requires `f(self.word)` to be valid for one teardown on drop.\n            // KANI: proof_par_result_ownership, proof_channel_raw_item_single_drop_and_c_abi_lifecycle, proof_service_raw_state_and_owned_env_lifecycle\n            unsafe { f(self.word) };",
+    "before": "if let Some(f) = self.drop_fn.take() {\n            // SAFETY: `from_safe` stores safe functions and `from_unsafe`\n            // requires `f(self.word)` to be valid for one teardown on drop.\n            // KANI: proof_par_result_ownership, proof_service_raw_state_and_owned_env_lifecycle\n            unsafe { f(self.word) };",
     "after": "if let Some(f) = self.drop_fn.take() && self.word != 0 {\n            unsafe { f(self.word) };",
     "harness": "kani_proofs::scope_and_sync::proof_par_result_ownership",
     "expect": "a result remains owned until delivered or rejected",

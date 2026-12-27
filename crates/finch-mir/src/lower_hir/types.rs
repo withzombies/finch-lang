@@ -882,7 +882,7 @@ impl<'pkg> LowerCtx<'pkg> {
 
         // Sema decides `Send` and `Drop` for every handle. Lowering adds only
         // whether the handle is reference counted. The runtime ends a `Scope`
-        // with `rt_scope_end` and owns a `Channel` itself.
+        // with `rt_scope_end`.
         let needs_arc = matches!(
             WellKnown::from_def_id(def),
             Some(

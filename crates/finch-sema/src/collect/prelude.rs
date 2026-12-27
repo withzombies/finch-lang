@@ -468,15 +468,6 @@ impl SemaContext {
                 false,
             ),
             (
-                Channel,
-                prelude,
-                "Channel",
-                Vis::Private,
-                t_only,
-                Shared,
-                false,
-            ),
-            (
                 Cancellation,
                 prelude,
                 "Cancellation",

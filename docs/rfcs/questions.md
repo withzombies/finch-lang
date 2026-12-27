@@ -34,7 +34,7 @@ Ryan answered these on 26 December 2026.
 - **187.** Yes: only the parameters that a generic type stores must be `Send` for its holder to be `Send`, for a local and an imported type alike. Not built yet.
 - **188.** Yes: a warning of a build is coloured on a terminal, as an error and a warning of `check` are. Not built yet.
 - **189.** Yes: the cache of `finchc` and its `--no-cache` go. The fingerprints of `finch` are the only cache. Not built yet.
-- **190.** Yes: the built-in `Channel<T>` goes, after its transfer tests move to `scope.spawn` or a service call with `move`. Not built yet.
+- **190.** Yes: the built-in `Channel<T>` goes, after its transfer tests move to `scope.spawn` or a service call with `move`. Built: the tests move a value into a `par let` child, and the type, `send`, `recv`, the channel publication of the MIR and the runtime functions are gone. `Channel` is an ordinary name that a program may declare.
 - **191.** `node_modules` is an ordinary directory, for the compiler and the editor. Both skip directories that start with a dot, `target` and `bin` at the root. Not built yet.
 - **192.** `E0421` and `E0423` both stay, each with one headline. `E0423` always says "cannot capture non-`Send` variable". Not built yet.
 - **193.** Yes: `E0421` explains from the structure of the type why it is not `Send`, as `E0368`, `E0266` and `E0267` do. The reasons of library handles and Rust types stay. Not built yet.

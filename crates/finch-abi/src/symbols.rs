@@ -11,8 +11,7 @@ use crate::status::Failure::{self, Io, Syntax, Tag, UnknownKey};
 pub struct RuntimeSymbol {
     pub name: &'static str,
     /// Parameters and results in the C calling convention. An inline
-    /// operation has none. For the two channel functions codegen infers one
-    /// from the call.
+    /// operation has none.
     pub signature: Option<(&'static [Scalar], &'static [Scalar])>,
     /// May the call park the task?
     pub parks: bool,
@@ -270,7 +269,7 @@ runtime_symbols! {
     RT_KEY_HASH_I64(Ptr, I64, I64) -> I64 = "rt_key_hash_i64";
     RT_KEY_EQ_I64(Ptr, Ptr) -> I8 = "rt_key_eq_i64";
 
-    // Sync / Atomics / Mutex / Semaphore / Service / Internal Channel / Par Tasks
+    // Sync / Atomics / Mutex / Semaphore / Service / Par Tasks
     RT_ATOMIC_NEW(I64) -> Ptr = "rt_atomic_new";
     RT_MODULE_ATOMIC(Ptr, I64) -> Ptr = "rt_module_atomic";
     RT_CONSTANT_KEEP(Ptr, Ptr) = "rt_constant_keep", takes(1);
@@ -298,8 +297,6 @@ runtime_symbols! {
     RT_MODULE_SERVICE(Ptr, I64) -> Ptr = "rt_module_service";
     RT_SERVICE_SERVE_CLOSURE(Ptr, Ptr, Ptr, Ptr, Ptr, I64, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_service_serve_closure", parks;
     RT_SERVICE_CALL_CLOSURE(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr) -> I8 = "rt_service_call_closure", parks;
-    RT_CHANNEL_SEND = "rt_channel_send", parks;
-    RT_CHANNEL_RECV = "rt_channel_recv", parks;
     RT_ALLOC_RAW(I64) -> Ptr = "rt_alloc_raw";
     RT_FREE_RAW(Ptr, I64) = "rt_free_raw";
     RT_SCOPE_SPAWN_CLOSURE_VOID(Ptr, Ptr, Ptr) -> I8 = "rt_scope_spawn_closure_void", names_caller;
@@ -533,7 +530,7 @@ mod tests {
 
     /// An inline operation is found by name, is never in the list a runtime
     /// archive has to export and has no C signature. Every exported function
-    /// but the two of the channel has one.
+    /// has one.
     #[test]
     fn inline_operations_are_apart_from_the_exported_functions() {
         let inline = [
@@ -555,13 +552,8 @@ mod tests {
             let waits = ![RT_UNPACK_PAR_ERR, RT_TEST_AFTERWARDS].contains(&sym.name);
             assert_eq!(sym.parks, waits, "{}", sym.name);
         }
-        let unsigned: Vec<_> = ALL_RUNTIME_SYMBOLS
-            .iter()
-            .filter(|sym| sym.signature.is_none())
-            .map(|sym| sym.name)
-            .collect();
-        assert_eq!(unsigned, [RT_CHANNEL_SEND, RT_CHANNEL_RECV]);
         for sym in ALL_RUNTIME_SYMBOLS {
+            assert!(sym.signature.is_some(), "{}", sym.name);
             assert!(!is_inline(sym.name), "{}", sym.name);
         }
     }

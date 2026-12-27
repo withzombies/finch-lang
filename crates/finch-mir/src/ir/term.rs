@@ -41,11 +41,10 @@ pub enum MirCallee {
     FnPtr(Place),
 }
 
-/// Which arguments the runtime takes across a task boundary.
+/// Which arguments the runtime takes across a task boundary. The first of
+/// them is a callback.
 #[derive(Clone, Copy)]
 pub(crate) enum Publication {
-    /// A channel can receive shared values or a private graph by transfer.
-    Channel,
     /// A factory or request closure follows the borrowed handles.
     Service { callback: usize },
     /// A closure, or a constant thunk followed by its captures.
@@ -56,7 +55,7 @@ impl Publication {
     /// Position of the payload in a direct source method call.
     pub(crate) fn payload(self) -> usize {
         match self {
-            Self::Channel | Self::Spawn => 1,
+            Self::Spawn => 1,
             Self::Service { callback } => callback,
         }
     }
@@ -75,7 +74,7 @@ impl Publication {
     /// Spawn and service calls accept a checked callback at this position.
     /// A thunk's captures have independent handoff modes.
     pub(crate) fn is_callback(self, index: usize) -> bool {
-        !matches!(self, Self::Channel) && index == self.payload()
+        index == self.payload()
     }
 }
 
@@ -110,7 +109,6 @@ impl MirCallee {
     pub(crate) fn publication(&self) -> Option<Publication> {
         match self.runtime_name()? {
             symbols::RT_SCOPE_SPAWN | symbols::RT_TEST_AFTERWARDS => Some(Publication::Spawn),
-            symbols::RT_CHANNEL_SEND => Some(Publication::Channel),
             symbols::RT_SERVICE_CALL => Some(Publication::Service { callback: 1 }),
             symbols::RT_SERVICE_SERVE => Some(Publication::Service { callback: 2 }),
             _ => None,

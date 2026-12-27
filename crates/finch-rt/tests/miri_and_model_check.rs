@@ -50,10 +50,9 @@ use finch_rt::sched::park::{
 use finch_rt::sched::poller::{FakePoller, PollDirection};
 use finch_rt::scope::{rt_scope_begin, rt_scope_cancel, rt_scope_drain, rt_scope_end, with_scope};
 use finch_rt::sync::{
-    AtomicInt, Channel, Interruption, Mutex, PermitAttempt, RtMutex, Semaphore, Service,
-    rt_atomic_add, rt_atomic_fetch_add, rt_atomic_free, rt_atomic_new, rt_atomic_read,
-    rt_atomic_store, rt_channel_close, rt_channel_free, rt_channel_new, rt_channel_recv,
-    rt_channel_send, rt_mutex_destroy, rt_mutex_init, rt_mutex_lock_multi, rt_mutex_unlock_multi,
+    AtomicInt, Interruption, Mutex, PermitAttempt, RtMutex, Semaphore, Service, rt_atomic_add,
+    rt_atomic_fetch_add, rt_atomic_free, rt_atomic_new, rt_atomic_read, rt_atomic_store,
+    rt_mutex_destroy, rt_mutex_init, rt_mutex_lock_multi, rt_mutex_unlock_multi,
     rt_semaphore_acquire, rt_semaphore_free, rt_semaphore_new, rt_semaphore_release,
     rt_semaphore_try_acquire, rt_service_call_closure, rt_service_close, rt_service_free,
     rt_service_new, rt_service_serve_closure, run_in_fresh_task, scheduler_hooks, with_locks_2,
@@ -1168,37 +1167,8 @@ fn miri_multithreaded_sync_primitives_with_locks_and_fake_poller() {
             assert_eq!(rt_semaphore_acquire(rs), CallStatus::Ok.as_u8());
             rt_semaphore_release(rs);
             rt_semaphore_free(rs);
-
-            let rc = rt_channel_new(2);
-            assert_eq!(rt_channel_send(rc, 777, None), CallStatus::Ok.as_u8());
-            let mut out = 0usize;
-            assert_eq!(rt_channel_recv(rc, &mut out), CallStatus::Ok.as_u8());
-            assert_eq!(out, 777);
-            rt_channel_close(rc);
-            rt_channel_free(rc);
         }
     });
-
-    // --- D. Bounded Channel across producer & consumer threads ---
-    let ch = Channel::<i64>::new(2);
-    let tx = ch.clone();
-    let prod = thread::spawn(move || {
-        run_in_fresh_task(|_| {
-            for i in 1..=6i64 {
-                tx.send(i).unwrap();
-            }
-            tx.close();
-        });
-    });
-    let sum = run_in_fresh_task(|_| {
-        let mut acc = 0i64;
-        while let Ok(v) = ch.recv() {
-            acc += v;
-        }
-        acc
-    });
-    prod.join().unwrap();
-    assert_eq!(sum, 21);
 }
 
 #[test]

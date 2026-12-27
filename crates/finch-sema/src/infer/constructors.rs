@@ -342,11 +342,7 @@ impl FnChecker<'_> {
             && !self.ctx.is_trusted_stdlib_module(self.module_id)
         {
             let name = self.ctx.def_name(tdef);
-            self.bag.emit(hints::private_stdlib_type(
-                &name,
-                tdef == WellKnown::Channel.def_id(),
-                span,
-            ));
+            self.bag.emit(hints::private_stdlib_type(&name, span));
             return HirExpr::error(span);
         }
 

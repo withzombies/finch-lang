@@ -32,8 +32,8 @@ static NEXT_SCOPE_ID: Ids = Ids::new(&SCOPE_IDS);
 
 /// Owned raw C ABI payload word with an optional single-run destructor.
 ///
-/// Shared kernel across `Scope` outcomes, `RtChannel` items, and `RtService`
-/// scalar states/replies.
+/// Shared kernel across `Scope` outcomes and `RtService` scalar
+/// states/replies.
 pub struct RawPayload {
     pub word: usize,
     drop_fn: Option<unsafe extern "C" fn(usize)>,
@@ -56,7 +56,7 @@ impl RawPayload {
     /// When `drop_fn` is `Some(f)`, `f(word)` must be valid to invoke once if
     /// this `RawPayload` is dropped without [`Self::into_word`].
     // SAFETY: Callers pair an owned C-ABI word with its single-use destructor.
-    // KANI: proof_channel_raw_item_single_drop_and_c_abi_lifecycle, proof_service_raw_state_and_owned_env_lifecycle
+    // KANI: proof_service_raw_state_and_owned_env_lifecycle
     #[inline]
     pub(crate) const unsafe fn from_unsafe(
         word: usize,
@@ -78,7 +78,7 @@ impl Drop for RawPayload {
         if let Some(f) = self.drop_fn.take() {
             // SAFETY: `from_safe` stores safe functions and `from_unsafe`
             // requires `f(self.word)` to be valid for one teardown on drop.
-            // KANI: proof_par_result_ownership, proof_channel_raw_item_single_drop_and_c_abi_lifecycle, proof_service_raw_state_and_owned_env_lifecycle
+            // KANI: proof_par_result_ownership, proof_service_raw_state_and_owned_env_lifecycle
             unsafe { f(self.word) };
         }
     }

@@ -24,7 +24,6 @@ use crate::sync::atomic::{
     rt_atomic_new, rt_atomic_read, rt_atomic_store,
 };
 use crate::sync::bridge::{Interruption, ScopeId};
-use crate::sync::channel::{channel_ref, rt_channel_free, rt_channel_new};
 use crate::sync::semaphore::{
     PermitAttempt, PermitCounts, rt_semaphore_free, rt_semaphore_new, semaphore,
 };
@@ -33,7 +32,6 @@ use crate::sync::service::{
 };
 
 static SCOPE_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
-static CHANNEL_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
 static SERVICE_STATE_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 static SYNC_KANI_DESC: TypeDesc = TypeDesc {
@@ -50,10 +48,6 @@ static SYNC_KANI_DESC: TypeDesc = TypeDesc {
 
 unsafe extern "C" fn count_scope_ctx_drop(_ctx: *mut u8) {
     SCOPE_DROP_COUNT.fetch_add(1, Ordering::Relaxed);
-}
-
-unsafe extern "C" fn count_channel_word_drop(_word: usize) {
-    CHANNEL_DROP_COUNT.fetch_add(1, Ordering::Relaxed);
 }
 
 unsafe extern "C" fn count_service_state_drop(_word: usize) {
@@ -758,77 +752,6 @@ pub(super) fn proof_atomic_c_abi_lifecycle_and_checked_overflow() {
     }
 }
 
-#[cfg(kani)]
-unsafe fn unexpected_channel_destruction(_: *mut ObjHeader) {
-    panic!("discarding a non-final claim destroyed the channel handle");
-}
-
-/// Proves `RawPayload` single-drop semantics across `RtChannel` (`HandleDesc` +
-/// `rt_handle`), null handles, and ownership transfer on `rt_channel_recv`.
-#[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(4))]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::arc::destroy::destroy_object_iterative,
-        unexpected_channel_destruction
-    )
-)]
-#[cfg_attr(
-    kani,
-    kani::stub(crate::arc::cycles::record_suspect_current, unexpected_handle_suspect)
-)]
-pub(super) fn proof_channel_raw_item_single_drop_and_c_abi_lifecycle() {
-    CHANNEL_DROP_COUNT.store(0, Ordering::Relaxed);
-    let transferred: bool = kani::any();
-    let word: usize = kani::any();
-    let mut out_word = 0usize;
-
-    {
-        // SAFETY: `count_channel_word_drop` accepts any `word` once.
-        let item = unsafe { RawPayload::from_unsafe(word, Some(count_channel_word_drop)) };
-        if transferred {
-            let w = item.into_word();
-            // SAFETY: `&mut out_word` is a valid stack pointer.
-            unsafe { write_opt_usize(&mut out_word, w) };
-        } else {
-            drop(item);
-        }
-    }
-    assert_eq!(
-        CHANNEL_DROP_COUNT.load(Ordering::Relaxed),
-        usize::from(!transferred)
-    );
-    if transferred {
-        assert_eq!(out_word, word);
-    }
-
-    // Verify ARC-backed `RtChannel` handle lifecycle, descriptor borrow, and null guards.
-    let ch = rt_channel_new(0);
-    assert!(!ch.is_null());
-    // SAFETY: `ch` is a live `RtChannel` handle; null is explicitly handled.
-    unsafe {
-        use crate::arc::header::{rt_rc_inc, rt_rc_is_unique};
-        assert!(channel_ref(core::ptr::null()).is_none());
-        rt_rc_inc(ch);
-        assert!(!rt_rc_is_unique(ch));
-        let first = channel_ref(ch).map(core::ptr::from_ref);
-        assert!(first.is_some());
-        rt_channel_free(ch);
-        assert!(rt_rc_is_unique(ch));
-        assert_eq!(channel_ref(ch).map(core::ptr::from_ref), first);
-        rt_channel_free(core::ptr::null_mut());
-
-        #[cfg(kani)]
-        assert_eq!(
-            crate::arc::header::rc_dec_step_kernel(ch, false),
-            crate::arc::header::RcDecStep::DestroyNow
-        );
-        #[cfg(not(kani))]
-        rt_channel_free(ch);
-    }
-}
-
 /// A lock starts and ends inside an object that the compiler allocated. It
 /// leaves the count, the description and the value of the object alone.
 #[cfg_attr(kani, kani::proof)]
@@ -1218,7 +1141,6 @@ pub(super) fn run_smoke_proofs() {
     proof_timeout_three_exit_env_cleanup_and_trampoline();
     proof_atomic_c_abi_lifecycle_and_checked_overflow();
     proof_module_atomic_identity();
-    proof_channel_raw_item_single_drop_and_c_abi_lifecycle();
     proof_mutex_in_its_object();
     proof_mutex_note();
     super::mutex_abi::run_smoke_proofs();

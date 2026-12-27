@@ -55,7 +55,6 @@ pub(super) fn plain(wk: WellKnown) -> Option<&'static str> {
         Cancellation => RT_CANCELLATION_NEW,
         CancellationCancelMethod => RT_CANCELLATION_CANCEL,
         CancellationIsCancelledMethod => RT_CANCELLATION_IS_CANCELLED,
-        ChannelRecvMethod => RT_CHANNEL_RECV,
 
         PoolCtor => RT_POOL_NEW,
         PoolLimitMethod => RT_POOL_LIMIT,
