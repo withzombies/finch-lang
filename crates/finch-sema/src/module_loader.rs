@@ -1,215 +1,18 @@
-//! Directory-as-module loading, single-file compilation support, external/Rust
-//! binding summaries, and acyclic import graph verification (`guide/src/functions-and-closures.md`, `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
+//! The input model of a package and its loader: parse every module, resolve
+//! the imports and reject a cyclic import graph
+//! (`guide/src/functions-and-closures.md`). The child modules hold directory
+//! discovery (`directory`), the summaries of external and Rust modules
+//! (`summary`, `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`),
+//! the embedded standard sources (`standard_sources`) and the trust in
+//! toolchain files (`toolchain`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
-use std::path::{Path, PathBuf};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, Span};
 use finch_syntax::ast::{DeclKind, SourceFile};
 use finch_syntax::{TargetEnv, parse_with_target};
-use serde::{Deserialize, Serialize};
 
-use crate::hir::{ExitEffectSummary, ParamSummary, TypeFacts};
-use crate::ids::{CallableKey, DefId, ModuleId, PackageId};
-use crate::ty::Ty;
-
-/// Hint for an unselected public Rust item so `finch-sema` can diagnose it
-/// before linking (`guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExternalUnselectedHint {
-    pub finch_name: String,
-    pub owner_type: Option<String>,
-    pub rust_path: String,
-    pub suggestion: String,
-}
-
-/// Summary of a type exported by an external Finch `.meta` or Rust binding module.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExternalTypeSummary {
-    pub name: String,
-    pub is_class: bool,
-    pub is_opaque: bool,
-    pub generic_params: Vec<String>,
-    pub facts: TypeFacts,
-    /// Optional source `DefId` used inside `ExternalFuncSummary` signatures so
-    /// `finch-sema::seed_external_module` remaps `Ty::Opaque` / nominal `DefId`s
-    /// cleanly to the newly allocated module `DefId`.
-    #[serde(default)]
-    pub source_def_id: Option<DefId>,
-}
-
-/// Parameter of an external function or method.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExternalParamSummary {
-    pub external_label: Option<String>,
-    pub internal_name: String,
-    pub ty: Ty,
-    #[serde(default)]
-    pub is_sending: bool,
-    #[serde(default)]
-    pub has_default: bool,
-}
-
-/// Function or method exported by an external Finch `.meta` or Rust binding module.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExternalFuncSummary {
-    pub name: String,
-    pub owner_type: Option<String>,
-    pub is_static: bool,
-    pub params: Vec<ExternalParamSummary>,
-    pub ret_ty: Ty,
-    #[serde(default)]
-    pub ret_sending: bool,
-    #[serde(default)]
-    pub c_symbol: Option<String>,
-    #[serde(default)]
-    pub is_blocking: bool,
-    #[serde(default)]
-    pub is_audited_exit_safe: bool,
-    #[serde(default)]
-    pub callback_summaries: Vec<ParamSummary>,
-    /// Cross-module aliasing, retention and task-transfer effects. Absent
-    /// for foreign declarations with no Finch body.
-    #[serde(default)]
-    pub ownership_summary: Option<crate::OwnershipSummary>,
-    #[serde(default)]
-    pub exit_summary: Option<ExitEffectSummary>,
-}
-
-impl ExternalFuncSummary {
-    /// Returns the canonical ordered-label [`CallableKey`] for this function.
-    pub fn callable_key(&self) -> CallableKey {
-        CallableKey::new(
-            self.name.clone(),
-            self.params
-                .iter()
-                .map(|p| p.external_label.clone())
-                .collect(),
-        )
-    }
-}
-
-/// Trait exported by an external module summary.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExternalTraitSummary {
-    pub name: String,
-    pub assoc_types: Vec<String>,
-    pub methods: Vec<ExternalFuncSummary>,
-}
-
-/// Linkage supplied by bindgen. Keep the original symbols because a Finch
-/// import or type name need not match its Rust crate or item path.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct RustModuleAbi {
-    /// Package names whose own manifests declare this import. Empty for
-    /// standalone summaries passed directly to the checker by a host.
-    #[serde(default)]
-    pub importers: std::collections::BTreeSet<String>,
-    pub descriptors: BTreeMap<String, String>,
-    pub functions: BTreeMap<String, RustFunctionAbi>,
-    /// Full `.meta` summary when this external module came from a precompiled
-    /// Finch `.meta` file (`is_rust_binding == false`).
-    #[serde(default)]
-    pub finch_meta: Option<Box<crate::meta::ModuleSummary>>,
-}
-
-/// One machine argument or return register in a generated Rust wrapper.
-/// Finch targets only 64-bit platforms. Keep signedness for the calling
-/// convention, even when the IR stores both values in the same width.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RustSlot {
-    I8,
-    I16,
-    I32,
-    I64,
-    U8,
-    U16,
-    U32,
-    U64,
-    F64,
-    Bool,
-    Pointer,
-}
-
-/// Scheduling is a property of the selected Rust export, never of a
-/// Finch function's source type. Tokio only supplies a driver context.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum RustExecution {
-    #[default]
-    Direct,
-    Blocking,
-    Async,
-    Tokio,
-}
-
-impl RustExecution {
-    pub const fn is_async(self) -> bool {
-        matches!(self, Self::Async | Self::Tokio)
-    }
-}
-
-impl core::fmt::Display for RustExecution {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            Self::Direct => "direct",
-            Self::Blocking => "blocking",
-            Self::Async => "async",
-            Self::Tokio => "tokio",
-        })
-    }
-}
-
-/// Additional information that cannot be inferred from Finch value types.
-/// Argument positions include the receiver for instance methods.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct RustFunctionAbi {
-    /// How to execute the wrapper while the caller owns the input borrows.
-    #[serde(default)]
-    pub execution: RustExecution,
-    pub params: Vec<RustSlot>,
-    pub result: Option<RustSlot>,
-    pub free_buffer: Option<String>,
-    pub consumed: Vec<usize>,
-    pub exclusive: Vec<usize>,
-}
-
-/// Summary of an externally compiled Finch module or Rust FFI crate importable
-/// via `import <module_name>`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct ExternalModuleSummary {
-    pub package_name: String,
-    pub module_name: String,
-    pub is_rust_binding: bool,
-    #[serde(default)]
-    pub rust_abi: Option<Box<RustModuleAbi>>,
-    pub types: Vec<ExternalTypeSummary>,
-    pub traits: Vec<ExternalTraitSummary>,
-    pub functions: Vec<ExternalFuncSummary>,
-    pub unselected_hints: Vec<ExternalUnselectedHint>,
-}
-
-impl ExternalModuleSummary {
-    /// Record a direct Rust import independently of the transitive link.
-    pub fn declare_rust_import(&mut self, package: &str) {
-        if self.is_rust_binding
-            && let Some(abi) = &mut self.rust_abi
-        {
-            abi.importers.insert(package.to_owned());
-        }
-    }
-
-    /// Returns the full Finch `.meta` summary if this external module came from
-    /// [`ModuleSummary::to_external_module_summary`](crate::meta::ModuleSummary::to_external_module_summary).
-    pub fn finch_meta(&self) -> Option<&crate::meta::ModuleSummary> {
-        if self.is_rust_binding {
-            return None;
-        }
-        self.rust_abi
-            .as_deref()
-            .and_then(|abi| abi.finch_meta.as_deref())
-    }
-}
+use crate::ids::{ModuleId, PackageId};
 
 /// Input specification for one Finch module (one directory of `.finch` files).
 #[derive(Debug, Clone)]
@@ -342,6 +145,49 @@ pub struct LoadedModule {
     pub import_targets: HashMap<String, ModuleId>,
 }
 
+impl LoadedModule {
+    /// A module without files or imports. It trusts no toolchain source.
+    fn new(id: ModuleId, package_id: PackageId, package_name: String, name: String) -> Self {
+        Self {
+            trusted_toolchain: Vec::new(),
+            packed_files: false,
+            id,
+            package_id,
+            package_name,
+            name,
+            files: Vec::new(),
+            test_files: Vec::new(),
+            test_sources: Vec::new(),
+            raw_imports: Vec::new(),
+            raw_test_imports: Vec::new(),
+            resolved_imports: Vec::new(),
+            resolved_test_imports: Vec::new(),
+            import_targets: HashMap::new(),
+        }
+    }
+}
+
+/// Record the imports of a file, `@Test` imports apart. Without
+/// `include_tests`, drop those and the test functions from the file.
+fn strip_tests_and_collect_imports(
+    file: &mut SourceFile,
+    include_tests: bool,
+    imports: &mut Vec<(String, Span)>,
+    test_imports: &mut Vec<(String, Span)>,
+) {
+    file.decls.retain(|decl| {
+        if let DeclKind::Import(import) = &decl.kind {
+            let imported = import.path.dotted();
+            if import.is_test {
+                test_imports.push((imported, import.span));
+                return include_tests;
+            }
+            imports.push((imported, import.span));
+        }
+        include_tests || !matches!(&decl.kind, DeclKind::Func(f) if f.is_test)
+    });
+}
+
 /// All parsed modules and source map ready for semantic collection.
 #[derive(Debug)]
 pub struct LoadedPackage {
@@ -357,296 +203,21 @@ pub struct LoadedPackage {
     pub topo_order: Vec<ModuleId>,
 }
 
+mod directory;
 mod standard_sources;
+mod summary;
+mod toolchain;
+
+pub use directory::{child_module_name, load_directory_input, source_root_of};
 pub use standard_sources::{STDLIB_MODULES, embedded_stdlib_sources, stdlib_module_id};
-
-/// Resolve only canonical files named by the toolchain's embedded manifest.
-/// Editors also use this to group files in logical modules that share a
-/// directory, for example math and collections under stdlib/core.
-pub fn toolchain_manifest_member(path: &Path) -> Option<(ModuleId, &'static str)> {
-    let (owner, _, contents) = toolchain_entry(&path.canonicalize().ok()?)?;
-    Some((owner, contents))
-}
-
-/// Diagnose a directory with a new sibling that this compiler doesn't list.
-/// This is deliberately separate from granting access to private declarations.
-/// Only registered siblings tell us which modules might have lost their builtins.
-pub(crate) fn unlisted_toolchain_source(
-    module: &LoadedModule,
-    sources: &SourceMap,
-) -> Option<(FileId, HashSet<&'static str>)> {
-    if !module.trusted_toolchain.is_empty() || module.files.len() < 2 {
-        return None;
-    }
-    let first = sources.get(module.files.first()?.file)?;
-    let directory = Path::new(first.name()).parent()?;
-    let parent = directory.canonicalize().ok()?;
-    if parent.parent()?
-        != Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../stdlib")
-            .canonicalize()
-            .ok()?
-    {
-        return None;
-    }
-    let mut owners = HashSet::new();
-    let mut extra = None;
-    for file in &module.files {
-        let path = Path::new(sources.get(file.file)?.name());
-        if path.parent()? != directory {
-            return None;
-        }
-        if let Some((id, _)) = toolchain_manifest_member(path) {
-            owners.insert(embedded_stdlib_sources(id)?.0);
-        } else {
-            extra.get_or_insert(file.file);
-        }
-    }
-    Some((extra?, owners))
-}
-
-/// A downloaded compiler can check public clients, but a copy of the
-/// implementation lacks its private runtime declarations and native imports.
-/// Explain the failed lookup only when the entire input matches the embedded
-/// sources. This must never grant trust or mask errors in an edited file.
-pub(crate) fn copied_stdlib_diagnostic(
-    loaded: &LoadedPackage,
-    bag: &DiagnosticBag,
-) -> Option<Diagnostic> {
-    let module = loaded.modules.get(&loaded.root_module)?;
-    if !module.trusted_toolchain.is_empty() {
-        return None;
-    }
-    let cause = bag.diagnostics().iter().find(|error| {
-        // A native import resolves to the module itself, or a private
-        // function is missing. Other failures keep their own diagnostics.
-        error
-            .code
-            .is_some_and(|code| matches!(code.0, "E0202" | "E0233"))
-    })?;
-    let span = cause.primary_span()?;
-    let source = loaded.source_map.get(span.file)?;
-    let directory = Path::new(source.name()).parent()?;
-    let absolute = std::path::absolute(directory).ok()?;
-    if absolute.parent()?.file_name()? != "stdlib" || absolute.file_name()?.to_str()? != module.name
-    {
-        return None;
-    }
-    // Some directories (notably core) contain several logical modules.
-    // Require a complete directory, with no missing or duplicate members.
-    let relative = Path::new("stdlib").join(&module.name);
-    let mut expected = HashMap::new();
-    for &(_, id) in STDLIB_MODULES {
-        if let Some((owner, entries)) = embedded_stdlib_sources(id) {
-            for &(name, contents) in entries {
-                let path = Path::new(name);
-                if path.parent() == Some(&relative) {
-                    expected.insert(path.file_name()?, (owner, contents));
-                }
-            }
-        }
-    }
-    if expected.len() != module.files.len() {
-        return None;
-    }
-    let mut members = HashMap::new();
-    for file in &module.files {
-        let source = loaded.source_map.get(file.file)?;
-        let path = Path::new(source.name());
-        if path.parent()? != directory {
-            return None;
-        }
-        let (owner, embedded) = expected.remove(path.file_name()?)?;
-        if source.source() != embedded {
-            return None;
-        }
-        members.insert(file.file, owner);
-    }
-    // Preserve diagnostics from an import or from the compiler itself.
-    for diagnostic in bag.diagnostics() {
-        if diagnostic.code.is_none() || !members.contains_key(&diagnostic.primary_span()?.file) {
-            return None;
-        }
-    }
-    let owner = members.get(&span.file)?;
-    Some(Diagnostic::error("these standard library sources are outside the compiler's checkout")
-        .with_code("E0206")
-        .with_primary_label(span, "this module needs private declarations from its own checkout")
-        .with_note(format!("Use `import {owner}` to call the installed library from your program."))
-        .with_help("To test these sources, run `cargo build --release --locked -p finchc -p finch-rt` in this checkout and retry with `target/release/finchc`."))
-}
-
-fn toolchain_entry(file: &Path) -> Option<(ModuleId, &'static str, &'static str)> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .ok()?;
-    let relative = file.strip_prefix(&root).ok()?;
-    STDLIB_MODULES.iter().find_map(|&(_, id)| {
-        let (_, entries) = embedded_stdlib_sources(id)?;
-        entries.iter().find_map(|&(source, contents)| {
-            (Path::new(source) == relative).then_some((id, source, contents))
-        })
-    })
-}
-
-#[derive(Default)]
-struct ToolchainSources {
-    owners: Vec<ModuleId>,
-    paths: HashSet<&'static str>,
-}
-
-/// A directory check may combine several genuine manifest entries in
-/// stdlib/core. Reject the whole group on the first unrecognized file,
-/// mismatched contents or directory change. Only editors can supply
-/// unsaved text. Register each owner once, in manifest order.
-fn trusted_toolchain_source(files: &[(String, String)], editor: bool) -> Option<ToolchainSources> {
-    let mut owners = HashSet::new();
-    let mut paths = HashSet::new();
-    let mut directory = None;
-    for (name, text) in files {
-        let file = Path::new(name).canonicalize().ok()?;
-        let (member, source, embedded) = toolchain_entry(&file)?;
-        if !editor && embedded != text && fs::read_to_string(&file).as_ref().ok() != Some(text) {
-            return None;
-        }
-        let parent = file.parent()?;
-        if directory.as_deref().is_some_and(|dir| dir != parent) {
-            return None;
-        }
-        directory = Some(parent.to_path_buf());
-        owners.insert(member);
-        paths.insert(source);
-    }
-    let owners = STDLIB_MODULES
-        .iter()
-        .filter_map(|&(_, id)| owners.remove(&id).then_some(id))
-        .collect();
-    Some(ToolchainSources { owners, paths })
-}
-
-/// A direct `finchc test stdlib/http/http.finch` still checks the complete
-/// HTTP module. Use the selected file's manifest owner, not every source in
-/// its directory (several modules live in `core`). The editor has already
-/// supplied any open buffers, which take precedence over files on disk.
-fn toolchain_siblings(
-    selected: &mut ToolchainSources,
-    bag: &mut DiagnosticBag,
-) -> Vec<(String, String)> {
-    let mut siblings = Vec::new();
-    for &owner in &selected.owners {
-        let Some((_, files)) = embedded_stdlib_sources(owner) else {
-            continue;
-        };
-        for &(name, _) in files {
-            if !selected.paths.insert(name) {
-                continue;
-            }
-            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .join(name);
-            let canonical = path.canonicalize().ok().filter(|p| {
-                toolchain_entry(p).is_some_and(|(id, source, _)| id == owner && source == name)
-            });
-            if let Some(path) = canonical
-                && let Ok(text) = fs::read_to_string(&path)
-            {
-                siblings.push((path.display().to_string(), text));
-            } else {
-                bag.emit(Diagnostic::error(format!(
-                    "could not load standard library source `{name}`"
-                )));
-            }
-        }
-    }
-    siblings
-}
-
-/// The sources of a package stand in `src`, or beside the manifest without it.
-pub fn source_root_of(package_dir: &Path) -> PathBuf {
-    let src = package_dir.join("src");
-    if src.is_dir() {
-        src
-    } else {
-        package_dir.to_path_buf()
-    }
-}
-
-/// Loads all `.finch` files from a directory tree into a [`PackageInput`],
-/// applying Finch's directory-as-module rule (`guide/src/modules-and-workspaces.md#directory-as-module-and-pub-visibility`):
-/// - All `.finch` files directly inside a directory share one module scope.
-/// - Subdirectories are distinct modules (`sub`, `sub.nested`).
-pub fn load_directory_input(
-    root_dir: &Path,
-    package_name: impl Into<String>,
-) -> std::io::Result<PackageInput> {
-    let pkg_name = package_name.into();
-    let mut modules = Vec::new();
-    collect_dir_modules(root_dir, &pkg_name, &mut modules)?;
-    let root_module_name = pkg_name.clone();
-    Ok(PackageInput {
-        package_name: pkg_name,
-        root_module_name,
-        modules,
-        external_modules: Vec::new(),
-        packed_modules: Vec::new(),
-    })
-}
-
-/// The name of the module in subdirectory `dir` of module `parent`. The files
-/// of `main` have no name for others to import, so it adds no prefix.
-pub fn child_module_name(parent: &str, dir: &str) -> String {
-    if parent.is_empty() || parent == "main" {
-        dir.to_string()
-    } else {
-        format!("{parent}.{dir}")
-    }
-}
-
-fn collect_dir_modules(
-    dir: &Path,
-    mod_name: &str,
-    out: &mut Vec<ModuleInput>,
-) -> std::io::Result<()> {
-    let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by_key(|e| e.file_name());
-
-    let mut files = Vec::new();
-    let mut subdirs = Vec::new();
-
-    for entry in entries {
-        let path = entry.path();
-        if path.is_dir() {
-            if let Some(name) = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .map(ToString::to_string)
-                && !name.starts_with('.')
-                && name != "target"
-            {
-                subdirs.push((path, name));
-            }
-        } else if path.extension().and_then(|s| s.to_str()) == Some("finch") {
-            let content = fs::read_to_string(&path)?;
-            files.push((path.display().to_string(), content));
-        }
-    }
-
-    if !files.is_empty() {
-        out.push(ModuleInput {
-            name: mod_name.to_string(),
-            package_name: None,
-            files,
-        });
-    }
-
-    for (sub_path, sub_name) in subdirs {
-        let child_mod = child_module_name(mod_name, &sub_name);
-        collect_dir_modules(&sub_path, &child_mod, out)?;
-    }
-
-    Ok(())
-}
+pub use summary::{
+    ExternalFuncSummary, ExternalModuleSummary, ExternalParamSummary, ExternalTraitSummary,
+    ExternalTypeSummary, ExternalUnselectedHint, RustExecution, RustFunctionAbi, RustModuleAbi,
+    RustSlot,
+};
+pub use toolchain::toolchain_manifest_member;
+pub(crate) use toolchain::{copied_stdlib_diagnostic, unlisted_toolchain_source};
+use toolchain::{toolchain_siblings, trusted_toolchain_source};
 
 /// Parses all files in `input`, resolves module imports, and rejects cyclic imports.
 pub fn load_package(
@@ -780,17 +351,12 @@ fn load_package_input(
                     }
                 }
             }
-            sf.decls.retain(|decl| {
-                if let DeclKind::Import(imp) = &decl.kind {
-                    let imported = imp.path.dotted();
-                    if imp.is_test {
-                        raw_test_imports.push((imported, imp.span));
-                        return include_tests;
-                    }
-                    raw_imports.push((imported, imp.span));
-                }
-                include_tests || !matches!(&decl.kind, DeclKind::Func(f) if f.is_test)
-            });
+            strip_tests_and_collect_imports(
+                &mut sf,
+                include_tests,
+                &mut raw_imports,
+                &mut raw_test_imports,
+            );
             parsed_files.push(sf);
         }
 
@@ -821,20 +387,14 @@ fn load_package_input(
         modules.insert(
             mid,
             LoadedModule {
-                id: mid,
                 trusted_toolchain: toolchain.owners,
                 packed_files,
-                package_id: pkg_id,
-                package_name: pkg_name,
-                name: mod_in.name.clone(),
                 files: parsed_files,
                 test_files,
                 test_sources,
                 raw_imports,
                 raw_test_imports,
-                resolved_imports: Vec::new(),
-                resolved_test_imports: Vec::new(),
-                import_targets: HashMap::new(),
+                ..LoadedModule::new(mid, pkg_id, pkg_name, mod_in.name.clone())
             },
         );
     }
@@ -937,18 +497,9 @@ fn load_package_input(
         for (virt_path, src) in files_to_load {
             let file_id: FileId = source_map.add_static_file(virt_path, src);
             let mut sf = parse_with_target(file_id, src, target, bag);
-            // A client never imports the standard library's private test graph.
-            sf.decls.retain(|decl| match &decl.kind {
-                DeclKind::Func(f) => !f.is_test,
-                DeclKind::Import(imp) => !imp.is_test,
-                _ => true,
-            });
-            for decl in &sf.decls {
-                if let DeclKind::Import(imp) = &decl.kind {
-                    let imported = imp.path.dotted();
-                    raw_imports.push((imported, imp.span));
-                }
-            }
+            // A client never imports the standard library's private test
+            // graph, and a standard module records nothing about its own.
+            strip_tests_and_collect_imports(&mut sf, false, &mut raw_imports, &mut Vec::new());
             parsed_files.push(sf);
         }
 
@@ -980,20 +531,16 @@ fn load_package_input(
         modules.insert(
             std_mid,
             LoadedModule {
-                id: std_mid,
                 trusted_toolchain: vec![std_mid],
-                packed_files: false,
-                package_id: PackageId::STD,
-                package_name: "std".to_string(),
-                name: mod_name.to_string(),
                 files: parsed_files,
-                test_files: Vec::new(),
-                test_sources: Vec::new(),
                 raw_imports,
-                raw_test_imports: Vec::new(),
                 resolved_imports,
-                resolved_test_imports: Vec::new(),
-                import_targets: HashMap::new(),
+                ..LoadedModule::new(
+                    std_mid,
+                    PackageId::STD,
+                    "std".to_string(),
+                    mod_name.to_string(),
+                )
             },
         );
     }

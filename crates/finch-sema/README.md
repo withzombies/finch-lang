@@ -12,6 +12,9 @@ The editor and batch compiler share `analyze_loaded_package`.
 | Question | Start here |
 | --- | --- |
 | How does a standard module become available? | [Embedded source list](src/module_loader/standard_sources.rs) |
+| Which files on disk form a module? | [Directory discovery](src/module_loader/directory.rs) |
+| What does a Rust binding or another package tell the checker? | [External summaries](src/module_loader/summary.rs) |
+| When may a file use the library's private declarations? | [Toolchain sources](src/module_loader/toolchain.rs) |
 | Which definitions and signatures are visible? | [Declaration collection](src/collect.rs) |
 | Why did a call or pattern acquire this type? | [Expression checking](src/infer.rs) and [types](src/ty.rs) |
 | May this reference cross a task boundary? | [Isolation analysis](src/isolation.rs) and [the ownership guide](../../guide/src/isolation-and-sending.md) |
