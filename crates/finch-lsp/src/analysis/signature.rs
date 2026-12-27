@@ -1,22 +1,21 @@
 //! `textDocument/signatureHelp` (`(` and `,` triggers) showing ordered argument
 //! labels, parameter types, return type, and active parameter index.
 
-use finch_diagnostics::{BytePos, DiagnosticBag, FileId};
-use finch_sema::collect::{FuncSig, SemaContext};
-use finch_sema::{ModuleId, Ty, WellKnown};
+use finch_diagnostics::BytePos;
+use finch_sema::collect::{FieldInfo, FuncSig, SemaContext};
+use finch_sema::{ModuleId, Ty};
 use finch_syntax::lexer::token::TokenKind;
 
+use crate::analysis::cursor_tokens::CursorTokens;
 use crate::analysis::member_lookup::{
-    ReceiverPatchMode, ReceiverQuery, enum_cases_for_type, has_receiver_before_dot,
-    instance_methods_on_ty, preceding_dot_ident_before_recv, resolve_receiver_ty,
-    static_inherent_methods, static_primitive_methods, trailing_ident_before,
-    unwrap_optional_chain_ty, visible_synthesized_copy,
+    DotReceiver, ReceiverPatchMode, ReceiverQuery, dot_receiver_candidates, enum_cases_for_type,
+    instance_methods_on_ty, leading_dot_enums, resolve_receiver_ty, static_inherent_methods,
+    static_primitive_methods, unwrap_optional_chain_ty, visible_synthesized_copy,
 };
 use crate::analysis::{
-    checked_function, format_func_sig, format_param_sig, format_struct_copy_sig,
-    format_struct_init_sig, in_test_body, is_ident_continue, is_visible_from, move_requirement,
-    native_doc_for_def, native_doc_for_enum_case, resolve_module_qualifier, resolve_qualified_def,
-    resolve_visible_type,
+    MemberwiseOp, MemberwiseParams, checked_function, format_func_sig, format_param_sig,
+    in_test_body, is_visible_from, memberwise_params, move_requirement, native_doc_for_def,
+    native_doc_for_enum_case, resolve_visible_type, struct_memberwise_params,
 };
 use crate::position::utf16_pos_to_byte_offset_str;
 use crate::protocol::{
@@ -25,10 +24,10 @@ use crate::protocol::{
 use crate::workspace::{AnalysisSnapshot, Workspace};
 
 /// Located enclosing call site around the cursor.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ActiveCallSite {
-    /// Byte offset of the opening `(`.
-    lparen_offset: usize,
+    /// Index of the token of the opening `(`.
+    lparen: usize,
     /// Zero-based index of the argument at cursor (number of top-level commas seen).
     active_param: u32,
 }
@@ -44,7 +43,8 @@ pub fn signature_help_at(
     let last_good = workspace.last_good_for_uri(uri);
 
     let cursor_byte = utf16_pos_to_byte_offset_str(&text, pos).min(text.len());
-    let call_site = find_active_call_site(&text, cursor_byte)?;
+    let tokens = CursorTokens::before(&text, cursor_byte)?;
+    let call_site = find_active_call_site(&tokens)?;
 
     let file_id = snap.file_id_for_uri(uri);
     let mod_id = file_id
@@ -53,62 +53,57 @@ pub fn signature_help_at(
 
     let in_test =
         file_id.is_some_and(|id| in_test_body(&snap, id, BytePos::new(cursor_byte as u32)));
-    let (callee_name, dot_before_callee) =
-        extract_callee_before_lparen(&text, call_site.lparen_offset)?;
+    let callee = tokens.callee_before(call_site.lparen)?;
+    let callee_name = tokens.word(callee)?;
+    let dot_before_callee = tokens
+        .dot_before(callee)
+        .and_then(|dot| tokens.dot_site(dot));
 
     let mut signatures = Vec::new();
 
-    if let Some(dot_offset) = dot_before_callee {
-        // Check if leading-dot enum constructor (`.ok(`, `.some(`, ...).
-        let is_optional_chain = text.as_bytes().get(dot_offset) == Some(&b'?');
-        if !has_receiver_before_dot(&text, dot_offset) {
-            collect_leading_dot_case_sigs(&snap, mod_id, &callee_name, &mut signatures);
+    if let Some(site) = dot_before_callee {
+        let dot_offset = site.offset;
+        if !site.has_receiver {
+            // A leading-dot enum constructor (`.ok(`, `.some(`, ...).
+            for (en, _) in leading_dot_enums(&snap, mod_id, in_test) {
+                if let Some(case) = en.cases.iter().find(|c| c.name == callee_name) {
+                    signatures.push(enum_case_signature(&snap.ctx, &snap, &en.name, case));
+                }
+            }
         } else {
-            let recv_ident = trailing_ident_before(&text, dot_offset);
-            // 1. Qualified type, module-qualified, or static type/primitive call.
-            if let Some(ident) = recv_ident.as_deref() {
-                if let Some(qual_mod) =
-                    preceding_dot_ident_before_recv(&text, dot_offset, ident.len())
-                    && let Some(type_def) =
-                        resolve_qualified_def(&snap.ctx, mod_id, qual_mod, ident, in_test)
-                {
-                    collect_static_or_enum_sigs(
-                        &snap,
-                        mod_id,
-                        type_def,
-                        &callee_name,
-                        &mut signatures,
-                    );
-                }
-                if signatures.is_empty()
-                    && let Some(target_mod) =
-                        resolve_module_qualifier(&snap.ctx, mod_id, ident, in_test)
-                {
-                    collect_module_func_sigs(
-                        &snap,
-                        target_mod,
-                        mod_id,
-                        &callee_name,
-                        &mut signatures,
-                    );
-                }
-                if signatures.is_empty()
-                    && let Some(type_def) = resolve_visible_type(&snap.ctx, mod_id, ident, in_test)
-                {
-                    collect_static_or_enum_sigs(
-                        &snap,
-                        mod_id,
-                        type_def,
-                        &callee_name,
-                        &mut signatures,
-                    );
-                }
-                if signatures.is_empty() {
-                    for sig in static_primitive_methods(&snap, ident) {
-                        if sig.name == callee_name {
-                            signatures.push(func_sig_to_signature_info(&snap, sig));
+            // 1. A call on a type or a module: `stats.Accumulator.new(`, `io.open(`, `Set.of(`.
+            for candidate in
+                dot_receiver_candidates(&snap, file_id, mod_id, in_test, &site.path, dot_offset)
+            {
+                match candidate {
+                    DotReceiver::Type(def) => {
+                        collect_static_or_enum_sigs(
+                            &snap,
+                            mod_id,
+                            def,
+                            callee_name,
+                            &mut signatures,
+                        );
+                    }
+                    DotReceiver::Module(module) => {
+                        collect_module_func_sigs(
+                            &snap,
+                            module,
+                            mod_id,
+                            callee_name,
+                            &mut signatures,
+                        );
+                    }
+                    DotReceiver::Primitive(name) => {
+                        for sig in static_primitive_methods(&snap, name) {
+                            if sig.name == callee_name {
+                                signatures.push(func_sig_to_signature_info(&snap, sig));
+                            }
                         }
                     }
+                }
+                if !signatures.is_empty() {
+                    break;
                 }
             }
             // 2. Receiver method / synthesized `copy(...)` call.
@@ -125,16 +120,16 @@ pub fn signature_help_at(
                 if let Some(raw_ty) = resolve_receiver_ty(
                     &query,
                     dot_offset,
-                    recv_ident.as_deref(),
+                    site.path.last().copied(),
                     ReceiverPatchMode::ToLineEnd,
                 ) {
-                    let recv_ty = unwrap_optional_chain_ty(raw_ty, is_optional_chain);
+                    let recv_ty = unwrap_optional_chain_ty(raw_ty, site.is_optional_chain);
                     collect_method_sigs_on_ty(
                         &snap,
                         mod_id,
                         in_test,
                         &recv_ty,
-                        &callee_name,
+                        callee_name,
                         &mut signatures,
                     );
                     if signatures.is_empty() {
@@ -154,15 +149,15 @@ pub fn signature_help_at(
         }
     } else {
         // Unqualified call: free function in module/prelude, or struct/class `init`.
-        collect_module_func_sigs(&snap, mod_id, mod_id, &callee_name, &mut signatures);
+        collect_module_func_sigs(&snap, mod_id, mod_id, callee_name, &mut signatures);
         collect_module_func_sigs(
             &snap,
             ModuleId::PRELUDE,
             mod_id,
-            &callee_name,
+            callee_name,
             &mut signatures,
         );
-        if let Some(type_def) = resolve_visible_type(&snap.ctx, mod_id, &callee_name, in_test) {
+        if let Some(type_def) = resolve_visible_type(&snap.ctx, mod_id, callee_name, in_test) {
             collect_type_init_sigs(&snap, mod_id, type_def, &mut signatures);
         }
     }
@@ -188,27 +183,23 @@ pub fn signature_help_at(
     })
 }
 
-/// Scans backward from `cursor_byte` through the lexed token stream to find the
-/// enclosing unmatched `(` and counts top-level commas at that paren nesting level.
-/// Lexing via `finch_syntax::lex` ensures regular strings, raw strings (`#"..."#`),
-/// f-strings, and line/block comments never confuse active call-site detection.
-fn find_active_call_site(text: &str, cursor_byte: usize) -> Option<ActiveCallSite> {
-    let prefix = text.get(..cursor_byte)?;
-    let mut bag = DiagnosticBag::new();
-    let tokens = finch_syntax::lex(FileId::new(0), prefix, &mut bag);
-
+/// Scans backward from the cursor through the tokens to find the enclosing
+/// unmatched `(` and counts top-level commas at that paren nesting level.
+/// Tokens ensure that regular strings, raw strings (`#"..."#`), f-strings, and
+/// line/block comments never confuse active call-site detection.
+fn find_active_call_site(tokens: &CursorTokens<'_>) -> Option<ActiveCallSite> {
     let mut paren_depth: i32 = 0;
     let mut bracket_depth: i32 = 0;
     let mut brace_depth: i32 = 0;
     let mut comma_count: u32 = 0;
 
-    for tok in tokens.iter().rev() {
+    for (index, tok) in tokens.tokens().iter().enumerate().rev() {
         match tok.kind {
             TokenKind::RParen => paren_depth += 1,
             TokenKind::LParen => {
                 if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 {
                     return Some(ActiveCallSite {
-                        lparen_offset: tok.span.start.to_usize(),
+                        lparen: index,
                         active_param: comma_count,
                     });
                 }
@@ -216,11 +207,7 @@ fn find_active_call_site(text: &str, cursor_byte: usize) -> Option<ActiveCallSit
             }
             TokenKind::RBracket => bracket_depth += 1,
             TokenKind::LBracket => bracket_depth = (bracket_depth - 1).max(0),
-            TokenKind::RBrace => brace_depth += 1,
-            TokenKind::FieldEnd | TokenKind::DimensionEnd if !tok.span.is_empty() => {
-                // Skip synthetic zero-width closing delimiters emitted for unclosed f-strings.
-                brace_depth += 1;
-            }
+            TokenKind::RBrace | TokenKind::FieldEnd | TokenKind::DimensionEnd => brace_depth += 1,
             TokenKind::LBrace | TokenKind::FieldStart | TokenKind::DimensionStart => {
                 if brace_depth == 0 && paren_depth == 0 && bracket_depth == 0 {
                     // Entered enclosing block or interpolation field before finding any call `(`.
@@ -238,62 +225,6 @@ fn find_active_call_site(text: &str, cursor_byte: usize) -> Option<ActiveCallSit
         }
     }
     None
-}
-
-/// Extracts `(callee_ident, optional_dot_offset)` immediately preceding `lparen_offset`.
-fn extract_callee_before_lparen(
-    text: &str,
-    lparen_offset: usize,
-) -> Option<(String, Option<usize>)> {
-    let before = text.get(..lparen_offset)?;
-    let bytes = before.as_bytes();
-    let mut end = bytes.len();
-    while end > 0 && matches!(bytes[end - 1], b' ' | b'\t') {
-        end -= 1;
-    }
-    // Skip optional generic type argument list `foo<Int, String>(`.
-    if end > 0 && bytes[end - 1] == b'>' {
-        let mut depth = 0i32;
-        while end > 0 {
-            end -= 1;
-            if bytes[end] == b'>' {
-                depth += 1;
-            } else if bytes[end] == b'<' {
-                depth -= 1;
-                if depth == 0 {
-                    break;
-                }
-            }
-        }
-    }
-    while end > 0 && matches!(bytes[end - 1], b' ' | b'\t') {
-        end -= 1;
-    }
-    if end == 0 || !is_ident_continue(bytes[end - 1]) {
-        return None;
-    }
-    let mut start = end;
-    while start > 0 && is_ident_continue(bytes[start - 1]) {
-        start -= 1;
-    }
-    let ident = before.get(start..end)?.to_string();
-
-    let mut scan = start;
-    while scan > 0 && matches!(bytes[scan - 1], b' ' | b'\t') {
-        scan -= 1;
-    }
-    let dot_offset = if scan > 0 && bytes[scan - 1] == b'.' {
-        let d = scan - 1;
-        if d > 0 && bytes[d - 1] == b'?' {
-            Some(d - 1)
-        } else {
-            Some(d)
-        }
-    } else {
-        None
-    };
-
-    Some((ident, dot_offset))
 }
 
 fn func_sig_to_signature_info(snap: &AnalysisSnapshot, sig: &FuncSig) -> SignatureInformation {
@@ -368,51 +299,37 @@ fn collect_type_init_sigs(
         && let Some(ops) = &st.synthesized_ops
         && is_visible_from(ops.vis, st.module_id, caller_mod)
     {
-        let same_mod = st.module_id == caller_mod;
-        let label = format_struct_init_sig(&snap.ctx, st, caller_mod);
-        let params: Vec<ParameterInformation> = st
-            .fields
-            .iter()
-            .filter(|f| same_mod || f.vis.is_pub())
-            .map(|f| {
-                let def_suffix = if f.default_expr.is_some() || f.default_const.is_some() {
-                    " = ..."
-                } else {
-                    ""
-                };
-                ParameterInformation {
-                    label: format!("{}: {}{def_suffix}", f.name, snap.ctx.display_ty(&f.ty)),
-                    documentation: snap.doc_for_span(f.span).map(MarkupContent::markdown),
-                }
-            })
-            .collect();
-        out.push(SignatureInformation {
-            label,
-            documentation: snap.doc_for_span(st.span).map(MarkupContent::markdown),
-            parameters: Some(params),
-            active_parameter: None,
-        });
+        let init = struct_memberwise_params(&snap.ctx, st, caller_mod, MemberwiseOp::Init);
+        let doc = snap.doc_for_span(st.span).map(MarkupContent::markdown);
+        out.push(memberwise_signature(snap, init, doc));
     }
     // Synthesized class init (module-private).
     if let Some(cl) = snap.ctx.classes.get(&type_def)
         && cl.synthesized_init.is_some()
         && cl.module_id == caller_mod
     {
-        let params: Vec<ParameterInformation> = cl
-            .fields
-            .iter()
-            .map(|f| ParameterInformation {
-                label: format!("{}: {}", f.name, snap.ctx.display_ty(&f.ty)),
-                documentation: snap.doc_for_span(f.span).map(MarkupContent::markdown),
-            })
-            .collect();
-        let param_list: Vec<&str> = params.iter().map(|p| p.label.as_str()).collect();
-        out.push(SignatureInformation {
-            label: format!("init({}) -> {}", param_list.join(", "), cl.name),
-            documentation: snap.doc_for_span(cl.span).map(MarkupContent::markdown),
-            parameters: Some(params),
-            active_parameter: None,
-        });
+        let ty = (cl.name.as_str(), cl.module_id, cl.fields.as_slice());
+        let init = memberwise_params(&snap.ctx, "init", ty, caller_mod, MemberwiseOp::Init);
+        let doc = snap.doc_for_span(cl.span).map(MarkupContent::markdown);
+        out.push(memberwise_signature(snap, init, doc));
+    }
+}
+
+/// Shows a memberwise operation with the documentation of each field.
+fn memberwise_signature(
+    snap: &AnalysisSnapshot,
+    op: MemberwiseParams<'_>,
+    documentation: Option<MarkupContent>,
+) -> SignatureInformation {
+    let parameter = |(label, field): (String, &FieldInfo)| ParameterInformation {
+        label,
+        documentation: snap.doc_for_span(field.span).map(MarkupContent::markdown),
+    };
+    SignatureInformation {
+        label: op.label,
+        documentation,
+        parameters: Some(op.params.into_iter().map(parameter).collect()),
+        active_parameter: None,
     }
 }
 
@@ -447,54 +364,14 @@ fn collect_method_sigs_on_ty(
     if method_name == "copy"
         && let Some(st) = visible_synthesized_copy(&snap.ctx, recv_ty, caller_mod)
     {
-        let same_mod = st.module_id == caller_mod;
-        let label = format_struct_copy_sig(&snap.ctx, st, caller_mod);
-        let params: Vec<ParameterInformation> = st
-            .fields
-            .iter()
-            .filter(|f| same_mod || f.vis.is_pub())
-            .map(|f| ParameterInformation {
-                label: format!("{}: {} = ...", f.name, snap.ctx.display_ty(&f.ty)),
-                documentation: snap.doc_for_span(f.span).map(MarkupContent::markdown),
-            })
-            .collect();
-        out.push(SignatureInformation {
-            label,
-            documentation: Some(MarkupContent::markdown(
-                "Synthesized struct copy operation.",
-            )),
-            parameters: Some(params),
-            active_parameter: None,
-        });
+        let copy = struct_memberwise_params(&snap.ctx, st, caller_mod, MemberwiseOp::Copy);
+        let doc = MarkupContent::markdown("Synthesized struct copy operation.");
+        out.push(memberwise_signature(snap, copy, Some(doc)));
     }
 
     for (_source, sig) in instance_methods_on_ty(snap, caller_mod, in_test, recv_ty, false) {
         if sig.name == method_name {
             out.push(func_sig_to_signature_info(snap, sig));
-        }
-    }
-}
-
-fn collect_leading_dot_case_sigs(
-    snap: &AnalysisSnapshot,
-    mod_id: ModuleId,
-    case_name: &str,
-    out: &mut Vec<SignatureInformation>,
-) {
-    for wk in [WellKnown::Result, WellKnown::Optional, WellKnown::Field] {
-        if let Some(en) = snap.ctx.enums.get(&wk.def_id())
-            && let Some(case) = en.cases.iter().find(|c| c.name == case_name)
-        {
-            out.push(enum_case_signature(&snap.ctx, snap, &en.name, case));
-        }
-    }
-    if let Some(scope) = snap.ctx.modules.get(&mod_id) {
-        for &def_id in scope.types.values() {
-            if let Some(en) = snap.ctx.enums.get(&def_id)
-                && let Some(case) = en.cases.iter().find(|c| c.name == case_name)
-            {
-                out.push(enum_case_signature(&snap.ctx, snap, &en.name, case));
-            }
         }
     }
 }
@@ -530,7 +407,10 @@ mod tests {
     use super::*;
 
     fn active(src: &str) -> Option<(usize, u32)> {
-        find_active_call_site(src, src.len()).map(|s| (s.lparen_offset, s.active_param))
+        let tokens = CursorTokens::before(src, src.len())?;
+        let site = find_active_call_site(&tokens)?;
+        let lparen = tokens.tokens()[site.lparen].span.start.to_usize();
+        Some((lparen, site.active_param))
     }
 
     #[test]

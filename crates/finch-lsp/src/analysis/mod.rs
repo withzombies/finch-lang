@@ -2,6 +2,7 @@
 
 pub mod actions;
 pub mod completion;
+pub(crate) mod cursor_tokens;
 pub mod diagnostics;
 pub mod goto;
 pub mod hover;
@@ -12,7 +13,7 @@ pub mod signature;
 pub mod symbols;
 
 use finch_diagnostics::{BytePos, FileId, SourceFile, Span};
-use finch_sema::collect::{FuncSig, SemaContext, StructInfo};
+use finch_sema::collect::{FieldInfo, FuncSig, SemaContext, StructInfo};
 pub use finch_sema::presentation::{
     builtin_properties_for_ty, format_func_sig, format_param_sig, native_doc_for_def,
     native_doc_for_enum_case,
@@ -25,6 +26,7 @@ use finch_sema::{
 use finch_syntax::ast;
 use finch_syntax::lexer::token::Keyword;
 
+use self::cursor_tokens::CursorTokens;
 use crate::position::span_to_range;
 use crate::protocol::{Location, Range};
 use crate::workspace::AnalysisSnapshot;
@@ -59,48 +61,20 @@ pub fn span_to_location(snap: &AnalysisSnapshot, span: Span) -> Option<Location>
     })
 }
 
-/// Returns the identifier span covering `pos` in `file`, if the cursor is on or
-/// immediately adjacent to an identifier token.
+/// Returns the identifier or keyword that `pos` is in or next to, with its span.
+/// Text in a string or a comment is not an identifier.
 pub fn ident_at_offset(file: &SourceFile, pos: BytePos) -> Option<(String, Span)> {
-    let src = file.source();
-    let bytes = src.as_bytes();
-    let len = bytes.len();
-    if len == 0 {
-        return None;
-    }
-
-    let mut idx = pos.to_usize().min(len);
-    if idx == len || !is_ident_continue(bytes[idx]) {
-        if idx > 0 && is_ident_continue(bytes[idx - 1]) {
-            idx -= 1;
-        } else {
-            return None;
-        }
-    }
-
-    let mut start = idx;
-    while start > 0 && is_ident_continue(bytes[start - 1]) {
-        start -= 1;
-    }
-    let mut end = idx + 1;
-    while end < len && is_ident_continue(bytes[end]) {
-        end += 1;
-    }
-
-    let text = src.get(start..end)?;
-    let first = text.chars().next()?;
-    if !(first.is_ascii_alphabetic() || first == '_') {
-        return None;
-    }
-    Some((
-        text.to_string(),
-        Span::from_offsets(file.id(), start as u32, end as u32),
-    ))
+    let tokens = CursorTokens::through_word(file.source(), pos.to_usize())?;
+    let (word, span) = word_at_cursor(file, &tokens)?;
+    Some((word.to_owned(), span))
 }
 
-/// Returns `true` if `b` is a valid ASCII identifier continuation byte.
-pub const fn is_ident_continue(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
+/// The word that ends at the cursor of `tokens`, if the cursor is in code.
+fn word_at_cursor<'a>(file: &SourceFile, tokens: &CursorTokens<'a>) -> Option<(&'a str, Span)> {
+    let index = tokens.touching().filter(|_| tokens.in_code())?;
+    let span = tokens.tokens().get(index)?.span;
+    let span = Span::from_offsets(file.id(), span.start.raw(), span.end.raw());
+    Some((tokens.word(index)?, span))
 }
 
 /// Finds the checked declaration, including inferred parameter ownership.
@@ -149,51 +123,66 @@ fn move_requirement(snap: &AnalysisSnapshot, param: &HirParam) -> Option<String>
     Some(hint)
 }
 
-/// Formats a synthesized struct `copy(...)` signature for `st`.
-pub fn format_struct_copy_sig(ctx: &SemaContext, st: &StructInfo, from_module: ModuleId) -> String {
-    let same_module = st.module_id == from_module;
-    let params: Vec<String> = st
-        .fields
-        .iter()
-        .filter(|f| same_module || f.vis.is_pub())
-        .map(|f| format!("{}: {} = ...", f.name, ctx.display_ty(&f.ty)))
-        .collect();
-    let vis_prefix = st
-        .synthesized_ops
-        .as_ref()
-        .filter(|ops| ops.vis.is_pub())
-        .map(|_| "pub ")
-        .unwrap_or("");
-    format!(
-        "{vis_prefix}func copy({}) -> {}",
-        params.join(", "),
-        st.name
-    )
+/// A compiler-synthesized operation that takes the fields of a type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberwiseOp {
+    /// `Type(field: value)`. A field without a default is required.
+    Init,
+    /// `value.copy(field: value)`. Every field may be omitted.
+    Copy,
 }
 
-/// Formats a synthesized struct memberwise `init(...)` signature for `st`.
-pub fn format_struct_init_sig(ctx: &SemaContext, st: &StructInfo, from_module: ModuleId) -> String {
-    let same_module = st.module_id == from_module;
-    let params: Vec<String> = st
-        .fields
+/// The signature of a memberwise operation and its parameters, each with the
+/// field it sets. Hover, completion and signature help show the same text.
+pub struct MemberwiseParams<'a> {
+    pub label: String,
+    pub params: Vec<(String, &'a FieldInfo)>,
+}
+
+/// Builds `head(field: Type, ...) -> type_name` from the fields that code in
+/// `from_module` may name on a type of the module `owner`.
+pub fn memberwise_params<'a>(
+    ctx: &SemaContext,
+    head: &str,
+    (type_name, owner, fields): (&str, ModuleId, &'a [FieldInfo]),
+    from_module: ModuleId,
+    op: MemberwiseOp,
+) -> MemberwiseParams<'a> {
+    let params: Vec<(String, &FieldInfo)> = fields
         .iter()
-        .filter(|f| same_module || f.vis.is_pub())
+        .filter(|f| is_visible_from(f.vis, owner, from_module))
         .map(|f| {
-            let def_suffix = if f.default_expr.is_some() || f.default_const.is_some() {
-                " = ..."
-            } else {
-                ""
+            let optional = match op {
+                MemberwiseOp::Init => f.default_expr.is_some() || f.default_const.is_some(),
+                MemberwiseOp::Copy => true,
             };
-            format!("{}: {}{def_suffix}", f.name, ctx.display_ty(&f.ty))
+            let default = if optional { " = ..." } else { "" };
+            let text = format!("{}: {}{default}", f.name, ctx.display_ty(&f.ty));
+            (text, f)
         })
         .collect();
-    let vis_prefix = st
-        .synthesized_ops
-        .as_ref()
-        .filter(|ops| ops.vis.is_pub())
-        .map(|_| "pub ")
-        .unwrap_or("");
-    format!("{vis_prefix}init({}) -> {}", params.join(", "), st.name)
+    let texts: Vec<&str> = params.iter().map(|(text, _)| text.as_str()).collect();
+    MemberwiseParams {
+        label: format!("{head}({}) -> {type_name}", texts.join(", ")),
+        params,
+    }
+}
+
+/// The synthesized `init(...)` or `copy(...)` of the struct `st`.
+pub fn struct_memberwise_params<'a>(
+    ctx: &SemaContext,
+    st: &'a StructInfo,
+    from_module: ModuleId,
+    op: MemberwiseOp,
+) -> MemberwiseParams<'a> {
+    let vis = st.synthesized_ops.as_ref().filter(|ops| ops.vis.is_pub());
+    let vis = vis.map_or("", |_| "pub ");
+    let head = match op {
+        MemberwiseOp::Init => "init",
+        MemberwiseOp::Copy => "func copy",
+    };
+    let ty = (st.name.as_str(), st.module_id, st.fields.as_slice());
+    memberwise_params(ctx, &format!("{vis}{head}"), ty, from_module, op)
 }
 
 /// Formats derived `TypeFacts` (`Send`, `Drop`, cycle notes) as concise Markdown bullets.
@@ -599,7 +588,12 @@ pub fn resolve_qualified_def(
     in_test: bool,
 ) -> Option<DefId> {
     let target_mod = resolve_module_qualifier(ctx, module_id, qualifier, in_test)?;
-    let target_scope = ctx.modules.get(&target_mod)?;
+    module_member(ctx, target_mod, member)
+}
+
+/// The type, value or function that `module` declares as `member`.
+pub fn module_member(ctx: &SemaContext, module: ModuleId, member: &str) -> Option<DefId> {
+    let target_scope = ctx.modules.get(&module)?;
     if let Some(&def_id) = target_scope.types.get(member) {
         return Some(def_id);
     }

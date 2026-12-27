@@ -2,7 +2,7 @@
 //! members and cases. Type and trait names come from the source tree,
 //! because typed bodies do not keep the spelling of a type.
 
-use finch_diagnostics::Span;
+use finch_diagnostics::{DiagnosticBag, Span};
 use finch_sema::hir::HirAssignTarget;
 use finch_sema::visit::{self, Visitor};
 use finch_sema::{
@@ -10,11 +10,12 @@ use finch_sema::{
     LocalId, ModuleId,
 };
 use finch_syntax::ast::{self, DeclKind, Ident, TypeExpr, TypeKind};
+use finch_syntax::lexer::token::TokenKind;
 
 use crate::analysis::goto::{SymbolTarget, declaration_span, find_local_decl_in_package};
 use crate::analysis::{
-    in_test_body, is_ident_continue, resolve_call_target_def, resolve_module_qualifier,
-    resolve_qualified_def, resolve_visible_type,
+    in_test_body, resolve_call_target_def, resolve_module_qualifier, resolve_qualified_def,
+    resolve_visible_type,
 };
 use crate::protocol::DocumentHighlightKind;
 use crate::workspace::AnalysisSnapshot;
@@ -302,38 +303,24 @@ impl Uses<'_> {
         let Some(text) = self.snap.source_map.snippet(place) else {
             return;
         };
+        let tokens = finch_syntax::lex(place.file, text, &mut DiagnosticBag::new());
         let mut depth = 0usize;
         let mut after_dot = false;
-        let mut at = 0usize;
-        while let Some(&byte) = text.as_bytes().get(at) {
-            let start = at;
-            at += 1;
-            match byte {
-                b'=' if depth == 0 => break,
-                b'[' => depth += 1,
-                b']' => depth = depth.saturating_sub(1),
-                b'.' => {
-                    after_dot = true;
-                    continue;
+        for token in &tokens {
+            let start = token.span.start.to_usize();
+            let spelling = text.get(start..token.span.end.to_usize()).unwrap_or("");
+            match &token.kind {
+                TokenKind::LBracket => depth += 1,
+                TokenKind::RBracket => depth = depth.saturating_sub(1),
+                TokenKind::Ident(name) if depth == 0 && !after_dot && *name == self.name => {
+                    self.found
+                        .push((self.name_at(place, start), DocumentHighlightKind::Write));
                 }
-                _ if byte.is_ascii_whitespace() => continue,
-                _ if byte.is_ascii_alphabetic() || byte == b'_' => {
-                    while text
-                        .as_bytes()
-                        .get(at)
-                        .copied()
-                        .is_some_and(is_ident_continue)
-                    {
-                        at += 1;
-                    }
-                    if depth == 0 && !after_dot && text.get(start..at) == Some(&self.name) {
-                        self.found
-                            .push((self.name_at(place, start), DocumentHighlightKind::Write));
-                    }
-                }
+                // The assignment operator ends the place.
+                _ if depth == 0 && spelling.contains('=') => break,
                 _ => {}
             }
-            after_dot = false;
+            after_dot = matches!(token.kind, TokenKind::Dot | TokenKind::QuestionDot);
         }
     }
 

@@ -46,7 +46,10 @@ for VS Code, IntelliJ IDEA, RustRover, Vim and Neovim.
 buffers, then caches the checked snapshot used by [analysis providers](src/analysis/).
 Use the [position helpers](src/position.rs) for conversions between UTF-8
 bytes and editor UTF-16 positions. [Quick fixes](src/analysis/actions.rs)
-must use the same snapshot as the diagnostic.
+must use the same snapshot as the diagnostic. Ask the
+[cursor tokens](src/analysis/cursor_tokens.rs) what stands at the cursor. They
+come from the lexer, so a name is a whole identifier and the text of a string
+or a comment is not code. Do not scan the bytes of the document.
 
 ```sh
 cargo test --locked -p finch-lsp --test project_discovery_matrix

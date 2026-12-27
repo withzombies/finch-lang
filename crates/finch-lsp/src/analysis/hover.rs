@@ -1,16 +1,17 @@
 //! Rich Markdown `textDocument/hover` provider for Finch declarations, locals,
 //! calls, synthesized `init`/`copy`, fields, enum variants, `TypeFacts`, and prelude/stdlib items.
 
-use finch_diagnostics::{BytePos, FileId, Span};
+use finch_diagnostics::{BytePos, FileId};
 use finch_sema::collect::FieldInfo;
 use finch_sema::{CallTarget, DefId, HirExprKind, HirFunction, HirLocal, ModuleId};
 
+use crate::analysis::cursor_tokens::colon_follows;
 use crate::analysis::goto::{SymbolTarget, resolve_symbol_at};
 use crate::analysis::{
-    builtin_properties_for_ty, checked_function, find_enclosing_function, find_innermost_expr,
-    find_local, format_func_sig, format_markdown_hover, format_struct_copy_sig,
-    format_struct_init_sig, format_type_facts, move_requirement, native_doc_for_def,
-    native_doc_for_enum_case, span_contains_inclusive,
+    MemberwiseOp, builtin_properties_for_ty, checked_function, find_enclosing_function,
+    find_innermost_expr, find_local, format_func_sig, format_markdown_hover, format_type_facts,
+    move_requirement, native_doc_for_def, native_doc_for_enum_case, span_contains_inclusive,
+    struct_memberwise_params,
 };
 use crate::position::{span_to_range, utf16_to_byte_pos};
 use crate::protocol::{Hover, MarkupContent, Position};
@@ -62,7 +63,7 @@ fn hover_special_expr(
             ..
         } => {
             let st = snap.ctx.structs.get(struct_def)?;
-            let sig = format_struct_copy_sig(&snap.ctx, st, mod_id);
+            let sig = struct_memberwise_params(&snap.ctx, st, mod_id, MemberwiseOp::Copy).label;
             let md = format_markdown_hover(
                 &sig,
                 Some("Compiler-synthesized copy operation. Omitted fields retain their values."),
@@ -79,15 +80,12 @@ fn hover_special_expr(
         } => {
             // If cursor is on an argument label, let `resolve_symbol_at` handle field hover!
             if let Some((_, id_span)) = crate::analysis::ident_at_offset(file, offset)
-                && file
-                    .source()
-                    .get(id_span.end.to_usize()..)
-                    .is_some_and(|rest| rest.trim_start().starts_with(':'))
+                && colon_follows(file.source(), id_span.end.to_usize())
             {
                 return None;
             }
             let st = snap.ctx.structs.get(struct_def)?;
-            let sig = format_struct_init_sig(&snap.ctx, st, mod_id);
+            let sig = struct_memberwise_params(&snap.ctx, st, mod_id, MemberwiseOp::Init).label;
             let doc = snap.doc_for_span(st.span);
             let facts = snap
                 .ctx
@@ -418,9 +416,4 @@ fn format_generics(
         })
         .collect();
     format!("<{}>", parts.join(", "))
-}
-
-/// Public helper for formatting hover Markdown for a given span (re-exported for tests if needed).
-pub fn doc_for_span(snap: &AnalysisSnapshot, span: Span) -> Option<&str> {
-    snap.doc_for_span(span)
 }

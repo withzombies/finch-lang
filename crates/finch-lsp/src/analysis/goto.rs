@@ -14,12 +14,14 @@ use finch_sema::{
 use finch_syntax::ast::visit::Visitor as _;
 use finch_syntax::ast::{DeclKind, Ident, NamedItem, NamedItemKind};
 
+use crate::analysis::cursor_tokens::{CursorTokens, colon_follows};
+use crate::analysis::member_lookup::{DotReceiver, dot_receiver_candidates};
 use crate::analysis::references::{TypeNames, occurrences, resolve_type_name};
 use crate::analysis::{
     ast_name_span_for_decl, checked_function, find_declared_local, find_enclosing_function,
-    find_innermost_expr, find_pattern_at_offset, ident_at_offset, in_test_body,
-    resolve_call_target_def, resolve_module_qualifier, resolve_qualified_def, resolve_visible_type,
-    span_contains_inclusive, span_covers, span_to_location,
+    find_innermost_expr, find_pattern_at_offset, ident_at_offset, in_test_body, module_member,
+    resolve_call_target_def, resolve_module_qualifier, resolve_visible_type,
+    span_contains_inclusive, span_covers, span_to_location, word_at_cursor,
 };
 use crate::position::{span_to_range, utf16_to_byte_pos};
 use crate::protocol::{DocumentHighlight, Location, Position};
@@ -179,33 +181,26 @@ pub fn resolve_symbol_at(
     }
 
     // 5. Fallback: resolve identifier at cursor against visible module defs / imports / prelude.
-    let (ident, id_span) = ident_at_offset(file, offset)?;
+    let tokens = CursorTokens::through_word(file.source(), offset.to_usize())?;
+    let (ident, id_span) = word_at_cursor(file, &tokens)?;
+    let ident = ident.to_owned();
     let in_test = in_test_body(snap, file_id, offset);
-    // Check if preceded by `qualifier.`
-    if let Some(qualifier) = preceding_qualifier(file.source(), id_span.start.to_usize()) {
-        if let Some(def_id) = resolve_qualified_def(&snap.ctx, mod_id, &qualifier, &ident, in_test)
+    // A member of what stands before `qualifier.`: a module or a type.
+    let path = tokens.dotted_path(tokens.touching()?);
+    if let Some((_, receiver)) = path.split_last() {
+        let dot = id_span.start.to_usize();
+        for candidate in
+            dot_receiver_candidates(snap, Some(file_id), mod_id, in_test, receiver, dot)
         {
-            return Some((SymbolTarget::Def(def_id), id_span));
-        }
-        if let Some(type_def) = resolve_visible_type(&snap.ctx, mod_id, &qualifier, in_test) {
-            if let Some(enum_info) = snap.ctx.enums.get(&type_def)
-                && let Some(case) = enum_info.cases.iter().find(|c| c.name == ident)
-            {
-                return Some((
-                    SymbolTarget::EnumCase {
-                        enum_def: type_def,
-                        tag: case.tag,
-                        case_name: case.name.clone(),
-                    },
-                    id_span,
-                ));
-            }
-            if let Some(methods) = snap.ctx.inherent_methods.get(&type_def) {
-                for &m_id in methods {
-                    if snap.ctx.funcs.get(&m_id).is_some_and(|f| f.name == ident) {
-                        return Some((SymbolTarget::Def(m_id), id_span));
-                    }
+            let member = match candidate {
+                DotReceiver::Module(module) => {
+                    module_member(&snap.ctx, module, &ident).map(SymbolTarget::Def)
                 }
+                DotReceiver::Type(type_def) => type_member(snap, type_def, &ident),
+                DotReceiver::Primitive(_) => None,
+            };
+            if let Some(target) = member {
+                return Some((target, id_span));
             }
         }
     }
@@ -520,7 +515,7 @@ fn resolve_in_hir_expr(
                     if let Some((ident, id_span)) = ident_at_offset(file, offset)
                         && let fields = snap.ctx.stored_fields(*def)
                         && let Some(field_index) = fields.iter().position(|f| f.name == ident)
-                        && followed_by_colon(file.source(), id_span.end.to_usize())
+                        && colon_follows(file.source(), id_span.end.to_usize())
                     {
                         return Some((
                             SymbolTarget::Field {
@@ -700,26 +695,21 @@ pub(super) fn find_local_decl_in_package(
         .and_then(|func| find_declared_local(func, |local| local.id == local_id))
 }
 
-fn preceding_qualifier(src: &str, ident_start: usize) -> Option<String> {
-    let prefix = src.get(..ident_start)?.trim_end();
-    let before_dot = prefix.strip_suffix('.')?.trim_end();
-    let bytes = before_dot.as_bytes();
-    let mut start = bytes.len();
-    while start > 0 && crate::analysis::is_ident_continue(bytes[start - 1]) {
-        start -= 1;
-    }
-    let qual = before_dot.get(start..)?;
-    if qual.is_empty() {
-        None
-    } else {
-        Some(qual.to_string())
-    }
-}
-
-fn followed_by_colon(src: &str, ident_end: usize) -> bool {
-    src.get(ident_end..)
-        .map(|rest| rest.trim_start().starts_with(':'))
-        .unwrap_or(false)
+/// The enum case or the inherent method that the type `type_def` calls `name`.
+fn type_member(snap: &AnalysisSnapshot, type_def: DefId, name: &str) -> Option<SymbolTarget> {
+    let case = snap.ctx.enums.get(&type_def).and_then(|en| {
+        let case = en.cases.iter().find(|case| case.name == name)?;
+        Some(SymbolTarget::EnumCase {
+            enum_def: type_def,
+            tag: case.tag,
+            case_name: case.name.clone(),
+        })
+    });
+    case.or_else(|| {
+        let methods = snap.ctx.inherent_methods.get(&type_def)?;
+        let named = |id: &&DefId| snap.ctx.funcs.get(*id).is_some_and(|f| f.name == name);
+        methods.iter().find(named).copied().map(SymbolTarget::Def)
+    })
 }
 
 pub(crate) fn dedup_and_sort_locations(locs: &mut Vec<Location>) {

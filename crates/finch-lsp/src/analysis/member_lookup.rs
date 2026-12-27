@@ -1,13 +1,15 @@
 //! Shared receiver type recovery and member/method resolution for
 //! `textDocument/completion` and `textDocument/signatureHelp`.
 
-use finch_diagnostics::FileId;
-use finch_sema::collect::{EnumCaseInfo, FuncSig, SemaContext, StructInfo};
-use finch_sema::{DefId, IntKind, ModuleId, Ty};
+use std::collections::HashSet;
+
+use finch_diagnostics::{BytePos, FileId};
+use finch_sema::collect::{EnumCaseInfo, EnumInfo, FuncSig, SemaContext, StructInfo};
+use finch_sema::{DefId, IntKind, ModuleId, Ty, WellKnown};
 
 use crate::analysis::{
-    builtin_method_key, hir_ty_at_offset, is_ident_continue, is_visible_from, lookup_ident_ty,
-    receiver_end,
+    builtin_method_key, hir_ty_at_offset, is_visible_from, lookup_ident_ty, receiver_end,
+    resolve_module_qualifier, resolve_qualified_def, resolve_visible_type,
 };
 use crate::workspace::{AnalysisSnapshot, Workspace};
 
@@ -36,77 +38,105 @@ pub(crate) struct ReceiverQuery<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MethodSource {
     Inherent,
-    Conformance,
+    /// An implementation of a requirement of this trait.
+    Conformance(DefId),
     Builtin,
 }
 
-/// Extracts a valid trailing identifier immediately preceding `offset` (ignoring
-/// horizontal whitespace and rejecting numeric tokens like `42`).
-pub(crate) fn trailing_ident_before(text: &str, offset: usize) -> Option<String> {
-    let before = text.get(..offset)?.trim_end_matches([' ', '\t']);
-    let bytes = before.as_bytes();
-    let &last = bytes.last()?;
-    if !is_ident_continue(last) {
-        return None;
-    }
-    let mut start = bytes.len();
-    while start > 0 && is_ident_continue(bytes[start - 1]) {
-        start -= 1;
-    }
-    let ident = before.get(start..)?;
-    let first = ident.chars().next()?;
-    if first.is_ascii_alphabetic() || first == '_' {
-        Some(ident.to_string())
-    } else {
-        None
-    }
+/// What a dotted name before a dot may mean without looking at a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DotReceiver<'a> {
+    Type(DefId),
+    Module(ModuleId),
+    /// A built-in type such as `String` or `Int`, which has no declaration.
+    Primitive(&'a str),
 }
 
-/// Returns `true` if the non-whitespace character before `dot_offset` terminates
-/// a receiver expression (as opposed to a leading-dot enum shorthand `.case`).
-pub(crate) fn has_receiver_before_dot(text: &str, dot_offset: usize) -> bool {
-    let Some(before) = text.get(..dot_offset) else {
-        return false;
-    };
-    let trimmed = before.trim_end_matches([' ', '\t']);
-    trimmed
-        .as_bytes()
-        .last()
-        .is_some_and(|&b| is_ident_continue(b) || matches!(b, b')' | b']' | b'"' | b'?' | b'!'))
-}
-
-/// Given `... mod_name.TypeName.` where `dot_offset` points at the trailing `.` (or `?.`),
-/// returns `Some("mod_name")`.
-pub(crate) fn preceding_dot_ident_before_recv(
-    text: &str,
+/// The readings of the dotted name `path` before the dot at `dot_offset`, in
+/// the order to try them: `mod.Type`, an imported module, a visible type and
+/// a built-in type. Completion lists the members of the first reading that has
+/// any, signature help those with the name of the callee and goto the one
+/// under the cursor. A receiver that is none of these is a value, for
+/// [`resolve_receiver_ty`].
+pub(crate) fn dot_receiver_candidates<'a>(
+    snap: &AnalysisSnapshot,
+    file_id: Option<FileId>,
+    mod_id: ModuleId,
+    in_test: bool,
+    path: &[&'a str],
     dot_offset: usize,
-    recv_len: usize,
-) -> Option<&str> {
-    let bytes = text.as_bytes();
-    let mut end = dot_offset.min(bytes.len());
-    while end > 0 && matches!(bytes[end - 1], b' ' | b'\t') {
-        end -= 1;
-    }
-    let ident_start = end.checked_sub(recv_len)?;
-    let mut scan = ident_start;
-    while scan > 0 && matches!(bytes[scan - 1], b' ' | b'\t') {
-        scan -= 1;
-    }
-    if scan == 0 || bytes[scan - 1] != b'.' {
-        return None;
-    }
-    let mut qual_end = scan - 1;
-    while qual_end > 0 && matches!(bytes[qual_end - 1], b' ' | b'\t') {
-        qual_end -= 1;
-    }
-    let mut qual_start = qual_end;
-    while qual_start > 0 && is_ident_continue(bytes[qual_start - 1]) {
-        qual_start -= 1;
-    }
-    if qual_start == qual_end {
-        return None;
-    }
-    text.get(qual_start..qual_end)
+) -> Vec<DotReceiver<'a>> {
+    let Some((&name, qualifiers)) = path.split_last() else {
+        return Vec::new();
+    };
+    let ctx = &snap.ctx;
+    let qualified = qualifiers
+        .last()
+        .and_then(|qualifier| resolve_qualified_def(ctx, mod_id, qualifier, name, in_test));
+    let module = resolve_module_qualifier(ctx, mod_id, name, in_test);
+    let visible = resolve_visible_type(ctx, mod_id, name, in_test);
+    // A local or a module binding hides the built-in type of the same name.
+    let primitive = (primitive_method_bucket(name).is_some()
+        && !names_a_value(snap, file_id, mod_id, name, dot_offset))
+    .then_some(DotReceiver::Primitive(name));
+    let qualified = qualified.map(DotReceiver::Type);
+    let module = module.map(DotReceiver::Module);
+    let visible = visible.map(DotReceiver::Type);
+    Vec::from_iter(
+        [qualified, module, visible, primitive]
+            .into_iter()
+            .flatten(),
+    )
+}
+
+/// Whether `name` is a local or a module binding of known type before `dot_offset`.
+pub(crate) fn names_a_value(
+    snap: &AnalysisSnapshot,
+    file_id: Option<FileId>,
+    mod_id: ModuleId,
+    name: &str,
+    dot_offset: usize,
+) -> bool {
+    let before = BytePos::new(dot_offset.saturating_sub(1) as u32);
+    file_id.is_some_and(|file| lookup_ident_ty(snap, file, mod_id, before, name).is_some())
+}
+
+/// The enums whose cases a `.name` without a receiver may mean, each once:
+/// those of the prelude, marked `true`, then the visible ones of `mod_id` and
+/// of the modules it imports.
+pub(crate) fn leading_dot_enums(
+    snap: &AnalysisSnapshot,
+    mod_id: ModuleId,
+    in_test: bool,
+) -> Vec<(&EnumInfo, bool)> {
+    let ctx = &snap.ctx;
+    let well_known = [
+        WellKnown::Result,
+        WellKnown::Optional,
+        WellKnown::NormalizationForm,
+        WellKnown::Field,
+        WellKnown::Ordering,
+    ]
+    .into_iter()
+    .filter_map(|wk| Some((ctx.enums.get(&wk.def_id())?, true)));
+    let home = ctx.modules.get(&mod_id);
+    let imports = home
+        .into_iter()
+        .flat_map(|scope| scope.names(in_test).imports.iter().copied());
+    let declared = std::iter::once(mod_id)
+        .chain(imports)
+        .filter_map(|module| Some((module, ctx.modules.get(&module)?)))
+        .flat_map(|(module, scope)| {
+            let types = scope.names(in_test).types.values();
+            types.filter_map(move |def_id| Some((module, ctx.enums.get(def_id)?)))
+        })
+        .filter(|(module, en)| *module == mod_id || en.vis.is_pub())
+        .map(|(_, en)| (en, false));
+    let mut seen = HashSet::new();
+    well_known
+        .chain(declared)
+        .filter(|(en, _)| seen.insert(en.def_id))
+        .collect()
 }
 
 /// Resolves the semantic [`Ty`] of the receiver expression preceding `dot_offset`
@@ -283,7 +313,7 @@ pub(crate) fn instance_methods_on_ty<'a>(
                 if let Some(sig) = ctx.funcs.get(&m_id)
                     && !sig.is_static
                 {
-                    out.push((MethodSource::Conformance, sig));
+                    out.push((MethodSource::Conformance(conf.trait_def), sig));
                 }
             }
         }
@@ -339,14 +369,8 @@ pub(crate) fn static_primitive_methods<'a>(
     snap: &'a AnalysisSnapshot,
     ident: &str,
 ) -> Vec<&'a FuncSig> {
-    let bucket = match ident {
-        "Dictionary" | "Map" => Some("Dict"),
-        "String" | "Float64" | "Set" | "Array" => Some(ident),
-        _ if IntKind::from_name(ident).is_some() => Some("Int"),
-        _ => None,
-    };
     let mut out = Vec::new();
-    if let Some(key) = bucket
+    if let Some(key) = primitive_method_bucket(ident)
         && let Some(methods) = snap.ctx.builtin_methods.get(key)
     {
         for &m_id in methods {
@@ -360,33 +384,12 @@ pub(crate) fn static_primitive_methods<'a>(
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn trailing_ident_rejects_numbers_and_trims_horizontal_whitespace() {
-        assert_eq!(trailing_ident_before("user.", 4).as_deref(), Some("user"));
-        assert_eq!(trailing_ident_before("user  .", 6).as_deref(), Some("user"));
-        assert_eq!(
-            trailing_ident_before("_item_2.", 7).as_deref(),
-            Some("_item_2")
-        );
-        assert_eq!(trailing_ident_before("42.", 2), None);
-        assert_eq!(trailing_ident_before("foo().", 5), None);
-        assert_eq!(trailing_ident_before("", 0), None);
-    }
-
-    #[test]
-    fn preceding_qualifier_extracts_module_before_qualified_type() {
-        let src = "let x = stats.Accumulator.";
-        assert_eq!(
-            preceding_dot_ident_before_recv(src, src.len() - 1, "Accumulator".len()),
-            Some("stats")
-        );
-        assert_eq!(
-            preceding_dot_ident_before_recv("Accumulator.", 11, "Accumulator".len()),
-            None
-        );
+/// The key in `SemaContext::builtin_methods` for the name of a built-in type.
+fn primitive_method_bucket(name: &str) -> Option<&str> {
+    match name {
+        "Dictionary" | "Map" => Some("Dict"),
+        "String" | "Float64" | "Set" | "Array" => Some(name),
+        _ if IntKind::from_name(name).is_some() => Some("Int"),
+        _ => None,
     }
 }

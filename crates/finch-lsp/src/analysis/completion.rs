@@ -6,20 +6,21 @@
 use std::collections::HashSet;
 
 use finch_diagnostics::{BytePos, FileId};
-use finch_sema::collect::{EnumInfo, FuncSig, SemaContext};
+use finch_sema::collect::{DefKind, FuncSig, SemaContext};
 use finch_sema::{DefId, IntKind, ModuleId, Ty, WellKnown};
+use finch_syntax::lexer::token::{Token, TokenKind};
 
+use crate::analysis::cursor_tokens::{CursorTokens, DotSite};
 use crate::analysis::member_lookup::{
-    MethodSource, ReceiverPatchMode, ReceiverQuery, enum_cases_for_type, has_receiver_before_dot,
-    instance_methods_on_ty, preceding_dot_ident_before_recv, resolve_receiver_ty,
-    static_inherent_methods, static_primitive_methods, trailing_ident_before,
+    DotReceiver, MethodSource, ReceiverPatchMode, ReceiverQuery, dot_receiver_candidates,
+    enum_cases_for_type, instance_methods_on_ty, leading_dot_enums, names_a_value,
+    resolve_receiver_ty, static_inherent_methods, static_primitive_methods,
     unwrap_optional_chain_ty, visible_synthesized_copy,
 };
 use crate::analysis::{
-    STDLIB_MODULES, builtin_properties_for_ty, find_enclosing_function, find_innermost_expr,
-    format_func_sig, format_struct_copy_sig, in_test_body, is_ident_continue, is_visible_from,
-    keyword_completions, lookup_ident_ty, native_doc_for_def, native_doc_for_enum_case,
-    resolve_module_qualifier, resolve_qualified_def, resolve_visible_type,
+    MemberwiseOp, STDLIB_MODULES, builtin_properties_for_ty, find_enclosing_function,
+    find_innermost_expr, format_func_sig, in_test_body, is_visible_from, keyword_completions,
+    native_doc_for_def, native_doc_for_enum_case, struct_memberwise_params,
 };
 use crate::position::utf16_pos_to_byte_offset_str;
 use crate::protocol::{
@@ -28,20 +29,15 @@ use crate::protocol::{
 use crate::workspace::{AnalysisSnapshot, Workspace};
 
 /// Classification of the completion trigger context at the cursor.
-#[derive(Debug, Clone)]
-enum CompletionTrigger {
+enum CompletionTrigger<'a> {
     /// Module-name completion inside an `import <prefix>` declaration.
-    ImportModule { prefix: String },
+    ImportModule { prefix: &'a str },
     /// Dot member access (`receiver.` or `receiver?.` or `receiver.prefix`).
-    DotMember {
-        dot_offset: usize,
-        is_optional_chain: bool,
-        prefix: String,
-    },
+    DotMember { site: DotSite<'a>, prefix: &'a str },
     /// Leading-dot enum shorthand (`.` or `.prefix`).
-    LeadingDot { prefix: String },
+    LeadingDot { prefix: &'a str },
     /// General identifier / type / keyword completion.
-    Identifier { prefix: String },
+    Identifier { prefix: &'a str },
 }
 
 /// Computes `textDocument/completion` for `(uri, pos)`.
@@ -61,7 +57,6 @@ pub fn complete_at(workspace: &mut Workspace, uri: &str, pos: Position) -> Compl
     let last_good = workspace.last_good_for_uri(uri);
 
     let cursor_byte = utf16_pos_to_byte_offset_str(&text, pos).min(text.len());
-    let trigger = classify_trigger(&text, cursor_byte);
 
     let file_id = snap.file_id_for_uri(uri);
     if text
@@ -81,16 +76,15 @@ pub fn complete_at(workspace: &mut Workspace, uri: &str, pos: Position) -> Compl
 
     let in_test =
         file_id.is_some_and(|id| in_test_body(&snap, id, BytePos::new(cursor_byte as u32)));
-    let items = match trigger {
-        CompletionTrigger::ImportModule { prefix } => {
-            complete_import_module(&snap, mod_id, &prefix)
+    // Nothing completes in the text of a string or in a comment.
+    let trigger = CursorTokens::before(&text, cursor_byte);
+    let items = match trigger.as_ref().and_then(classify_trigger) {
+        None => Vec::new(),
+        Some(CompletionTrigger::ImportModule { prefix }) => {
+            complete_import_module(&snap, mod_id, prefix)
         }
-        CompletionTrigger::DotMember {
-            dot_offset,
-            is_optional_chain,
-            prefix,
-        } => {
-            let dctx = DotContext {
+        Some(CompletionTrigger::DotMember { site, prefix }) => {
+            let query = ReceiverQuery {
                 workspace,
                 snap: &snap,
                 last_good: last_good.as_deref(),
@@ -98,20 +92,19 @@ pub fn complete_at(workspace: &mut Workspace, uri: &str, pos: Position) -> Compl
                 text: &text,
                 file_id,
                 mod_id,
-                in_test,
             };
-            complete_dot_member(&dctx, dot_offset, is_optional_chain, &prefix)
+            complete_dot_member(&query, in_test, &site, prefix)
         }
-        CompletionTrigger::LeadingDot { prefix } => {
-            complete_leading_dot(&snap, mod_id, &prefix, in_test)
+        Some(CompletionTrigger::LeadingDot { prefix }) => {
+            complete_leading_dot(&snap, mod_id, prefix, in_test)
         }
-        CompletionTrigger::Identifier { prefix } => complete_identifiers(
+        Some(CompletionTrigger::Identifier { prefix }) => complete_identifiers(
             &snap,
             last_good.as_deref(),
             file_id,
             mod_id,
             BytePos::new(cursor_byte as u32),
-            &prefix,
+            prefix,
             in_test,
         ),
     };
@@ -187,75 +180,46 @@ fn format_presentations(
     )
 }
 
-fn classify_trigger(text: &str, cursor_byte: usize) -> CompletionTrigger {
-    let before = text.get(..cursor_byte).unwrap_or("");
-
-    // Check for `import <module_prefix>` on the current line before dot-member logic so
-    // dotted module imports like `import pkg.` offer module-name completions cleanly.
-    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-    let current_line = before.get(line_start..).unwrap_or("");
-    let trimmed_line = current_line.trim_start_matches([' ', '\t']);
-    let import_line = trimmed_line
-        .strip_prefix("@Test")
-        .filter(|rest| rest.starts_with([' ', '\t']))
-        .map_or(trimmed_line, str::trim_start);
-    if let Some(after_kw) = import_line.strip_prefix("import")
-        && after_kw
-            .as_bytes()
-            .first()
-            .is_some_and(|b| matches!(b, b' ' | b'\t'))
-    {
-        let raw_prefix = after_kw.trim_start_matches([' ', '\t']);
-        if raw_prefix
-            .bytes()
-            .all(|b| is_ident_continue(b) || b == b'.')
-        {
-            return CompletionTrigger::ImportModule {
-                prefix: raw_prefix.to_string(),
-            };
-        }
+fn classify_trigger<'a>(tokens: &CursorTokens<'a>) -> Option<CompletionTrigger<'a>> {
+    if !tokens.in_code() {
+        return None;
+    }
+    // Before the dot rules, so that `import pkg.` offers modules.
+    if let Some(prefix) = tokens.import_path() {
+        return Some(CompletionTrigger::ImportModule { prefix });
     }
 
-    let bytes = before.as_bytes();
-
-    // Peel off any partial identifier right before the cursor.
-    let mut prefix_start = bytes.len();
-    while prefix_start > 0 && is_ident_continue(bytes[prefix_start - 1]) {
-        prefix_start -= 1;
-    }
-    let prefix = before.get(prefix_start..).unwrap_or("").to_string();
-
-    // Check if there is a `.` directly before `prefix` (skipping optional spaces on same line).
-    let mut scan = prefix_start;
-    while scan > 0 && matches!(bytes[scan - 1], b' ' | b'\t') {
-        scan -= 1;
-    }
-
-    if scan > 0 && bytes[scan - 1] == b'.' {
-        let dot_offset = scan - 1;
-        // Skip `..` range operators (`..<`, `...`).
-        if dot_offset > 0 && bytes[dot_offset - 1] == b'.' {
-            return CompletionTrigger::Identifier { prefix };
-        }
-        // Check for optional chaining `?.`
-        let (is_optional_chain, receiver_end) = if dot_offset > 0 && bytes[dot_offset - 1] == b'?' {
-            (true, dot_offset - 1)
-        } else {
-            (false, dot_offset)
+    // The name or number that is being typed.
+    let all = tokens.tokens();
+    let typed = tokens.touching().filter(|&index| {
+        let number = |token: &Token| {
+            matches!(
+                token.kind,
+                TokenKind::IntLit { .. } | TokenKind::FloatLit { .. }
+            )
         };
+        tokens.word(index).is_some() || all.get(index).is_some_and(number)
+    });
+    let prefix = typed.and_then(|index| all.get(index));
+    let prefix = prefix.map_or("", |token| tokens.text_of(token));
 
-        // Determine if there is a receiver expression immediately before the dot.
-        if has_receiver_before_dot(before, receiver_end) {
-            return CompletionTrigger::DotMember {
-                dot_offset: receiver_end,
-                is_optional_chain,
-                prefix,
-            };
-        }
-        return CompletionTrigger::LeadingDot { prefix };
-    }
-
-    CompletionTrigger::Identifier { prefix }
+    // A second dot makes a range operator (`..<`, `...`) that is not finished.
+    let range = |dot: usize| {
+        let before = dot.checked_sub(1).and_then(|index| all.get(index));
+        before.is_some_and(|token| token.kind == TokenKind::Dot)
+            && all.get(dot).is_some_and(|t| !t.has_leading_whitespace)
+    };
+    let dot = tokens.dot_before(typed.unwrap_or(all.len()));
+    Some(
+        match dot
+            .filter(|&dot| !range(dot))
+            .and_then(|dot| tokens.dot_site(dot))
+        {
+            Some(site) if site.has_receiver => CompletionTrigger::DotMember { site, prefix },
+            Some(_) => CompletionTrigger::LeadingDot { prefix },
+            None => CompletionTrigger::Identifier { prefix },
+        },
+    )
 }
 
 struct DotCollector<'a> {
@@ -398,7 +362,8 @@ impl<'a> DotCollector<'a> {
                 );
             }
             if let Some(st) = visible_synthesized_copy(self.ctx, receiver_ty, self.mod_id) {
-                let sig = format_struct_copy_sig(self.ctx, st, self.mod_id);
+                let op = MemberwiseOp::Copy;
+                let sig = struct_memberwise_params(self.ctx, st, self.mod_id, op).label;
                 self.push_item(
                     "fn:copy".to_string(),
                     CompletionItem {
@@ -417,12 +382,13 @@ impl<'a> DotCollector<'a> {
         for (source, sig) in
             instance_methods_on_ty(self.snap, self.mod_id, self.in_test, receiver_ty, true)
         {
-            if source == MethodSource::Conformance && sig.name == "drop" {
+            // `drop` runs at the final release and is never called.
+            if source == MethodSource::Conformance(WellKnown::Drop.def_id()) {
                 continue;
             }
             let group = match source {
                 MethodSource::Inherent | MethodSource::Builtin => "1",
-                MethodSource::Conformance => "2",
+                MethodSource::Conformance(_) => "2",
             };
             self.push_func_sig(sig, CompletionItemKind::Method, group);
         }
@@ -467,7 +433,7 @@ impl<'a> DotCollector<'a> {
             if !same_mod && !info.vis.is_pub() {
                 continue;
             }
-            let kind = def_completion_kind(self.ctx, def_id);
+            let (kind, _) = type_kind(self.ctx, def_id);
             let doc = self
                 .snap
                 .doc_for_span(info.span)
@@ -538,104 +504,42 @@ impl<'a> DotCollector<'a> {
     }
 }
 
-struct DotContext<'a> {
-    workspace: &'a Workspace,
-    snap: &'a AnalysisSnapshot,
-    last_good: Option<&'a AnalysisSnapshot>,
-    uri: &'a str,
-    text: &'a str,
-    file_id: Option<FileId>,
-    mod_id: ModuleId,
-    in_test: bool,
-}
-
 fn complete_dot_member(
-    dctx: &DotContext<'_>,
-    dot_offset: usize,
-    is_optional_chain: bool,
+    query: &ReceiverQuery<'_>,
+    in_test: bool,
+    site: &DotSite<'_>,
     prefix: &str,
 ) -> Vec<CompletionItem> {
-    let mut collector = DotCollector::new(dctx.snap, dctx.mod_id, dctx.in_test, prefix);
+    let (snap, mod_id, file_id) = (query.snap, query.mod_id, query.file_id);
+    let dot_offset = site.offset;
+    let mut collector = DotCollector::new(snap, mod_id, in_test, prefix);
 
-    // Extract simple trailing identifier immediately before the dot, if any.
-    let simple_recv_ident = trailing_ident_before(dctx.text, dot_offset);
-
-    // 1. Qualified type qualifier (`mod.Type.`, e.g., `stats.Accumulator.`).
-    if let Some(ident) = simple_recv_ident.as_deref() {
-        if let Some(qual_mod) = preceding_dot_ident_before_recv(dctx.text, dot_offset, ident.len())
-            && let Some(type_def) =
-                resolve_qualified_def(&dctx.snap.ctx, dctx.mod_id, qual_mod, ident, dctx.in_test)
-        {
-            collector.collect_static_type_members(type_def);
-            if !collector.items.is_empty() {
-                sort_completion_items(&mut collector.items);
-                return collector.items;
-            }
+    // 1. A type or a module before the dot: `stats.Accumulator.`, `io.`, `File.`, `String.`.
+    let candidates =
+        dot_receiver_candidates(snap, file_id, mod_id, in_test, &site.path, dot_offset);
+    for candidate in &candidates {
+        match *candidate {
+            DotReceiver::Type(def) => collector.collect_static_type_members(def),
+            DotReceiver::Module(module) => collector.collect_module_members(module),
+            DotReceiver::Primitive(name) => collector.collect_static_primitive_members(name),
         }
-        // 2. Module qualifier (`io.`, `tasks.`, `sync.`, `streams.`, `json.`, imported user/Rust module).
-        if let Some(target_mod) =
-            resolve_module_qualifier(&dctx.snap.ctx, dctx.mod_id, ident, dctx.in_test)
-        {
-            collector.collect_module_members(target_mod);
-            if !collector.items.is_empty() {
-                sort_completion_items(&mut collector.items);
-                return collector.items;
-            }
-        }
-        // 3. Type qualifier (`File.`, `Listener.`, `Socket.`, `Result.`, `String.`, `Float64.`, `Set.`).
-        if let Some(type_def) =
-            resolve_visible_type(&dctx.snap.ctx, dctx.mod_id, ident, dctx.in_test)
-        {
-            collector.collect_static_type_members(type_def);
-            if !collector.items.is_empty() {
-                sort_completion_items(&mut collector.items);
-                return collector.items;
-            }
-        }
-        if !dctx.file_id.is_some_and(|fid| {
-            lookup_ident_ty(
-                dctx.snap,
-                fid,
-                dctx.mod_id,
-                BytePos::new(dot_offset.saturating_sub(1) as u32),
-                ident,
-            )
-            .is_some()
-        }) {
-            collector.collect_static_primitive_members(ident);
-            if !collector.items.is_empty() {
-                sort_completion_items(&mut collector.items);
-                return collector.items;
-            }
+        if !collector.items.is_empty() {
+            sort_completion_items(&mut collector.items);
+            return collector.items;
         }
     }
 
-    // 4. Type properties are constants, not methods on an integer value.
-    if !is_optional_chain
-        && let Some(ident) = simple_recv_ident.as_deref()
-        && let Some(kind) = {
-            let ctx = &dctx.snap.ctx;
-            if let Some(module) =
-                preceding_dot_ident_before_recv(dctx.text, dot_offset, ident.len())
-            {
-                resolve_qualified_def(ctx, dctx.mod_id, module, ident, dctx.in_test)
-                    .and_then(|id| ctx.integer_alias(id))
-            } else if let Some(id) = resolve_visible_type(ctx, dctx.mod_id, ident, dctx.in_test) {
-                ctx.integer_alias(id)
-            } else {
-                IntKind::from_name(ident)
-            }
-        }
-        && !dctx.file_id.is_some_and(|fid| {
-            lookup_ident_ty(
-                dctx.snap,
-                fid,
-                dctx.mod_id,
-                BytePos::new(dot_offset.saturating_sub(1) as u32),
-                ident,
-            )
-            .is_some()
-        })
+    // 2. Type properties are constants, not methods on an integer value.
+    let simple_recv_ident = site.path.last().copied();
+    let integer = candidates.iter().find_map(|candidate| match *candidate {
+        DotReceiver::Type(def) => Some(snap.ctx.integer_alias(def)),
+        DotReceiver::Primitive(name) => Some(IntKind::from_name(name)),
+        DotReceiver::Module(_) => None,
+    });
+    if !site.is_optional_chain
+        && let Some(kind) = integer.flatten()
+        && let Some(ident) = simple_recv_ident
+        && !names_a_value(snap, file_id, mod_id, ident, dot_offset)
     {
         for (name, value) in kind.limits() {
             collector.push_item(
@@ -656,42 +560,22 @@ fn complete_dot_member(
         return collector.items;
     }
 
-    // 5. Resolve receiver expression `Ty` (current HIR -> patched-source HIR -> local/param lookup).
-    let query = ReceiverQuery {
-        workspace: dctx.workspace,
-        snap: dctx.snap,
-        last_good: dctx.last_good,
-        uri: dctx.uri,
-        text: dctx.text,
-        file_id: dctx.file_id,
-        mod_id: dctx.mod_id,
-    };
+    // 3. Resolve receiver expression `Ty` (current HIR -> patched-source HIR -> local/param lookup).
     if let Some(raw_ty) = resolve_receiver_ty(
-        &query,
+        query,
         dot_offset,
-        simple_recv_ident.as_deref(),
+        simple_recv_ident,
         ReceiverPatchMode::DotPrefix {
             prefix_len: prefix.len(),
         },
     ) {
-        let effective_ty = unwrap_optional_chain_ty(raw_ty, is_optional_chain);
-        collector.collect_type_members(&effective_ty, simple_recv_ident.as_deref() == Some("self"));
-        for sig in super::bound_methods(
-            dctx.snap,
-            &effective_ty,
-            dctx.file_id,
-            BytePos::new(dot_offset as u32),
-        ) {
+        let effective_ty = unwrap_optional_chain_ty(raw_ty, site.is_optional_chain);
+        collector.collect_type_members(&effective_ty, simple_recv_ident == Some("self"));
+        let at = BytePos::new(dot_offset as u32);
+        for sig in super::bound_methods(snap, &effective_ty, file_id, at) {
             collector.push_func_sig(sig, CompletionItemKind::Method, "2");
         }
-        for sig in super::range_methods(
-            dctx.snap,
-            dctx.mod_id,
-            &effective_ty,
-            dctx.file_id,
-            BytePos::new(dot_offset as u32),
-            dctx.in_test,
-        ) {
+        for sig in super::range_methods(snap, mod_id, &effective_ty, file_id, at, in_test) {
             collector.push_func_sig(&sig, CompletionItemKind::Method, "2");
         }
     }
@@ -769,7 +653,9 @@ fn complete_leading_dot(
     let mut items = Vec::new();
     let mut seen = HashSet::new();
 
-    let mut add = |en: &EnumInfo, rank: &str| {
+    // Prelude cases first (`.ok`, `.err`, `.some`, `.none`, `.nfc`, `.missing`, `.present`, ...).
+    for (en, well_known) in leading_dot_enums(snap, mod_id, in_test) {
+        let rank = if well_known { "0" } else { "1" };
         for case in &en.cases {
             if !case.name.to_ascii_lowercase().starts_with(&prefix_lower)
                 || !seen.insert(format!("{}.{}", en.name, case.name))
@@ -787,41 +673,6 @@ fn complete_leading_dot(
                 documentation: snap.doc_for_span(case.span).map(MarkupContent::markdown),
                 ..CompletionItem::named(&case.name, CompletionItemKind::EnumMember, rank)
             });
-        }
-    };
-
-    // 1. High-priority prelude enum cases (`.ok`, `.err`, `.some`, `.none`, `.nfc`, `.missing`, `.present`, etc.).
-    let well_known_enums = [
-        WellKnown::Result,
-        WellKnown::Optional,
-        WellKnown::NormalizationForm,
-        WellKnown::Field,
-        WellKnown::Ordering,
-    ];
-    for wk in well_known_enums {
-        if let Some(en) = snap.ctx.enums.get(&wk.def_id()) {
-            add(en, "0");
-        }
-    }
-
-    // 2. Visible user enum cases from current module and imported modules.
-    let mut visible_mods = vec![mod_id];
-    if let Some(scope) = snap.ctx.modules.get(&mod_id) {
-        visible_mods.extend(scope.names(in_test).imports.iter().copied());
-    }
-    for mid in visible_mods {
-        let Some(scope) = snap.ctx.modules.get(&mid) else {
-            continue;
-        };
-        let same_mod = mid == mod_id;
-        for &def_id in scope.names(in_test).types.values() {
-            let Some(en) = snap.ctx.enums.get(&def_id) else {
-                continue;
-            };
-            if !same_mod && !en.vis.is_pub() {
-                continue;
-            }
-            add(en, "1");
         }
     }
 
@@ -954,14 +805,14 @@ fn complete_identifiers(
                 continue;
             }
             if seen.insert(format!("type:{name}")) {
-                let kind = def_completion_kind(&snap.ctx, def_id);
+                let (kind, label) = type_kind(&snap.ctx, def_id);
                 let doc = snap
                     .def_by_id(def_id)
                     .and_then(|d| snap.doc_for_span(d.span))
                     .or_else(|| native_doc_for_def(&snap.ctx, def_id))
                     .map(MarkupContent::markdown);
                 items.push(CompletionItem {
-                    detail: Some(type_kind_label(&snap.ctx, def_id).to_string()),
+                    detail: Some(label.to_string()),
                     documentation: doc,
                     ..CompletionItem::named(name, kind, sort_group)
                 });
@@ -1070,33 +921,18 @@ fn format_enum_case_detail(
     }
 }
 
-fn def_completion_kind(ctx: &SemaContext, def_id: DefId) -> CompletionItemKind {
-    if ctx.structs.contains_key(&def_id) {
-        CompletionItemKind::Struct
-    } else if ctx.classes.contains_key(&def_id) {
-        CompletionItemKind::Class
-    } else if ctx.enums.contains_key(&def_id) {
-        CompletionItemKind::Enum
-    } else if ctx.traits.contains_key(&def_id) {
-        CompletionItemKind::Interface
-    } else {
-        CompletionItemKind::Struct
-    }
-}
-
-fn type_kind_label(ctx: &SemaContext, def_id: DefId) -> &'static str {
-    if ctx.structs.contains_key(&def_id) {
-        "struct"
-    } else if let Some(cl) = ctx.classes.get(&def_id) {
-        if cl.is_actor { "actor" } else { "class" }
-    } else if ctx.enums.contains_key(&def_id) {
-        "enum"
-    } else if ctx.traits.contains_key(&def_id) {
-        "trait"
-    } else if ctx.type_aliases.contains_key(&def_id) {
-        "typealias"
-    } else {
-        "type"
+/// The icon and the word for a type, from the kind that sema recorded for it.
+fn type_kind(ctx: &SemaContext, def_id: DefId) -> (CompletionItemKind, &'static str) {
+    match ctx.defs.get(&def_id).map(|def| def.kind) {
+        Some(DefKind::Struct) => (CompletionItemKind::Struct, "struct"),
+        Some(DefKind::Class) if ctx.classes.get(&def_id).is_some_and(|cl| cl.is_actor) => {
+            (CompletionItemKind::Class, "actor")
+        }
+        Some(DefKind::Class) => (CompletionItemKind::Class, "class"),
+        Some(DefKind::Enum) => (CompletionItemKind::Enum, "enum"),
+        Some(DefKind::Trait) => (CompletionItemKind::Interface, "trait"),
+        Some(DefKind::TypeAlias) => (CompletionItemKind::Struct, "typealias"),
+        _ => (CompletionItemKind::Struct, "type"),
     }
 }
 

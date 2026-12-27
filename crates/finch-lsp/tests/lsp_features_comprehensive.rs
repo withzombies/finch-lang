@@ -3962,3 +3962,204 @@ func main() {
     let found = h.references(&uri, field, true);
     assert_eq!(found.len(), 3, "{found:#?}");
 }
+
+// ===========================================================================
+// SECTION F: THE CURSOR IS READ FROM LEXER TOKENS
+// ===========================================================================
+
+fn labels(list: CompletionList) -> Vec<String> {
+    list.items.into_iter().map(|item| item.label).collect()
+}
+
+#[test]
+fn names_outside_ascii_are_whole_in_completion_signature_help_and_goto() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("namen.finch");
+    let src = r#"struct Maß {
+    pub let größe: Int
+    pub let gewicht: Int
+}
+
+func zähle(_ zähler: Int, um schritt: Int) -> Int {
+    return zähler + schritt
+}
+
+func main() {
+    let maß = Maß(größe: 2, gewicht: 3)
+    let höhe = maß.grö
+    let summe = zähle(1, 
+}
+"#;
+    fs::write(&path, src).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let _ = h.open(&uri, src);
+
+    // The prefix is `grö`, not the empty text behind `ö`.
+    let members = labels(h.completion(&uri, find_pos_after(src, "maß.grö")));
+    assert_eq!(members, ["größe"]);
+
+    // The callee is `zähle`, not `hle`.
+    let help = h
+        .signature_help(&uri, find_pos_after(src, "zähle(1, "))
+        .expect("signature of zähle");
+    assert_eq!(help.active_parameter, Some(1));
+    assert!(help.signatures[0].label.contains("func zähle("), "{help:?}");
+
+    // The label is `größe`, so it leads to the field and not to the struct.
+    let label = find_pos_after(src, "Maß(grö");
+    let field = h.definition(&uri, label).expect("field of the label");
+    assert_eq!(field.range.start, find_pos(src, "größe: Int"));
+    assert_eq!(field.range.end, find_pos_after(src, "pub let größe"));
+
+    // The parameter is found from the middle of its name.
+    let parameter = find_pos_after(src, "_ zä");
+    let hover = format!("{:?}", h.hover(&uri, parameter).expect("parameter"));
+    assert!(hover.contains("zähler: Int"), "{hover}");
+}
+
+#[test]
+fn the_text_of_a_string_or_a_comment_offers_no_completion() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("text.finch");
+    let src = r#"struct Trip {
+    pub let miles: Int
+}
+
+func main() {
+    let trip = Trip(miles: 1)
+    // See trip.mi
+    let plain = "trip.mi
+    let field = f"{trip.mi
+}
+"#;
+    fs::write(&path, src).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let _ = h.open(&uri, src);
+
+    let comment = labels(h.completion(&uri, find_pos_after(src, "// See trip.mi")));
+    assert_eq!(comment, [""; 0]);
+    let string = labels(h.completion(&uri, find_pos_after(src, "\"trip.mi")));
+    assert_eq!(string, [""; 0]);
+    // A field of an f-string is code.
+    let field = labels(h.completion(&uri, find_pos_after(src, "f\"{trip.mi")));
+    assert_eq!(field, ["miles"]);
+}
+
+#[test]
+fn a_shorthand_case_after_return_and_of_an_import_has_completion_and_signature_help() {
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir_all(tmp.path().join("src/sub")).unwrap();
+    fs::write(
+        tmp.path().join("finch.toml"),
+        "[package]\nname = \"enumpkg\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("src/sub/mod.finch"),
+        "pub enum Delivery {\n    case onTime\n    case delayed(minutes: Int)\n}\n",
+    )
+    .unwrap();
+
+    let main_path = tmp.path().join("src/main.finch");
+    let main_src = r#"import enumpkg.sub
+
+func first() -> sub.Delivery {
+    return .del
+}
+
+func second() -> sub.Delivery {
+    return .delayed(minutes: 
+}
+
+func main() {}
+"#;
+    fs::write(&main_path, main_src).unwrap();
+    let uri = path_to_file_uri(&main_path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let _ = h.open(&uri, main_src);
+
+    // `return` is a keyword and not a receiver.
+    let cases = labels(h.completion(&uri, find_pos_after(main_src, "return .del")));
+    assert_eq!(cases, ["delayed(...)"]);
+
+    // Signature help knows the enums that completion offers.
+    let help = h
+        .signature_help(&uri, find_pos_after(main_src, ".delayed(minutes: "))
+        .expect("signature of an imported case");
+    let shown: Vec<&str> = help.signatures.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(shown, ["case Delivery.delayed(minutes: Int)"]);
+}
+
+#[test]
+fn a_class_initializer_marks_the_fields_that_have_a_default() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("counter.finch");
+    let src = r#"class Counter {
+    let name: String
+    var hits: Int = 0
+}
+
+func main() {
+    let named = Counter(name: "a")
+    let both = Counter(name: "b", 
+}
+"#;
+    fs::write(&path, src).unwrap();
+    let uri = path_to_file_uri(&path);
+    let mut h = LspHarness::new(Some(path_to_file_uri(tmp.path())));
+    let _ = h.open(&uri, src);
+
+    let help = h
+        .signature_help(&uri, find_pos_after(src, "Counter(name: \"b\", "))
+        .expect("class init");
+    let init = &help.signatures[0];
+    assert_eq!(init.label, "init(name: String, hits: Int = ...) -> Counter");
+    let parameters: Vec<&str> = init
+        .parameters
+        .iter()
+        .flatten()
+        .map(|p| p.label.as_str())
+        .collect();
+    assert_eq!(parameters, ["name: String", "hits: Int = ..."]);
+}
+
+#[test]
+fn only_the_drop_of_the_drop_trait_is_left_out_of_completion() {
+    let src = r#"trait Faucet {
+    func drop() -> Int
+}
+
+struct Tap {
+    pub let rate: Int
+}
+
+impl Faucet for Tap {
+    func drop() -> Int {
+        return self.rate
+    }
+}
+
+class Handle {
+    var fd: Int
+}
+
+impl Drop for Handle {
+    func drop() {}
+}
+
+func main() {
+    let tap = Tap(rate: 1)
+    print(tap.drop())
+    let handle = Handle(fd: 3)
+    print(handle.fd)
+}
+"#;
+    let (_tmp, mut h, uri) = make_single_file_session(src);
+    let tap = labels(h.completion(&uri, find_pos_after(src, "print(tap.")));
+    assert!(tap.contains(&"drop()".to_string()), "{tap:?}");
+    let handle = labels(h.completion(&uri, find_pos_after(src, "print(handle.")));
+    assert!(handle.contains(&"fd".to_string()), "{handle:?}");
+    assert!(!handle.iter().any(|l| l.starts_with("drop")), "{handle:?}");
+}
