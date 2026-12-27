@@ -1,0 +1,73 @@
+// What the shared part needs to know about one kind of server. A driver implements this once,
+// and `Channels` does the rest.
+//
+// ```finch
+// import connections
+// import pubsub
+//
+// // A server whose clients send `+birds` and receive `ok`, and then `birds:a wren`.
+// struct Lines { let dialer: connections.WireDialer }
+//
+// impl pubsub.ChannelServer for Lines {
+//     func openForMessages() -> Result<connections.WireStream, pubsub.PubSubError> {
+//         self.dialer.dial("lines").mapError { e in .connection(f"{e}") }
+//     }
+//     func problem(withChannel channel: String) -> pubsub.PubSubError? { nil }
+//     func listenRequest(_ channel: String) -> [UInt8] { f"+{channel}\n".utf8.toArray() }
+//     func stopRequest(_ channel: String) -> [UInt8] { f"-{channel}\n".utf8.toArray() }
+//     func signRequest() -> [UInt8] { "?\n".utf8.toArray() }
+//     func messageParser() -> ([UInt8], Int) -> pubsub.Arrived {
+//         { bytes, start in
+//             guard let end = bytes.slice(start..<bytes.count).firstIndex(of: 10) else { return .incomplete }
+//             let line = String.fromUtf8Lossy(bytes.slice(start..<start + end))
+//             let next = start + end + 1
+//             if line == "ok" { return .answer(nil, next) }
+//             let parts = line.split(separator: ":")
+//             return .message(channel: parts[0], text: .some(parts[1]), next)
+//         }
+//     }
+// }
+//
+// let parse = Lines(dialer: connections.WireDialer.tcp()).messageParser()
+// precondition(parse("ok\n".utf8.toArray(), 0) == .answer(nil, 3))
+// ```
+
+/// How one kind of server lets a connection listen. Tasks call these at the same time.
+///
+/// The server must answer each request in order, and can send messages at any time.
+pub trait ChannelServer: Send {
+    /// Connects and logs in, for a connection that only listens. `.refused` and `.unsupported` end
+    /// every subscription, and after `.connection` the caller tries again.
+    func openForMessages() -> Result<connections.WireStream, PubSubError>
+
+    /// Why nobody can listen to a channel with this name, or nil. This does not ask the server.
+    func problem(withChannel channel: String) -> PubSubError?
+
+    /// Asks for the messages of a channel.
+    func listenRequest(_ channel: String) -> [UInt8]
+
+    /// Asks for no more messages of a channel.
+    func stopRequest(_ channel: String) -> [UInt8]
+
+    /// Asks for a sign of life.
+    func signRequest() -> [UInt8]
+
+    /// Makes a function that finds what the server has sent at an offset of the bytes. After
+    /// `.incomplete` it gets the same bytes again with more behind them. After anything else
+    /// it goes on where that ended.
+    func messageParser() -> ([UInt8], Int) -> Arrived
+}
+
+/// What a `ChannelServer` found. Each `Int` is the offset after it.
+pub enum Arrived: Equatable, Debug {
+    /// A message. The text is nil if the bytes are not UTF-8.
+    case message(channel: String, text: String?, Int)
+    /// The answer to the oldest request without one. An error means that the server refused it.
+    case answer(PubSubError?, Int)
+    /// Something that needs no attention.
+    case other(Int)
+    /// Only a part has arrived.
+    case incomplete
+    /// This is not the protocol of the server. The connection is given up.
+    case invalid(String)
+}

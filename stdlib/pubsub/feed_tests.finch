@@ -1,0 +1,181 @@
+@Test import testing
+
+// A server in memory that the other tests script. It understands `+channel`, `-channel` and `?`,
+// answers each with one line, and sends messages as `channel:text`.
+
+class Feed {
+    let network: connections.MemoryNetwork = connections.MemoryNetwork.create()
+    let clients: Mutex<[Client]> = Mutex([])
+    // Every request, in order.
+    let log: Mutex<[String]> = Mutex([])
+    let opened: Atomic<Int> = Atomic(0)
+    // The first connection closes after this many bytes. Below 0 it has no end.
+    let cutAfter: Int = -1
+    // Above 0 the server reads and never answers.
+    let isSilent: Atomic<Int> = Atomic(0)
+}
+
+// One connection as the server sees it.
+class Client {
+    let stream: connections.WireStream
+    let channels: Mutex<Set<String>> = Mutex(Set<String>())
+    let sent: Mutex<Int> = Mutex(0)
+    let cutAfter: Int
+}
+
+struct FeedServer { let feed: Feed }
+
+impl ChannelServer for FeedServer {
+    func openForMessages() -> Result<connections.WireStream, PubSubError> {
+        connections.WireDialer.memory(self.feed.network)
+            .dial("feed").mapError { e in PubSubError.connection(f"{e}") }
+    }
+
+    func problem(withChannel channel: String) -> PubSubError? {
+        if channel.isEmpty {
+            .some(.refused("no name"))
+        } else {
+            nil
+        }
+    }
+
+    func listenRequest(_ channel: String) -> [UInt8] { f"+{channel}\n".utf8.toArray() }
+
+    func stopRequest(_ channel: String) -> [UInt8] { f"-{channel}\n".utf8.toArray() }
+
+    func signRequest() -> [UInt8] { "?\n".utf8.toArray() }
+
+    func messageParser() -> ([UInt8], Int) -> Arrived {
+        { bytes, start in
+            var end = start
+            while end < bytes.count && bytes[end] != 10 { end += 1 }
+            if end == bytes.count { return .incomplete }
+            let line = String.fromUtf8Lossy(bytes.slice(start..<end))
+            if line == "ok" { return .answer(nil, end + 1) }
+            if line == "no" { return .answer(.some(.refused("not yours")), end + 1) }
+            let parts = line.split(separator: ":")
+            if parts.count != 2 { return .invalid(line) }
+            return .message(channel: parts[0], text: .some(parts[1]), end + 1)
+        }
+    }
+}
+
+impl Client {
+    // False once the connection is closed.
+    func send(_ line: String) -> Bool {
+        self.sent.withLock { sent in
+            let bytes = (line + "\n").utf8.toArray()
+            if self.cutAfter < 0 { return (sent + bytes.count, self.stream.writeAll(bytes).isOk) }
+            let part = bytes.prefix((self.cutAfter - sent).max(0))
+            _ = self.stream.writeAll(part)
+            if part.count < bytes.count || sent + part.count == self.cutAfter { self.stream.close() }
+            return (sent + part.count, part.count == bytes.count)
+        }
+    }
+}
+
+impl Feed {
+    func run(_ listener: connections.MemoryListener) {
+        withScope { scope in
+            while let stream = listener.accept().ok() {
+                let isFirst = self.opened.fetchAdd(1) == 0
+                let client = Client(stream: stream, cutAfter: if isFirst {
+                    self.cutAfter
+                } else {
+                    -1
+                })
+                self.clients.withLock { all in (all.appending(client), ()) }
+                scope.spawn { self.answer(client) }
+            }
+        }
+    }
+
+    func answer(_ client: Client) {
+        while let line = client.stream.readLine().ok() {
+            let name = line.slice(utf8: 1..<line.utf8.count) ?? ""
+            if self.isSilent.read() > 0 { continue }
+            let isRefused = name.hasPrefix("secret")
+            if line.hasPrefix("+") && !isRefused { client.channels.withLock { all in (all.inserting(name), ()) } }
+            if line.hasPrefix("-") { client.channels.withLock { all in (all.removing(name), ()) } }
+            self.log.withLock { log in (log.appending(line), ()) }
+            _ = client.send(if isRefused { "no" } else { "ok" })
+        }
+        client.stream.close()
+        self.clients.withLock { all in (all.filter { other in !other.stream.isClosed() }, ()) }
+    }
+
+    func publish(_ channel: String, _ text: String) {
+        for client in self.clients.read() {
+            if client.channels.read().contains(channel) { _ = client.send(f"{channel}:{text}") }
+        }
+    }
+
+    // Ends every connection.
+    func cut() { for client in self.clients.read() { client.stream.close() } }
+
+    func openConnections() -> Int { self.clients.read().count }
+
+    func count(of request: String) -> Int { self.log.read().filter { line in line == request }.count }
+
+    func isListening(to channel: String) -> Bool {
+        self.clients.read().contains(where: { client in client.channels.read().contains(channel) })
+    }
+}
+
+// Runs `body` with a server that works.
+func withFeed(_ limits: Limits = Limits(), cutAfter: Int = -1, _ body: ((Feed, Channels) -> Void) & Send) {
+    let feed = Feed(cutAfter: cutAfter)
+    let ended = tasks.withTimeout(time.Duration.seconds(100)) { () -> Result<Void, Never> in
+        feed.network.listen("feed").use { listener in
+            withScope { scope in
+                scope.spawn { feed.run(listener) }
+                let channels = Channels.with(limits)
+                body(feed, channels)
+                // The last subscriber has closed the connection.
+                until("the server sees the end") { feed.openConnections() == 0 }
+                listener.close()
+            }
+        }
+        return .ok(())
+    }
+    #expect(ended == .ok(()))
+}
+
+func until(_ what: String, _ isTrue: () -> Bool) {
+    let start = time.elapsed()
+    while !isTrue() {
+        if time.elapsed()
+            .subtractingClamped(start) > time.Duration.seconds(30) { testing.fail(f"this never happened: {what}") }
+        tasks.sleep(time.Duration.milliseconds(1))
+    }
+}
+
+impl Channels {
+    func events<T>(_ feed: Feed, _ channel: String, _ body: (Messages<PubSubError>) -> Result<T, PubSubError>) -> Result<T, PubSubError> {
+        self.listen(to: channel, FeedServer(feed: feed), within: time.Duration.seconds(30), mapError: { e in e }, body)
+    }
+}
+
+// Follows numbered messages up to `last`. Returns how often the state had to be loaded, or an
+// error if a number is missing or comes twice without a `.refresh`.
+func follow(_ events: Messages<PubSubError>, to last: Int, _ atRefresh: (Refresh) -> Void) -> Result<Int, PubSubError> {
+    var refreshes = 0
+    var before: Int? = nil
+    for event in events {
+        match event? {
+            case let .refresh(why) => {
+                refreshes += 1
+                if (why == .started) != (refreshes == 1) { return .err(.unsupported(f"{why!r} as event {refreshes}")) }
+                before = nil
+                atRefresh(why)
+            }
+            case let .message(text) => {
+                let n = Int.parse(text).unwrapOr(-1)
+                if let before = before, n != before + 1 { return .err(.unsupported(f"{n} came after {before}")) }
+                before = .some(n)
+                if n >= last { return .ok(refreshes) }
+            }
+        }
+    }
+    return .err(.unsupported("the loop ended"))
+}

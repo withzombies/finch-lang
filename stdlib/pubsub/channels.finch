@@ -1,0 +1,369 @@
+// The subscribers of one pool, and the one connection that they share. This file knows who
+// listens to what. `reading.finch` reads and writes the connection.
+//
+// ```finch
+// import connections
+// import pubsub
+//
+// // A pool for a server of your own keeps one `Channels` and calls it.
+// struct Birds<D: connections.Driver & pubsub.ChannelServer> {
+//     let pool: connections.Pool<D>
+//     let channels: pubsub.Channels = pubsub.Channels.create()
+// }
+//
+// impl<D: connections.Driver & pubsub.ChannelServer> pubsub.MessageSource for Birds<D> {
+//     func withMessages<T, E>(
+//         from channel: String, mapError: ((pubsub.PubSubError) -> E) & Send, _ body: (pubsub.Messages<E>) -> Result<T, E>
+//     ) -> Result<T, E> {
+//         self.channels.withMessages(
+//             from: channel, of: self.pool.driver(), beside: self.pool, mapError: mapError, body)
+//     }
+// }
+// let channels = pubsub.Channels.create()
+// channels.close()
+// ```
+
+/// The subscriptions of one pool. They share one connection, which opens for the first and
+/// closes after the last. Tasks can share this, and copies are the same.
+///
+/// There is no background task. Each subscription has a child task, and these children take turns
+/// as the one that reads for everybody.
+pub struct Channels {
+    let hub: Hub
+    let all: Family
+}
+
+// The hubs that close together.
+class Family { let hubs: Mutex<[Hub]?> }
+
+class Hub {
+    let table: Mutex<Table> = Mutex(Table())
+    // Whoever has the permit reads the connection.
+    let reading: Semaphore = Semaphore(1)
+    // Rings when there may be a request to write.
+    let work: Bell = Bell()
+    // Above 0 if the table may have subscribers that are gone or have failed.
+    let leavers: Atomic<Int> = Atomic(0)
+    let limits: Limits
+}
+
+// How long the reader waits for things.
+struct Limits {
+    // A connection that is silent for this long has to give a sign of life.
+    let silence: time.Duration = time.Duration.seconds(15)
+    let answer: time.Duration = time.Duration.seconds(5)
+    // Between two tries to connect. It doubles up to the second.
+    let shortPause: time.Duration = time.Duration.milliseconds(20)
+    let longPause: time.Duration = time.Duration.seconds(1)
+}
+
+struct Table {
+    let channels: [String: Channel] = [:]
+    let line: Line? = nil
+    // Channels that may need a request.
+    let due: [String] = []
+    // Requests that were written and have no answer yet, the oldest first.
+    let asked: collections.Deque<Request> = collections.Deque<Request>()
+    let needsSign: Bool = false
+    let nextId: Int = 0
+    let isClosed: Bool = false
+}
+
+enum Request: Equatable, Debug { case listen(String); case stop(String); case sign }
+
+// What the server does for a channel, as far as it has answered.
+enum Phase: Equatable, Debug { case off; case starting; case on; case stopping }
+
+struct Channel {
+    let phase: Phase = .off
+    let members: [Int: Member] = [:]
+}
+
+impl Channel {
+    func adding(_ member: Member, _ id: Int) -> Channel { self.copy(members: self.members.inserting(member, forKey: id)) }
+
+    func withoutLeavers() -> Channel { self.copy(members: self.members.filter { _, member in member.isHere() }) }
+}
+
+// One subscriber.
+class Member {
+    let inbox: Inbox = Inbox()
+    // Cancelled when its block has ended. The reader stops at the next message.
+    let leaving: tasks.Cancellation = tasks.Cancellation()
+    let turn: Mutex<Turn?> = Mutex(nil)
+}
+
+// The wait of a child for its turn to read. It can be interrupted until the turn begins.
+class Turn {
+    let interrupted: tasks.Cancellation = tasks.Cancellation()
+    let claims: Atomic<Int> = Atomic(0)
+}
+
+impl Turn {
+    func begin() -> Bool { self.claims.fetchAdd(1) == 0 }
+
+    func interrupt() { if self.claims.fetchAdd(1) == 0 { self.interrupted.cancel() } }
+}
+
+impl Member {
+    // Whether it wants messages.
+    func isHere() -> Bool { !self.inbox.isGone() && !self.inbox.hasFailed() }
+
+    // A new connection interrupts it.
+    func takesTurn() -> Turn {
+        let turn = Turn()
+        self.turn.withLock { _ in (.some(turn), ()) }
+        return turn
+    }
+
+    func isOver() -> Bool { self.leaving.isCancelled() || self.inbox.hasFailed() }
+
+    func interruptTurn() {
+        let turn = self.turn.withLock { turn in (turn, turn) }
+        if let turn = turn { turn.interrupt() }
+    }
+
+    func leave() {
+        self.leaving.cancel()
+        self.interruptTurn()
+    }
+}
+
+impl Channels {
+    /// Creates channels without a connection.
+    pub static func create() -> Channels { Channels.with(Limits()) }
+
+    static func with(_ limits: Limits) -> Channels {
+        let hub = Hub(limits: limits)
+        return Channels(hub: hub, all: Family(hubs: Mutex(.some([hub]))))
+    }
+
+    /// Creates channels with a connection of their own, for another server. `close` on either one
+    /// closes both.
+    pub func apart() -> Channels {
+        let hub = Hub(limits: self.hub.limits)
+        let isOpen = self.all.hubs.withLock { hubs in (hubs.map { hubs in hubs.appending(hub) }, hubs.isSome) }
+        if !isOpen { hub.close() }
+        return Channels(hub: hub, all: self.all)
+    }
+
+    /// Ends every subscription with `.closed` and refuses new ones.
+    pub func close() {
+        let hubs = self.all.hubs.withLock { hubs in (nil, hubs) }
+        for hub in hubs ?? [] { hub.close() }
+    }
+
+    /// `MessageSource.withMessages` for a pool. `server` says how to connect. The pool gives the
+    /// limit for connecting, also after a connection was lost. Listening takes no place in it, so
+    /// `body` can use it.
+    ///
+    /// Inside a block that has a connection of the pool, such as a transaction, this returns
+    /// `.unsupported`, because the block would keep that connection for as long as it listens.
+    pub func withMessages<S: ChannelServer, D: connections.Driver & Send, T, E>(
+        from channel: String, of server: S, beside pool: connections.Pool<D>,
+        mapError: ((PubSubError) -> E) & Send, _ body: (Messages<E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        if pool.isLending() || pool.refusal().isSome { return .err(mapError(.unsupported(insideABlock))) }
+        return self.listen(to: channel, server, within: pool.openLimit(), mapError: mapError, body)
+    }
+
+    func listen<S: ChannelServer, T, E>(
+        to channel: String, _ server: S, within limit: time.Duration,
+        mapError: ((PubSubError) -> E) & Send, _ body: (Messages<E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        if let problem = server.problem(withChannel: channel) { return .err(mapError(problem)) }
+        let member = Member()
+        return withScope { scope in
+            scope.spawn { self.hub.serve(member, channel, server, within: limit) }
+            let result = if let error = member.inbox.waitUntilBegun() {
+                Result<T, E>.err(mapError(error))
+            } else {
+                body(Messages(inbox: member.inbox, mapError: mapError))
+            }
+            member.leave()
+            return result
+        }
+    }
+}
+
+let insideABlock = "the block around this call has a connection of the pool, as in a transaction, and would keep it. Call withMessages outside of that block"
+
+// Every function here changes the table in one step, so it is right between any two of them.
+impl Hub {
+    func close() {
+        let line = self.table.withLock { t in (t.copy(isClosed: true), t.line) }
+        self.failAll(.closed)
+        if let line = line { line.stream.close() }
+    }
+
+    func join(_ member: Member, _ channel: String) {
+        self.table.withLock { t in
+            if t.isClosed { member.inbox.fail(.closed) }
+            // The last subscriber may have closed the connection that the table still has.
+            if let line = t.line, !line.isAlive() { return (t.withoutLine().joining(member, channel), ()) }
+            if (t.channels[channel] ?? Channel()).phase == .on { member.inbox.listens() }
+            return (t.joining(member, channel), ())
+        }
+    }
+
+    // Returns the connection if there is one that works. The caller holds it from now on and has
+    // to release it. So nothing here may wait after that, because the task can be cancelled there.
+    func hold() -> Line? {
+        self.table.withLock { t in (t, if t.line?.hold() ?? false { t.line } else { nil }) }
+    }
+
+    // Makes this the connection of everybody. The caller holds it. Nil if the pool was closed.
+    func publish(_ stream: connections.WireStream) -> Line? {
+        self.table.withLock { t in
+            if t.isClosed { return (t, nil) }
+            let line = Line(stream: stream)
+            let next = t.withoutLine()
+            return (next.copy(line: .some(line), due: next.names()), .some(line))
+        }
+    }
+
+    // Nobody uses this connection any more. Everybody has to ask for the channels again.
+    func retire(_ line: Line) {
+        line.stream.close()
+        self.table.withLock { t in (t.withoutLine(), ()) }
+    }
+
+    // Marks what is needed now as written, and returns it in the order for the wire.
+    func requests() -> [Request] {
+        let leavers = self.leavers.read()
+        let requests: [Request] = self.table.withLock { t in
+            if leavers > 0 {
+                let left = t.withoutLeavers()
+                let requests = left.needed()
+                return (left.asking(requests), requests)
+            }
+            // Nearly always there is nothing to do, or a few channels among many.
+            let requests = t.needed()
+            return (t.asking(requests), requests)
+        }
+        // Not before, because a task that is cancelled on the way leaves this to the next one.
+        _ = self.leavers.add(-leavers)
+        return requests
+    }
+
+    // The server has answered the oldest request. Returns whether it knows a channel now.
+    func answered(_ refusal: PubSubError?) -> Bool {
+        let isOn = self.table.withLock { t in
+            let isOn = t.tells(refusal)
+            return (t.answering(isRefused: refusal.isSome), isOn)
+        }
+        if refusal.isSome { _ = self.leavers.add(1) }
+        self.work.ring()
+        return isOn
+    }
+
+    func deliver(_ event: Event, to channel: String) {
+        let members = self.table.withLock { t in (t, (t.channels[channel] ?? Channel()).members) }
+        for member in members.values() { if member.isHere() { member.inbox.put(event) } }
+    }
+
+    func askForSign() {
+        self.table.withLock { t in (t.copy(needsSign: true), ()) }
+        self.work.ring()
+    }
+
+    func members() -> [Member] {
+        let channels = self.table.withLock { t in (t, t.channels) }
+        return channels.values().flatMap { channel in channel.members.values() }
+    }
+
+    // Ends every subscription that there is.
+    func failAll(_ error: PubSubError) {
+        for member in self.members() { member.inbox.fail(error) }
+        _ = self.leavers.add(1)
+    }
+
+    // Closes what `Line.release` cannot, which is a custom transport.
+    func closeIfUnused() {
+        let unused: Line? = self.table.withLock { t in
+            guard let line = t.line, line.holders.read() == 0 else { return (t, nil) }
+            return (t.withoutLine(), .some(line))
+        }
+        if let line = unused { line.stream.close() }
+    }
+}
+
+impl Table {
+    func names() -> [String] { self.channels.keys() }
+
+    func withoutLine() -> Table {
+        self.copy(
+            channels: self.channels.mapValues { channel in channel.copy(phase: .off) },
+            line: nil, asked: collections.Deque<Request>(), needsSign: false)
+    }
+
+    func withoutLeavers() -> Table {
+        self.copy(channels: self.channels.mapValues { channel in channel.withoutLeavers() }, due: self.names())
+    }
+
+    func joining(_ member: Member, _ name: String) -> Table {
+        var channels = self.channels
+        channels[name] = (channels[name] ?? Channel()).adding(member, self.nextId)
+        return self.copy(channels: channels, due: self.due.appending(name), nextId: self.nextId + 1)
+    }
+
+    // The requests that are needed now, in the order in which they have to be written. A channel
+    // with a request on its way becomes due again with the answer.
+    func needed() -> [Request] {
+        var requests: [Request] = if self.needsSign { [.sign] } else { [] }
+        for name in Set.from(self.due) {
+            guard let channel = self.channels[name] else { continue }
+            if channel.phase == .off && !channel.members.isEmpty { requests = requests.appending(.listen(name)) }
+            if channel.phase == .on && channel.members.isEmpty { requests = requests.appending(.stop(name)) }
+        }
+        return requests
+    }
+
+    // The same table after these requests of `needed`.
+    func asking(_ requests: [Request]) -> Table {
+        var channels = self.channels
+        for name in self.due {
+            if let channel = channels[name], channel.phase == .off && channel.members.isEmpty { channels = channels.removing(name) }
+        }
+        for request in requests {
+            match request {
+                case let .listen(name) => { channels[name] = (channels[name] ?? Channel()).copy(phase: .starting) }
+                case let .stop(name) => { channels[name] = (channels[name] ?? Channel()).copy(phase: .stopping) }
+                case .sign => {}
+            }
+        }
+        return self.copy(channels: channels, due: [], asked: self.asked.appending(contentsOf: requests), needsSign: false)
+    }
+
+    // Tells the subscribers who wait for this answer to the oldest request. Returns whether they
+    // listen from now on.
+    func tells(_ refusal: PubSubError?) -> Bool {
+        guard case let .some(.listen(name)) = self.asked.first else { return false }
+        for member in (self.channels[name] ?? Channel()).members.values() {
+            if let error = refusal {
+                member.inbox.fail(error)
+            } else {
+                member.inbox.listens()
+            }
+        }
+        return refusal.isNone
+    }
+
+    // The same table after the answer to the oldest request.
+    func answering(isRefused: Bool) -> Table {
+        var channels = self.channels
+        var due = self.due
+        match self.asked.first {
+            case let .some(.listen(name)) => {
+                channels[name] = (channels[name] ?? Channel()).copy(phase: if isRefused { .off } else { .on })
+                due = due.appending(name)
+            }
+            case let .some(.stop(name)) => {
+                channels[name] = (channels[name] ?? Channel()).copy(phase: .off)
+                due = due.appending(name)
+            }
+            case _ => {}
+        }
+        return self.copy(channels: channels, due: due, asked: self.asked.removingFirst())
+    }
+}

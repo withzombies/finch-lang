@@ -1,0 +1,145 @@
+@Test import strings
+@Test import testing
+
+// What waits for one loop, and what is dropped.
+
+func text(_ size: Int) -> String { strings.repeatString("x", count: size) }
+
+func waiting(_ events: [Event]) -> Waiting { events.reduce(Waiting()) { waiting, event in waiting.adding(event) } }
+
+func texts(_ count: Int) -> [Event] { (0..<count).stream().toArray().map { n in Event.message(f"{n}") } }
+
+@Test
+func theLastMessageThatFitsStaysAndTheNextOneDropsAll() {
+    let full = waiting([.refresh(.started)]).removingFirst()
+    let most = texts(waitingMessages).reduce(full) { w, event in w.adding(event) }
+    #expect(most.events.count == waitingMessages && most.events.first == .some(.message("0")))
+    let over = most.adding(.message("next"))
+    #expect(over.events.toArray() == [.refresh(.tooSlow), .message("next")] && over.bytes == 4)
+}
+
+@Test
+func bytesCountToo() {
+    let half = waitingBytes / 2
+    let most = waiting([.message(text(half)), .message(text(half))])
+    #expect(most.events.count == 2 && most.bytes == waitingBytes)
+    #expect(most.adding(.message("")).events.count == 3)
+    #expect(most.adding(.message("a")).events.toArray() == [.refresh(.tooSlow), .message("a")])
+    #expect(most.removingFirst().bytes == half)
+}
+
+// Redis allows such a message.
+@Test
+func aMessageAboveTheLimitWaitsAlone() {
+    let large = Event.message(text(waitingBytes + 1))
+    #expect(waiting([large]).events.toArray() == [large])
+    #expect(waiting([.message("a"), large]).events.toArray() == [.refresh(.tooSlow), large])
+    #expect(waiting([large, .message("b")]).events.toArray() == [.refresh(.tooSlow), .message("b")])
+}
+
+@Test
+func theFirstEventIsAlwaysTheStart() {
+    let slow = texts(3 * waitingMessages).reduce(waiting([.refresh(.started)])) { w, event in w.adding(event) }
+    #expect(slow.events.first == .some(.refresh(.started)))
+    #expect(slow.events.count <= waitingMessages)
+}
+
+@Test
+func aGapKeepsWhatArrivedBeforeAndIsSaidOnce() {
+    let events = waiting([.message("a"), .refresh(.reconnected), .refresh(.notText), .refresh(.reconnected), .message("b")]).events
+    #expect(events.toArray() == [.message("a"), .refresh(.reconnected), .message("b")])
+}
+
+@Test
+func aGapThatDoesNotFitDropsTheRest() {
+    let full = waiting(texts(waitingMessages)).adding(.refresh(.reconnected))
+    #expect(full.events.toArray() == [.refresh(.tooSlow)] && full.bytes == 0)
+}
+
+@Test
+func aRingCountsForTheNextWait() {
+    let bell = Bell()
+    bell.ring()
+    bell.ring()
+    bell.wait()
+    let waited = tasks.withTimeout(time.Duration.milliseconds(5)) { () -> Result<Void, Never> in .ok(bell.wait()) }
+    #expect(waited == .err(.expired))
+    // The sleeper of the wait above is gone, and its bell still works.
+    bell.ring()
+    par let done = bell.wait()
+    bell.ring()
+    done
+}
+
+@Test
+func theErrorComesAfterWhatArrivedBefore() {
+    let inbox = Inbox()
+    inbox.listens()
+    inbox.put(.message("a"))
+    inbox.fail(.closed)
+    inbox.fail(.connection("later"))
+    let all = Messages<PubSubError>(inbox: inbox, mapError: { e in e })
+    var seen: [Result<Event, PubSubError>] = []
+    for event in all { seen = seen.appending(event) }
+    #expect(seen == [.ok(.refresh(.started)), .ok(.message("a")), .err(.closed)])
+}
+
+@Test
+func memoryChannelsForgetWhoLeft() {
+    let channels = InMemoryChannels()
+    for isCancelled in [false, true] {
+        let stop = tasks.Cancellation()
+        let left: Result<Int, CancellationError<PubSubError>> = tasks.withCancellation(stop) {
+            channels.withMessages(from: "a") { events in
+                #expect(channels.subscriberCount(of: "a") == 1)
+                if isCancelled { stop.cancel() }
+                for event in events { _ = event?; if !isCancelled { break } }
+                return .ok(1)
+            }
+        }
+        #expect(left == if isCancelled { .err(.cancelled) } else { .ok(1) })
+        #expect(channels.subscriberCount(of: "a") == 0)
+    }
+    _ = channels.withMessages(from: "a") { _ in .ok(()) }
+    #expect(channels.subscribers.read().isEmpty)
+}
+
+@Test
+func bytesThatAreNotTextAreARefresh() {
+    let channels = InMemoryChannels()
+    let seen: Result<[Event], PubSubError> = channels.withMessages(from: "a") { events in
+        var seen: [Event] = []
+        for event in events {
+            seen = seen.appending(event?)
+            if seen.count == 1 { channels.publish("a", bytes: [104, 105]); channels.publish("a", bytes: [255]) }
+            if seen.count == 3 { break }
+        }
+        return .ok(seen)
+    }
+    #expect(seen == .ok([.refresh(.started), .message("hi"), .refresh(.notText)]))
+}
+
+// Every message goes through this, and a copy would take as long as the queue.
+@Test
+func aMessageWaitsWithoutACopyOfTheOthers() {
+    let inbox = Inbox()
+    for event in texts(200) { inbox.put(event) }
+    testing.expectInPlace {
+        inbox.put(.message("next"))
+        _ = inbox.next()
+    }
+}
+
+// So many subscribers can come and go.
+@Test
+func theTableChangesInPlace() {
+    let hub = Hub(limits: Limits())
+    for n in 0..<200 { hub.join(Member(), f"c{n}") }
+    let sent = hub.requests()
+    testing.expectInPlace {
+        hub.join(Member(), "c7")
+        _ = hub.requests()
+        for _ in 0..<50 { _ = hub.answered(nil) }
+    }
+    #expect(sent.count == 200)
+}

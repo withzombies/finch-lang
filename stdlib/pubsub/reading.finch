@@ -1,0 +1,280 @@
+// Read and write the connection that all subscribers of a pool share. The child tasks of the
+// subscribers take turns, and each turn has one task that reads and one that writes.
+//
+// ```finch
+// import pubsub
+//
+// // One call says how a server asks for the messages of a channel. The reader does the rest.
+// func isAsked<S: pubsub.ChannelServer>(_ server: S, for channel: String) -> Bool {
+//     server.problem(withChannel: channel).isNone && !server.listenRequest(channel).isEmpty
+// }
+// ```
+
+// A connection that listens. Those who read it or wait for their turn hold it, and the last one
+// closes it, also when it is cancelled. A server must not go on sending to a connection that
+// nobody reads.
+class Line {
+    let stream: connections.WireStream
+    let holders: Atomic<Int> = Atomic(1)
+    // Above 0 while the reader has messages that not every subscriber has.
+    let delivering: Atomic<Int> = Atomic(0)
+}
+
+impl Line {
+    func isAlive() -> Bool { self.holders.read() > 0 && !self.stream.isClosed() }
+
+    // Only under the lock of the table. False if the last holder has let go.
+    func hold() -> Bool {
+        if self.holders.add(1) > 1 && !self.stream.isClosed() { return true }
+        _ = self.holders.add(-1)
+        return false
+    }
+
+    // Runs in cleanup.
+    func release() { if self.holders.add(-1) == 0 { self.stream.discard() } }
+}
+
+// How a reader stopped.
+enum Stop: Equatable, Debug {
+    // Because it was asked to. The connection works.
+    case asked
+    // The connection is lost. The text says how, for the error if there is no other one.
+    case lost(String)
+}
+
+// What one reader knows about the time without a connection that works.
+class Outage {
+    var since: time.Duration = time.elapsed()
+    // The next one between two tries.
+    var pause: time.Duration
+    var reason: PubSubError = .connection("no connection yet")
+    var hasTried: Bool = false
+    // Whether the server has confirmed a channel on the connection of now.
+    var isOver: Bool = false
+}
+
+impl Hub {
+    // Runs in a child task as long as the subscriber stays.
+    func serve<S: ChannelServer>(_ member: Member, _ channel: String, _ server: S, within limit: time.Duration) {
+        scoped {
+            self.join(member, channel)
+            self.work.ring()
+            while !member.isOver() {
+                // Before `hold`, so that no new connection comes in between unseen.
+                let turn = member.takesTurn()
+                if member.isOver() { break }
+                scoped(acquire: { self.hold() }) { line in
+                    let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(turn.interrupted) {
+                        () -> Result<Void, Never> in
+                        self.reading.withPermit { if turn.begin() { self.read(member, line, server, within: limit) } }
+                        return .ok(())
+                    }
+                } onExit: { line in if let line = line { line.release() } }
+            }
+        } onExit: {
+            _ = member.inbox.gone.add(1)
+            _ = self.leavers.add(1)
+        }
+        // After a cancellation the reader finds out at the next sign of life.
+        self.work.ring()
+        self.closeIfUnused()
+    }
+
+    // Reads for everybody until this subscriber leaves. `line` is the connection that it holds.
+    func read<S: ChannelServer>(_ member: Member, _ line: Line?, _ server: S, within limit: time.Duration) {
+        let outage = Outage(pause: self.limits.shortPause)
+        if let line = line {
+            outage.isOver = true
+            if self.use(line, member, server, outage) { return }
+        }
+        while !member.isOver() {
+            match self.open(server, member, outage, within: limit) {
+                case let .err(error) => {
+                    self.failAll(error)
+                    return
+                }
+                case .ok(nil) => { return }
+                case let .ok(.some(stream)) => {
+                    let isDone = scoped(acquire: { self.publish(stream) }) { line in
+                        guard let line = line else {
+                            stream.close()
+                            self.failAll(.closed)
+                            return true
+                        }
+                        // The others have to hold this one too.
+                        for other in self.members() { other.interruptTurn() }
+                        return self.use(line, member, server, outage)
+                    } onExit: { line in if let line = line { line.release() } }
+                    if isDone { return }
+                }
+            }
+        }
+    }
+
+    // Returns true if the subscriber leaves, and false if the connection is lost.
+    func use<S: ChannelServer>(_ line: Line, _ member: Member, _ server: S, _ outage: Outage) -> Bool {
+        let start = time.elapsed()
+        // The reader before was cancelled with messages in its hands. Nobody knows who has them.
+        var stop = if line.delivering.read() > 0 {
+            Stop.lost("a reader was cancelled")
+        } else {
+            Stop.asked
+        }
+        if stop == .asked {
+            let mayWrite = tasks.Cancellation()
+            let hasWritten = tasks.Cancellation()
+            stop = withScope { scope in
+                scope.spawn {
+                    self.write(line, server, until: mayWrite)
+                    hasWritten.cancel()
+                }
+                let stop = self.listen(line, server, outage, until: member.leaving)
+                if stop != .asked { line.stream.close() }
+                mayWrite.cancel()
+                self.work.ring()
+                // A server that nobody reads may stop reading too, and then the writer waits for ever.
+                return if stop == .asked {
+                    self.listen(line, server, outage, until: hasWritten)
+                } else {
+                    stop
+                }
+            }
+        }
+        if case let .lost(reason) = stop {
+            self.retire(line)
+            outage.reason = .connection(reason)
+            let now = time.elapsed()
+            if outage.isOver { outage.since = now }
+            // One that breaks at once would otherwise be opened again without end.
+            if now.subtractingClamped(start) > self.limits.longPause { outage.pause = self.limits.shortPause }
+            outage.isOver = false
+            return false
+        }
+        // One of the others has to hold the connection before this one lets go.
+        while line.holders.read() == 1 && !line.stream.isClosed() && self.members().contains(where: { other in other.isHere() && !other.isOver() }) {
+            tasks.yieldNow()
+        }
+        return true
+    }
+
+    func write<S: ChannelServer>(_ line: Line, _ server: S, until end: tasks.Cancellation) {
+        while !end.isCancelled() {
+            // Closes the connection if this is cancelled halfway. The table then counts on answers
+            // to requests that the server may not have.
+            line.stream.exchange { stream in
+                var message: [UInt8] = []
+                for request in self.requests() {
+                    message = message.appending(contentsOf: match request {
+                        case let .listen(channel) => server.listenRequest(channel)
+                        case let .stop(channel) => server.stopRequest(channel)
+                        case .sign => server.signRequest()
+                    })
+                }
+                if stream.writeAll(message).isErr { stream.close() }
+            }
+            self.work.wait()
+        }
+    }
+
+    func listen<S: ChannelServer>(_ line: Line, _ server: S, _ outage: Outage, until end: tasks.Cancellation) -> Stop {
+        let parse = server.messageParser()
+        while true {
+            let (arrived, problem) = line.stream.consume { bytes, start in
+                let (size, arrived, problem) = allArrived(bytes, start, parse)
+                // From here on the connection does not have them any more.
+                if !arrived.isEmpty { _ = line.delivering.add(1) }
+                return (size, (arrived, problem))
+            }
+            for one in arrived {
+                match one {
+                    case let .message(channel, text, _) => self.deliver(eventOf(text), to: channel)
+                    case let .answer(refusal, _) => if self.answered(refusal) { outage.isOver = true }
+                    case _ => {}
+                }
+            }
+            if !arrived.isEmpty { _ = line.delivering.add(-1) }
+            if let problem = problem { return .lost(f"the server broke the protocol: {problem}") }
+            if self.leavers.read() > 0 { self.work.ring() }
+            if end.isCancelled() { return .asked }
+            if let lost = self.waitForMore(line, until: end) { return lost }
+        }
+        return .asked
+    }
+
+    // Returns nil when there are more bytes.
+    func waitForMore(_ line: Line, until end: tasks.Cancellation) -> Stop? {
+        let waited: Result<Result<Void, TimeoutError<IOError>>, CancellationError<Never>> = tasks.withCancellation(end) {
+            () -> Result<Result<Void, TimeoutError<IOError>>, Never> in
+            var waited = tasks.withTimeout(self.limits.silence) { line.stream.waitForMore() }
+            if case .err(.expired) = waited {
+                self.askForSign()
+                waited = tasks.withTimeout(self.limits.answer) { line.stream.waitForMore() }
+            }
+            return .ok(waited)
+        }
+        return match waited {
+            case .ok(.ok(_)) => nil
+            case .err(_) => .some(.asked)
+            case .ok(.err(.expired)) => .some(.lost("the server gave no sign of life"))
+            case let .ok(.err(.operation(error))) => .some(.lost(f"{error}"))
+        }
+    }
+
+    // Connects. If somebody has listened before, this tries again and again. Its error ends every
+    // subscription. Nil if the subscriber leaves.
+    func open<S: ChannelServer>(
+        _ server: S, _ member: Member, _ outage: Outage, within limit: time.Duration
+    ) -> Result<connections.WireStream?, PubSubError> {
+        while true {
+            let hadConnection = self.members()
+                .contains(where: { member in member.inbox.hasBegun() })
+            if hadConnection {
+                let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(member.leaving) { .ok(tasks.sleep(outage.pause)) }
+                outage.pause = shorter(outage.pause.scaled(by: 2), self.limits.longPause)
+            } else if outage.hasTried {
+                return .err(outage.reason)
+            }
+            outage.hasTried = true
+            let left = limit.subtractingClamped(time.elapsed().subtractingClamped(outage.since))
+            if member.isOver() { return .ok(nil) }
+            if left.isZero() { return .err(outage.reason) }
+            let opened = tasks.withTimeout(left) {
+                tasks.withCancellation(member.leaving) { server.openForMessages() }
+            }
+            match opened {
+                case let .ok(stream) => { return .ok(.some(stream)) }
+                case let .err(.operation(.operation(.connection(text)))) => { outage.reason = .connection(text) }
+                case let .err(.operation(.operation(error))) => { return .err(error) }
+                case .err(.operation(.cancelled)) => { return .ok(nil) }
+                case .err(.expired) => {
+                    outage.reason = .connection(f"the server did not finish opening a connection within {limit.asMilliseconds()} ms")
+                }
+            }
+        }
+        return .err(outage.reason)
+    }
+}
+
+// Private helpers
+
+func shorter(_ a: time.Duration, _ b: time.Duration) -> time.Duration { if a > b { b } else { a } }
+
+// Everything whole at the front of the bytes: how many bytes that is, what it is, and what is
+// wrong with the next one.
+func allArrived(_ bytes: [UInt8], _ start: Int, _ parse: ([UInt8], Int) -> Arrived) -> (Int, [Arrived], String?) {
+    var found: [Arrived] = []
+    var at = start
+    while at < bytes.count {
+        let one = parse(bytes, at)
+        match one {
+            case let .message(_, _, end) | let .answer(_, end) => {
+                found = found.appending(one)
+                at = end
+            }
+            case let .other(end) => { at = end }
+            case .incomplete => { break }
+            case let .invalid(problem) => { return (at - start, found, .some(problem)) }
+        }
+    }
+    return (at - start, found, nil)
+}

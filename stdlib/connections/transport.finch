@@ -167,9 +167,11 @@ impl WireStream {
         return .some(.other("this block only reads the reply; use withTurn to send more"))
     }
 
-    // Cleanup cannot call a custom transport, so that one stays open until the
-    // next `close` or its last reference goes away.
-    func discard() {
+    /// Closes the stream at once and without a farewell. Unlike `close` this may run in cleanup.
+    ///
+    /// Cleanup cannot call a custom transport, so that one stays open until the next `close` or
+    /// until its last reference goes away.
+    pub func discard() {
         _ = self.pending.closed.add(1)
         match self.innermost() {
             case let .tcp(socket) => socket.close()

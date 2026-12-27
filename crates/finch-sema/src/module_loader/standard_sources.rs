@@ -446,6 +446,18 @@ standard_modules! {
         "connections/tls_tests",
         "connections/url_tests",
     ],
+    "pubsub" => STD_PUBSUB [
+        "pubsub/pubsub",
+        "pubsub/inbox",
+        "pubsub/server",
+        "pubsub/channels",
+        "pubsub/reading",
+        "pubsub/memory",
+        "pubsub/inbox_tests",
+        "pubsub/feed_tests",
+        "pubsub/channels_tests",
+        "pubsub/churn_tests",
+    ],
     "sql" => STD_SQL [
         "sql/sql",
         "sql/violation",

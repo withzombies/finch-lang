@@ -1,0 +1,130 @@
+// Subscribers that are cancelled at any moment.
+
+@Test
+func whoeverIsCancelledTheOthersMissNothingSilently() {
+    withFeed { feed, channels in
+        let isDone = tasks.Cancellation()
+        let listens: Atomic<Int> = Atomic(0)
+        let cancelled: Atomic<Int> = Atomic(0)
+        withScope { scope in
+            for part in 0..<6 {
+                scope.spawn {
+                    var round = part
+                    while !isDone.isCancelled() {
+                        round += 1
+                        let stop = tasks.Cancellation()
+                        withScope { scope in
+                            scope.spawn {
+                                for _ in 0..<round * 7 % 60 { tasks.yieldNow() }
+                                stop.cancel()
+                            }
+                            let ended: Result<Int, CancellationError<PubSubError>> = tasks.withCancellation(stop) {
+                                channels.events(feed, f"c{round % 3}") { events in
+                                    for event in events { _ = event? }
+                                    return .ok(1)
+                                }
+                            }
+                            if ended == .err(.cancelled) { _ = cancelled.add(1) }
+                        }
+                    }
+                }
+            }
+            scope.spawn {
+                until("somebody listens") { listens.read() > 0 }
+                for n in 0..<2000 {
+                    feed.publish("c0", f"{n}")
+                    tasks.yieldNow()
+                }
+                // The last ones can fall into a gap.
+                until("the last message") {
+                    feed.publish("c0", "2000")
+                    return isDone.isCancelled()
+                }
+            }
+            let followed = channels.events(feed, "c0") { events in
+                follow(events, to: 2000) { _ in _ = listens.add(1) }
+            }
+            isDone.cancel()
+            if case let .err(error) = followed { testing.fail(f"{error}") }
+        }
+        #expect(cancelled.read() > 0)
+    }
+}
+
+// At each step of a subscription, by the number of times that another task ran.
+@Test
+func theOnlyListenerCanBeCancelledAtAnyMoment() {
+    withFeed { feed, channels in
+        for moment in 0..<200 {
+            let stop = tasks.Cancellation()
+            withScope { scope in
+                scope.spawn {
+                    for _ in 0..<moment { tasks.yieldNow() }
+                    stop.cancel()
+                }
+                let _: Result<Int, CancellationError<PubSubError>> = tasks.withCancellation(stop) {
+                    channels.events(feed, "birds") { events in for event in events { _ = event? }; return .ok(1) }
+                }
+            }
+            until("the connection ends") { feed.openConnections() == 0 }
+        }
+        #expect(channels.events(feed, "birds") { events in for event in events { return event }; return .err(.closed) } == .ok(.refresh(.started)))
+    }
+}
+
+@Test
+func aCancelledListenerIsUnsubscribedWhileOthersStay() {
+    withFeed { feed, channels in
+        let stop = tasks.Cancellation()
+        let result = channels.events(feed, "birds") { events in
+            for event in events {
+                match event? {
+                    case .refresh(_) => {
+                        let left: Result<Int, CancellationError<PubSubError>> = tasks.withCancellation(stop) {
+                            channels.events(feed, "fish") { events in
+                                for event in events { _ = event?; stop.cancel() }
+                                return .ok(1)
+                            }
+                        }
+                        #expect(left == .err(.cancelled))
+                        feed.publish("birds", "wren")
+                    }
+                    case .message(_) => {
+                        until("nobody listens to fish") { !feed.isListening(to: "fish") }
+                        return .ok(feed.isListening(to: "birds"))
+                    }
+                }
+            }
+            return .err(.closed)
+        }
+        #expect(result == .ok(true))
+        #expect(feed.count(of: "-fish") == 1 && feed.opened.read() == 1)
+    }
+}
+
+// Somebody can come back while the server still answers that nobody listens.
+@Test
+func comingAndGoingOnOneChannelKeepsOneConnection() {
+    withFeed { feed, channels in
+        let result = channels.events(feed, "home") { events in
+            for event in events {
+                _ = event?
+                withScope { scope in
+                    for _ in 0..<8 {
+                        scope.spawn {
+                            for _ in 0..<50 {
+                                let first = channels.events(feed, "door") { events in for event in events { return event }; return .err(.closed) }
+                                #expect(first == .ok(.refresh(.started)))
+                            }
+                        }
+                    }
+                }
+                break
+            }
+            until("nobody listens to door") { !feed.isListening(to: "door") }
+            return .ok(())
+        }
+        #expect(result == .ok(()))
+        #expect(feed.opened.read() == 1)
+    }
+}

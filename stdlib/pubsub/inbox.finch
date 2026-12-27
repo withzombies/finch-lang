@@ -1,0 +1,148 @@
+// The queue of one subscriber. Whoever brings a message never waits for the loop that reads it.
+//
+// ```finch
+// import pubsub
+//
+// // Nobody reads while these arrive, so the queue is dropped and says so.
+// func main() {
+//     let channels = pubsub.InMemoryChannels()
+//     let seen = channels.withMessages(from: "ticks") { events in
+//         var seen: [pubsub.Event] = []
+//         for event in events {
+//             seen = seen.appending(event?)
+//             if seen.count == 1 { for n in 0..<257 { channels.publish("ticks", f"{n}") } }
+//             if seen.count == 3 { break }
+//         }
+//         return .ok(seen)
+//     }
+//     assert(seen == .ok([.refresh(.started), .refresh(.tooSlow), .message("256")]))
+// }
+// ```
+
+// More than this does not wait for one loop.
+let waitingMessages = 256
+let waitingBytes = 1_048_576
+
+struct Waiting {
+    let events: collections.Deque<Event> = collections.Deque<Event>()
+    let bytes: Int = 0
+    let failure: PubSubError? = nil
+}
+
+impl Waiting {
+    func adding(_ event: Event) -> Waiting {
+        let isRefresh = if case .refresh(_) = event { true } else { false }
+        if isRefresh, case .some(.refresh(_)) = self.events.last {
+            // One load of the state is enough for both.
+            return self
+        }
+        let size = if case let .message(text) = event { text.utf8.count } else { 0 }
+        if self.events.isEmpty || (self.events.count < waitingMessages && self.bytes + size <= waitingBytes) {
+            return self.copy(events: self.events.appending(event), bytes: self.bytes + size)
+        }
+        // If the loop has to load its state anyway, that covers what is dropped here.
+        let why: Refresh = if case let .some(.refresh(why)) = self.events.first {
+            why
+        } else {
+            .tooSlow
+        }
+        let events: collections.Deque<Event> = if isRefresh {
+            [.refresh(why)]
+        } else {
+            [.refresh(why), event]
+        }
+        return self.copy(events: events, bytes: size)
+    }
+
+    func removingFirst() -> Waiting {
+        let size = if case let .some(.message(text)) = self.events.first {
+            text.utf8.count
+        } else {
+            0
+        }
+        return self.copy(events: self.events.removingFirst(), bytes: self.bytes - size)
+    }
+}
+
+class Inbox {
+    let waiting: Mutex<Waiting> = Mutex(Waiting())
+    let bell: Bell = Bell()
+    let begun: Atomic<Int> = Atomic(0)
+    // Above 0 once the subscriber is gone. Cleanup may not wait, so it only does this.
+    let gone: Atomic<Int> = Atomic(0)
+}
+
+impl Inbox {
+    func put(_ event: Event) {
+        self.waiting.withLock { waiting in (waiting.adding(event), ()) }
+        self.bell.ring()
+    }
+
+    // The server has confirmed that it sends the messages from here on.
+    func listens() { self.put(.refresh(if self.begun.fetchAdd(1) == 0 { .started } else { .reconnected })) }
+
+    // The loop still gets what arrived before.
+    func fail(_ error: PubSubError) {
+        self.waiting.withLock { waiting in (waiting.copy(failure: .some(waiting.failure ?? error)), ()) }
+        self.bell.ring()
+    }
+
+    func hasBegun() -> Bool { self.begun.read() > 0 }
+
+    func isGone() -> Bool { self.gone.read() > 0 }
+
+    func hasFailed() -> Bool { self.waiting.withLock { waiting in (waiting, waiting.failure.isSome) } }
+
+    // Waits for the first event, and leaves it there. Returns the error if there will be none.
+    func waitUntilBegun() -> PubSubError? {
+        while true {
+            let (isThere, failure) = self.waiting.withLock { w in (w, (!w.events.isEmpty, w.failure)) }
+            if isThere { return nil }
+            if failure.isSome { return failure }
+            self.bell.wait()
+        }
+        return nil
+    }
+
+    func next() -> Result<Event, PubSubError> {
+        while true {
+            let found: Result<Event, PubSubError>? = self.waiting.withLock { waiting in
+                let first: Result<Event, PubSubError>? = waiting.events.first.map { event in .ok(event) }
+                if first.isNone { return (waiting, waiting.failure.map { error in .err(error) }) }
+                return (waiting.removingFirst(), first)
+            }
+            if let found = found { return found }
+            self.bell.wait()
+        }
+        return .err(.closed)
+    }
+}
+
+// Wakes the one task that waits. A ring that nobody waits for counts for the next wait.
+class Bell {
+    let state: Mutex<Ringing> = Mutex(Ringing(hasRung: false, sleeper: nil))
+}
+
+struct Ringing {
+    let hasRung: Bool
+    let sleeper: tasks.Cancellation?
+}
+
+impl Bell {
+    func ring() {
+        let sleeper = self.state.withLock { state in (Ringing(hasRung: state.sleeper.isNone, sleeper: nil), state.sleeper) }
+        if let sleeper = sleeper { sleeper.cancel() }
+    }
+
+    func wait() {
+        let woken = tasks.Cancellation()
+        let hasRung = self.state.withLock { state in
+            (Ringing(hasRung: false, sleeper: if state.hasRung { nil } else { .some(woken) }), state.hasRung)
+        }
+        if hasRung { return }
+        let _: Result<Void, CancellationError<Never>> = tasks.withCancellation(woken) { () -> Result<Void, Never> in
+            while true { tasks.sleep(time.Duration.hours(1)) }
+            return .ok(())
+        }
+    }
+}

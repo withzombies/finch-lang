@@ -1,0 +1,82 @@
+// Channels without a server, to test a program that listens.
+//
+// ```finch
+// import pubsub
+//
+// // A lost connection has to lead to the same work as the start.
+// func main() {
+//     let channels = pubsub.InMemoryChannels()
+//     let loads = channels.withMessages(from: "sightings") { events in
+//         var loads = 0
+//         for event in events {
+//             if case .refresh(_) = event? { loads += 1 }
+//             if loads == 2 { break }
+//             channels.interrupt()
+//         }
+//         return .ok(loads)
+//     }
+//     assert(loads == .ok(2))
+// }
+// ```
+
+/// Channels in the memory of this process. Tasks can share them. They have the same queue for
+/// each subscriber as a real server's, with the same limits.
+pub class InMemoryChannels {
+    let subscribers: Mutex<[String: [Inbox]]>
+}
+
+impl InMemoryChannels {
+    /// Nobody listens yet.
+    pub init() { self.subscribers = Mutex([:]) }
+
+    /// Sends a message to everyone who listens to `channel` now.
+    pub func publish(_ channel: String, _ message: String) { self.send(channel, .message(message)) }
+
+    /// Does what a lost connection does. Everyone who listens gets `.refresh(.reconnected)`.
+    /// Messages of a real server can be lost before that, so leave out the `publish` of one.
+    pub func interrupt() {
+        for (_, inboxes) in self.subscribers.read() { for inbox in inboxes { inbox.listens() } }
+    }
+
+    /// How many subscriptions there are to `channel` now.
+    pub func subscriberCount(of channel: String) -> Int {
+        self.inboxes(of: channel).filter { inbox in !inbox.isGone() }.count
+    }
+
+    /// Sends bytes, as only Redis allows. If they are not UTF-8, the event is `.refresh(.notText)`.
+    pub func publish(_ channel: String, bytes message: [UInt8]) { self.send(channel, eventOf(String.fromUtf8(message))) }
+
+    func send(_ channel: String, _ event: Event) { for inbox in self.inboxes(of: channel) { inbox.put(event) } }
+
+    func inboxes(of channel: String) -> [Inbox] { self.subscribers.withLock { all in (all, all[channel] ?? []) } }
+}
+
+impl MessageSource for InMemoryChannels {
+    func withMessages<T, E>(
+        from channel: String, mapError: ((PubSubError) -> E) & Send, _ body: (Messages<E>) -> Result<T, E>
+    ) -> Result<T, E> {
+        let inbox = Inbox()
+        inbox.listens()
+        return scoped {
+            self.replace(channel) { others in others.appending(inbox) }
+            let result = body(Messages(inbox: inbox, mapError: mapError))
+            _ = inbox.gone.add(1)
+            self.replace(channel) { others in others }
+            return result
+        } onExit: { _ = inbox.gone.add(1) }
+    }
+}
+
+// Private helpers
+
+impl InMemoryChannels {
+    // Also removes those who were cancelled.
+    func replace(_ channel: String, _ change: ([Inbox]) -> [Inbox]) {
+        self.subscribers.withLock { all in
+            let left = change((all[channel] ?? []).filter { inbox in !inbox.isGone() })
+            return (if left.isEmpty { all.removing(channel) } else { all.inserting(left, forKey: channel) }, ())
+        }
+    }
+}
+
+func eventOf(_ text: String?) -> Event { if let text = text { .message(text) } else { .refresh(.notText) } }

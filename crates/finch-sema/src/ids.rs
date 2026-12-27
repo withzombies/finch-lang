@@ -180,6 +180,8 @@ impl ModuleId {
     pub const STD_PATH: Self = Self(45);
     /// Single-command argument splitting, quoting and joining.
     pub const STD_SHLEX: Self = Self(46);
+    /// Listening to the messages of a server.
+    pub const STD_PUBSUB: Self = Self(47);
     pub const STD_ARCHIVE: Self = Self(56);
     pub const STD_TAR: Self = Self(57);
     pub const STD_ZIP: Self = Self(58);

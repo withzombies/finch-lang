@@ -1,0 +1,130 @@
+// Listen to the messages of a server. The pools of PostgreSQL and Redis can do it, and
+// `InMemoryChannels` does it in tests.
+//
+// ```finch
+// import pubsub
+//
+// func firstNews<M: pubsub.MessageSource>(_ source: M) -> Result<String?, pubsub.PubSubError> {
+//     source.withMessages(from: "sightings") { events in
+//         for event in events {
+//             match event? {
+//                 // Load here what the program shows. Messages may be missing before this.
+//                 case .refresh(_) => {}
+//                 case let .message(text) => { return .ok(.some(text)) }
+//             }
+//         }
+//         return .ok(nil)
+//     }
+// }
+//
+// func main() {
+//     let channels = pubsub.InMemoryChannels()
+//     let news = channels.withMessages(from: "sightings") { events in
+//         for event in events {
+//             match event? {
+//                 case .refresh(_) => channels.publish("sightings", "a wren")
+//                 case let .message(text) => { return .ok(text) }
+//             }
+//         }
+//         return .ok("")
+//     }
+//     assert(news == .ok("a wren"))
+// }
+// ```
+
+import collections
+import connections
+import tasks
+import time
+
+/// Why a program has to load its state again. Each one means that you are listening now and
+/// that messages before this may be missing.
+pub enum Refresh: Equatable, Debug {
+    /// The server has confirmed that you listen. This is always the first event.
+    case started
+    /// The connection was lost, and there is a new one.
+    case reconnected
+    /// The loop was too slow. The messages that waited for it were dropped.
+    case tooSlow
+    /// A message was not UTF-8, which Redis allows.
+    case notText
+}
+
+/// What a loop over `Messages` receives.
+pub enum Event: Equatable, Debug {
+    /// Load the state now.
+    case refresh(Refresh)
+    /// The text of one message.
+    case message(String)
+}
+
+/// Why a program cannot listen, or not any longer.
+pub enum PubSubError: Equatable, Debug {
+    /// There was no connection within the limit of the pool.
+    case connection(String)
+    /// The server or the driver refused the login, the channel or its name.
+    case refused(String)
+    /// Listening cannot work here, and the text says what to do.
+    case unsupported(String)
+    /// The pool was closed.
+    case closed
+}
+
+impl Display for PubSubError {
+    func description() -> String {
+        match self {
+            case let .connection(text) => f"cannot listen, no connection: {text}"
+            case let .refused(text) => f"cannot listen, refused: {text}"
+            case let .unsupported(text) => f"cannot listen here: {text}"
+            case .closed => "cannot listen: the pool was closed"
+        }
+    }
+}
+
+/// Something that a program can listen to. Write a function for any `MessageSource` to test it
+/// with `InMemoryChannels`.
+pub trait MessageSource: Send {
+    /// Listens to one channel, which has exactly this name, while `body` runs. The first event is
+    /// `.refresh(.started)`, once the server has confirmed. If that fails, `body` does not run.
+    ///
+    /// Between two `.refresh` events the loop gets every message once, in the order of the
+    /// server. It ends by `break`, or with one last `.err`. `mapError` makes an error of `body`'s type.
+    func withMessages<T, E>(
+        from channel: String, mapError: ((PubSubError) -> E) & Send, _ body: (Messages<E>) -> Result<T, E>
+    ) -> Result<T, E>
+
+    /// Listens to one channel while `body` runs, which fails with `PubSubError`.
+    func withMessages<T>(
+        from channel: String, _ body: (Messages<PubSubError>) -> Result<T, PubSubError>
+    ) -> Result<T, PubSubError> { self.withMessages(from: channel, mapError: { e in e }, body) }
+}
+
+/// The events of one subscription. A `for` loop waits for the next one.
+pub class Messages<E> {
+    let inbox: Inbox
+    let mapError: ((PubSubError) -> E) & Send
+}
+
+/// The position in `Messages`.
+pub class MessageCursor<E> {
+    let inbox: Inbox
+    let mapError: ((PubSubError) -> E) & Send
+    var isOver: Bool = false
+}
+
+impl<E> Iterable for Messages<E> {
+    func cursor(in scope: Scope) -> MessageCursor<E> { MessageCursor(inbox: self.inbox, mapError: self.mapError) }
+}
+
+impl<E> Cursor for MessageCursor<E> {
+    func next() -> Result<Event, E>? {
+        if self.isOver { return nil }
+        match self.inbox.next() {
+            case let .ok(event) => { return .some(.ok(event)) }
+            case let .err(error) => {
+                self.isOver = true
+                return .some(.err(self.mapError(error)))
+            }
+        }
+    }
+}

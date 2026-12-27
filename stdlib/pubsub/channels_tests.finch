@@ -1,0 +1,245 @@
+// Many subscribers on one connection: what they hear, and what is left when they go.
+
+@Test
+func aListenerHearsFromTheStartAndLeavesNothingBehind() {
+    withFeed { feed, channels in
+        let seen = channels.events(feed, "birds") { events in
+            var seen: [Event] = []
+            for event in events {
+                seen = seen.appending(event?)
+                if seen.count == 1 { feed.publish("birds", "wren"); feed.publish("fish", "eel"); feed.publish("birds", "robin") }
+                if seen.count == 3 { break }
+            }
+            return .ok(seen)
+        }
+        #expect(seen == .ok([.refresh(.started), .message("wren"), .message("robin")]))
+        until("the connection ends") { feed.openConnections() == 0 }
+        #expect(feed.opened.read() == 1)
+        // The next one opens another connection, and that is a start for it.
+        #expect(channels.events(feed, "birds") { events in for event in events { return event }; return .err(.closed) } == .ok(.refresh(.started)))
+        #expect(feed.opened.read() == 2)
+    }
+}
+
+@Test
+func manyListenersShareOneConnectionAndAllHearEverything() {
+    for count in [1, 8, 500] {
+        withFeed { feed, channels in
+            let ready: Atomic<Int> = Atomic(0)
+            let right: Atomic<Int> = Atomic(0)
+            withScope { scope in
+                for n in 0..<count {
+                    scope.spawn {
+                        // Some share a channel and some do not.
+                        let refreshes = channels.events(feed, f"c{n % 7}") { events in follow(events, to: 99) { _ in _ = ready.add(1) } }
+                        if refreshes == .ok(1) {
+                            _ = right.add(1)
+                        } else {
+                            print(f"{n}: {refreshes!r}")
+                        }
+                    }
+                }
+                until("everybody listens") { ready.read() == count }
+                for n in 0..<100 { for c in 0..<7 { feed.publish(f"c{c}", f"{n}") } }
+            }
+            #expect(right.read() == count)
+            #expect(feed.opened.read() == 1)
+            #expect(feed.count(of: "+c0") == 1)
+        }
+    }
+}
+
+// Each one that leaves may be the one that reads.
+@Test
+func leavingCostsTheOthersNothing() {
+    withFeed { feed, channels in
+        let ready: Atomic<Int> = Atomic(0)
+        let gone: Atomic<Int> = Atomic(0)
+        withScope { scope in
+            for n in 0..<50 {
+                scope.spawn {
+                    let refreshes = channels.events(feed, "birds") { events in follow(events, to: n) { _ in _ = ready.add(1) } }
+                    #expect(refreshes == .ok(1))
+                    _ = gone.add(1)
+                }
+            }
+            until("everybody listens") { ready.read() == 50 }
+            for n in 0..<50 {
+                feed.publish("birds", f"{n}")
+                until("one more left") { gone.read() == n + 1 }
+            }
+        }
+        #expect(feed.opened.read() == 1)
+    }
+}
+
+@Test
+func aSlowLoopHoldsUpNobodyAndLearnsOfItsLoss() {
+    withFeed { feed, channels in
+        let ready: Atomic<Int> = Atomic(0)
+        let quickIsDone = tasks.Cancellation()
+        withScope { scope in
+            scope.spawn {
+                let slow = channels.events(feed, "birds") { events in
+                    var seen: [Event] = []
+                    for event in events {
+                        let event = event?
+                        if case .refresh(_) = event { seen = seen.appending(event) }
+                        if event == .refresh(.started) {
+                            _ = ready.add(1)
+                            until("the quick one is done") { quickIsDone.isCancelled() }
+                        }
+                        if event == .message("2000") { return .ok(seen) }
+                    }
+                    return .err(.closed)
+                }
+                #expect(slow == .ok([.refresh(.started), .refresh(.tooSlow)]))
+            }
+            scope.spawn {
+                let quick = channels.events(feed, "birds") { events in follow(events, to: 2000) { _ in _ = ready.add(1) } }
+                #expect(quick.isOk)
+                quickIsDone.cancel()
+            }
+            until("both listen") { ready.read() == 2 }
+            for n in 0...2000 {
+                feed.publish("birds", f"{n}")
+                // The quick one is quick, not unlimited.
+                if n % 100 == 99 { tasks.sleep(time.Duration.milliseconds(2)) }
+            }
+        }
+        #expect(feed.opened.read() == 1)
+    }
+}
+
+// The server hangs up after every possible number of bytes, also in the middle of an answer.
+@Test
+func aCutAnywhereIsFollowedByARefresh() {
+    for size in 1...43 {
+        withFeed(cutAfter: size) { feed, channels in
+            let result = channels.events(feed, "b") { events in
+                follow(events, to: 9) { _ in for n in 0..<10 { feed.publish("b", f"{n}") } }
+            }
+            // "ok" has three bytes with its line end, and each message has four.
+            if size < 3 {
+                #expect(match result { case .err(.connection(_)) => true case _ => false })
+                #expect(feed.opened.read() == 1)
+            } else {
+                let connections = if size < 43 { 2 } else { 1 }
+                #expect(result == .ok(connections))
+                #expect(feed.opened.read() == connections)
+            }
+        }
+    }
+}
+
+@Test
+func aCutTellsEverybodyOnEveryChannel() {
+    withFeed { feed, channels in
+        let ready: Atomic<Int> = Atomic(0)
+        let again: Atomic<Int> = Atomic(0)
+        withScope { scope in
+            for n in 0..<60 {
+                scope.spawn {
+                    let refreshes = channels.events(feed, f"c{n}") { events in
+                        follow(events, to: 0) { why in _ = (if why == .started { ready } else { again }).add(1) }
+                    }
+                    #expect(refreshes == .ok(2))
+                }
+            }
+            until("everybody listens") { ready.read() == 60 }
+            feed.cut()
+            until("everybody listens again") { again.read() == 60 }
+            for n in 0..<60 { feed.publish(f"c{n}", "0") }
+        }
+        #expect(feed.opened.read() == 2)
+    }
+}
+
+@Test
+func aSilentServerIsLost() {
+    let short = Limits(silence: time.Duration.milliseconds(20), answer: time.Duration.milliseconds(200))
+    withFeed(short) { feed, channels in
+        let refreshes = channels.events(feed, "birds") { events in
+            follow(events, to: 1) { why in
+                if why == .started {
+                    // It answers, so the connection stays.
+                    until("a sign of life") { feed.count(of: "?") >= 3 }
+                    #expect(feed.opened.read() == 1)
+                    _ = feed.isSilent.add(1)
+                    until("another connection") { feed.opened.read() == 2 }
+                    _ = feed.isSilent.add(-1)
+                    feed.cut()
+                } else {
+                    feed.publish("birds", "1")
+                }
+            }
+        }
+        #expect(match refreshes { case let .ok(n) => n >= 2 case _ => false })
+    }
+}
+
+@Test
+func aRefusedChannelEndsOnlyItsOwnListeners() {
+    withFeed { feed, channels in
+        let result = channels.events(feed, "birds") { events in
+            for event in events {
+                _ = event?
+                let refused = channels.events(feed, "secret") { _ in .ok("heard") }
+                #expect(refused == .err(.refused("not yours")))
+                #expect(channels.events(feed, "") { _ in .ok(1) } == .err(.refused("no name")))
+                break
+            }
+            feed.publish("birds", "wren")
+            for event in events { return event }
+            return .err(.closed)
+        }
+        #expect(result == .ok(.message("wren")))
+        #expect(feed.opened.read() == 1)
+    }
+}
+
+@Test
+func aServerThatIsGoneEndsTheLoopAfterTheLimit() {
+    let feed = Feed()
+    let channels = Channels.create()
+    let server = FeedServer(feed: feed)
+    // Nobody has listened yet, so this is one try and no wait.
+    let first = channels.listen(to: "a", server, within: time.Duration.hours(1), mapError: { e in e }) { _ in .ok(1) }
+    #expect(first == .err(.connection("connection refused: feed")))
+    feed.network.listen("feed").use { listener in
+        par let served = feed.run(listener)
+        let seen = channels.listen(to: "a", server, within: time.Duration.milliseconds(150), mapError: { e in e }) { events in
+            var seen: [Result<Event, PubSubError>] = []
+            for event in events {
+                seen = seen.appending(event)
+                listener.close()
+                feed.cut()
+            }
+            return .ok(seen)
+        }
+        #expect(seen == .ok([.ok(.refresh(.started)), .err(.connection("connection refused: feed"))]))
+        served
+    }
+}
+
+@Test
+func closingEndsEverySubscriptionAlsoOnAnotherServer() {
+    withFeed { feed, channels in
+        let direct = channels.apart()
+        let ready: Atomic<Int> = Atomic(0)
+        withScope { scope in
+            for one in [channels, direct, direct] {
+                scope.spawn {
+                    let ended = one.events(feed, "birds") { events in follow(events, to: 1) { _ in _ = ready.add(1) } }
+                    #expect(ended == .err(.closed))
+                }
+            }
+            until("everybody listens") { ready.read() == 3 }
+            #expect(feed.opened.read() == 2)
+            channels.close()
+        }
+        #expect(channels.events(feed, "birds") { _ in .ok(1) } == .err(.closed))
+        #expect(channels.apart().events(feed, "birds") { _ in .ok(1) } == .err(.closed))
+        #expect(feed.opened.read() == 2)
+    }
+}

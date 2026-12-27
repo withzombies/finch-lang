@@ -95,6 +95,9 @@ impl<D: Driver & Send> Pool<D> {
         return self.copy(checks: self.checks.copy(openLimit: limit))
     }
 
+    /// How long opening a connection may take.
+    pub func openLimit() -> time.Duration { self.checks.openLimit }
+
     /// The same pool, but its calls replace a connection that was opened longer ago. The
     /// pool looks when it lends a connection, never in the background.
     pub func replacingAfter(_ age: time.Duration) -> Pool<D> {
