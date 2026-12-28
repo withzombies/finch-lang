@@ -267,3 +267,20 @@ func durationDecodeRejectsInvalidStoredValues() {
     let back: Result<Duration, JsonError> = json.decode(json.encode(longest).unwrapOr(""))
     #expect(back == .ok(longest))
 }
+
+@Test(arguments: [
+    ("{\"millis\":0}", 0),
+    ("{\"millis\":9223372036854775807}", Int.max),
+    ("{\"millis\":-1}", -1),
+    ("{\"millis\":\"1\"}", -1),
+    ("{}", -1),
+    ("5", -1),
+])
+func durationIsReadOnlyIfItIsNotNegative(_ text: String, _ expected: Int) {
+    let read: Result<Duration, JsonError> = json.decode(text)
+    #expect(read.ok().map { span in span.asMilliseconds() } == (if expected < 0 {
+        nil
+    } else {
+        .some(expected)
+    }))
+}
