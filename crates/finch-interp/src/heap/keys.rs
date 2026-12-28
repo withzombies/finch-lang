@@ -171,10 +171,8 @@ impl Lookup {
                 ),
             ),
             (RT_SET_CONTAINS, []) => (false, Action::Contains),
-            (RT_DICT_INSERT, [value] | [value, Value::Null]) => {
-                (true, Action::Insert(Some(value.clone())))
-            }
-            (RT_SET_INSERT, [] | [Value::Null]) => (false, Action::Insert(None)),
+            (RT_DICT_INSERT, [value]) => (true, Action::Insert(Some(value.clone()))),
+            (RT_SET_INSERT, []) => (false, Action::Insert(None)),
             (RT_DICT_REMOVE | RT_SET_REMOVE, []) => (name == RT_DICT_REMOVE, Action::Remove),
             _ => return Ok(None),
         };
