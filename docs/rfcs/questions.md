@@ -6,8 +6,6 @@ its RFC. The numbers do not change when others are removed.
 
 Those of a paused RFC stay in the RFC.
 
-- **229.** Should a constant also join texts with `+` and use `??`? Lists, `if`, `match` and calls of functions stay refused. Recommended: yes. Both cost about 20 lines, and a joined text gets the size limit of other constants.
-
 ## Answered lately
 
 Ryan answered these on 28 December 2026.
@@ -19,6 +17,7 @@ Ryan answered these on 28 December 2026.
 - **226.** Yes: `zlibDecompress` and `inflate` refuse bytes after the end of the data.
 - **227.** Yes, and a value stays a `String` in UTF-8. Bytes that are not UTF-8 no longer fail the message, and a separate call gives them unchanged.
 - **228.** Yes: `parseRfc3339` accepts only what RFC 3339 allows, and refuses second 60.
+- **229.** Yes: a constant joins texts with `+` and has `??`.
 
 Ryan answered these on 26 December 2026.
 
