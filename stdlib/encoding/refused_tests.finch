@@ -80,7 +80,11 @@ func onlyHyphensAreNoBytes() {
 @Test(arguments: ["====", "Zg=", "Zg==Zg==", "Z=g=", "Zg==="])
 func paddedBase64EndsOnce(_ text: String) {
     let count = text.utf8.count
-    #expect(decodeBase64(text) == .err(if count % 4 == 0 { .invalidPadding } else { .invalidLength(count) }))
+    #expect(decodeBase64(text) == .err(if count % 4 == 0 {
+        .invalidPadding
+    } else {
+        .invalidLength(count)
+    }))
 }
 
 @Test
