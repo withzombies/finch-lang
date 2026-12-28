@@ -1,0 +1,40 @@
+// Messages that a client or a server may not send, checked with the exact answer. The parser reads
+// text here, so no test needs a port. The rules are those of RFC 9112, and many cases come from
+// https://github.com/nodejs/llhttp/tree/v9.2.1/test/request and
+// https://github.com/python-hyper/h11/blob/v0.14.0/h11/tests/test_io.py
+
+// Gives `size` bytes at once, so that every boundary can fall between two reads.
+func wireReader(_ wire: [UInt8], size: Int = 16384) -> HttpBufReader {
+    var at = 0
+    return HttpBufReader.create({ _ in
+        let start = at
+        at = (at + size).min(wire.count)
+        return .ok(wire.slice(start..<at))
+    })
+}
+
+// The body of a request, or the status that a server answers.
+func requestBody(_ wire: String, size: Int = 16384) -> Result<String, Int> {
+    http1ReadRequestFromReader(wireReader(wire.utf8.toArray(), size: size))
+        .map { request in String.fromUtf8Lossy(request.body) }.mapError(httpRefusalStatus)
+}
+
+func responseBody(_ wire: String, isHead: Bool = false, size: Int = 16384) -> Result<String, HttpError> {
+    let reader = wireReader(wire.utf8.toArray(), size: size)
+    let head = http1ReadHead(reader)?
+    let state = http1Body(reader, head, isHead: isHead)?
+    let body = state.collectBytes()?
+    return .ok(String.fromUtf8Lossy(body))
+}
+
+/// A server refuses a `Host` that cannot be a host.
+// https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2-6
+// https://github.com/golang/go/blob/go1.22.0/src/net/http/serve_test.go (TestServerValidatesHostHeader)
+@Test(arguments: [
+    ("", true), ("a", true), ("a.example:80", true), ("a:", true), ("[::1]", true), ("[::1]:8080", true), ("a_b", true), ("%2F", true), ("x~y!$&'()*+,;=", true),
+    ("a b", false), ("a/b", false), ("http://a", false), ("a?b", false), ("a#b", false), ("me@a", false), ("a\\b", false), ("\"a\"", false), ("<a>", false),
+    ("é", false), ("a\tb", false), ("{a}", false),
+])
+func aHostIsAName(_ host: String, _ isGood: Bool) {
+    #expect(requestBody(f"GET / HTTP/1.1\r\nHost: {host}\r\n\r\n") == if isGood { .ok("") } else { .err(400) })
+}

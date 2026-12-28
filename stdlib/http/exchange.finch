@@ -64,6 +64,7 @@ func http1ReadRequestHead(_ reader: HttpBufReader, from link: tls.SocketLink? = 
     if hosts > 1 || (hosts == 0 && !reader.http1_0) {
         return .err(.protocolError("an HTTP/1.1 request needs exactly one Host header"))
     }
+    if let host = headers.get("host"), !httpIsHost(host) { return .err(.protocolError("invalid Host header")) }
     let (chunked, given) = http1Framing(headers)?
     let length = given ?? 0
     let hasBody = chunked || length > 0
@@ -87,6 +88,17 @@ func httpExactMethod(_ token: String) -> Method? {
 func httpIsTarget(_ text: String) -> Bool {
     for c in text.utf8 {
         if c <= 32 || c == 127 { return false }
+    }
+    return true
+}
+
+// Only the characters of a host and a port. This does not check their order.
+func httpIsHost(_ text: String) -> Bool {
+    for c in text.utf8 {
+        if c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 58 { continue }
+        // $ % & ' ( ) * + , - . are neighbours. The others are ! ; = [ ] _ ~
+        if c >= 36 && c <= 46 || c == 33 || c == 59 || c == 61 || c == 91 || c == 93 || c == 95 || c == 126 { continue }
+        return false
     }
     return true
 }
