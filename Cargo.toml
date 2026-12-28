@@ -19,6 +19,7 @@ members = [
     "crates/finch-lsp",
     "crates/finch-fmt",
     "crates/finch-lint",
+    "crates/finch-mutate",
     "crates/finch-pkg",
 ]
 
@@ -57,6 +58,7 @@ finch-project = { path = "crates/finch-project" }
 finch-bindgen = { path = "crates/finch-bindgen" }
 finch-rt = { path = "crates/finch-rt" }
 finch-lint = { path = "crates/finch-lint" }
+finch-mutate = { path = "crates/finch-mutate" }
 
 # Codegen / Cranelift
 # Match object to ObjectProduct's type and share Cranelift's gimli for DWARF.

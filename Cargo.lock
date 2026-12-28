@@ -727,6 +727,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "finch-mutate"
+version = "0.1.0"
+dependencies = [
+ "finch-abi",
+ "finch-diagnostics",
+ "finch-mir",
+ "finch-sema",
+ "finch-syntax",
+ "serde",
+]
+
+[[package]]
 name = "finch-pkg"
 version = "0.1.0"
 dependencies = [

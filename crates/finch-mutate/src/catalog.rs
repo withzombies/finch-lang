@@ -1,0 +1,144 @@
+//! The list of all kinds. The report, the comments that allow one, `--only`,
+//! `--also`, the table in the guide and its test read it here.
+
+use finch_syntax::allow_comments::Allowed;
+use serde::{Deserialize, Serialize};
+
+use crate::interface::{Make, Place, Transform};
+use crate::transforms::{
+    Arithmetic, Bits, Border, Condition, Equal, Exact, Flag, Logic, Negate, OtherNumber, Plain,
+    Range, Side, Unsigned,
+};
+
+/// A transform behind its name.
+trait Named: Sync {
+    fn name(&self) -> &'static str;
+    fn forms(&self, here: Place<'_>, make: &mut Make<'_>);
+}
+
+impl<T: Transform> Named for T {
+    fn name(&self) -> &'static str {
+        T::NAME
+    }
+
+    fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
+        Transform::forms(self, here, make);
+    }
+}
+
+struct Entry {
+    transform: &'static dyn Named,
+    /// What it changes, in the words of the guide.
+    change: &'static str,
+    /// Without it, only `--also` or `--only` select the kind.
+    runs: bool,
+}
+
+const fn runs(transform: &'static dyn Named, change: &'static str) -> Entry {
+    Entry {
+        transform,
+        change,
+        runs: true,
+    }
+}
+
+const fn asked(transform: &'static dyn Named, change: &'static str) -> Entry {
+    Entry {
+        transform,
+        change,
+        runs: false,
+    }
+}
+
+/// The order decides which entry a line of source shows first.
+static CATALOG: [Entry; 14] = [
+    runs(&Condition, "A condition is always true, or always false"),
+    runs(&Negate, "A condition is reversed"),
+    runs(&Border, "`<` and `<=`, `>` and `>=`"),
+    runs(&Exact, "`<` and `>` to `!=`, `<=` and `>=` to `==`"),
+    runs(&Equal, "`==` and `!=`"),
+    runs(&Logic, "`&&` and `\\|\\|`"),
+    runs(&Side, "`a && b` to `a` or `b`, the same for `\\|\\|`"),
+    runs(
+        &Arithmetic,
+        "`+` and `-`, `*` and `/`, `%` to `*`, also in `+=` and `&+`",
+    ),
+    runs(&Plain, "`x += e` to `x = e`"),
+    runs(&Bits, "`&` and `\\|`, `^` to `&`, `<<` and `>>`"),
+    runs(&Unsigned, "`-a` to `a`, `!a` to `a`"),
+    runs(&Range, "`..<` and `...`"),
+    runs(&Flag, "`true` and `false`, where written"),
+    asked(
+        &OtherNumber,
+        "A written number plus one, minus one, or zero",
+    ),
+];
+
+/// One kind of change, in the order of the catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
+pub struct Kind(u8);
+
+impl Kind {
+    pub fn all() -> impl Iterator<Item = Self> {
+        (0..).map(Self).take(CATALOG.len())
+    }
+
+    /// The kinds that run without being asked for.
+    pub fn default_set() -> Vec<Self> {
+        Self::all().filter(|kind| kind.runs()).collect()
+    }
+
+    fn entry(self) -> &'static Entry {
+        // Only `all` makes a kind.
+        &CATALOG[usize::from(self.0)]
+    }
+
+    pub fn name(self) -> &'static str {
+        self.entry().transform.name()
+    }
+
+    /// What it changes, as a cell of a table in Markdown.
+    pub fn change(self) -> &'static str {
+        self.entry().change
+    }
+
+    /// Whether it runs without being asked for.
+    pub fn runs(self) -> bool {
+        self.entry().runs
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::all().find(|kind| kind.name() == name)
+    }
+
+    pub(crate) fn forms(self, here: Place<'_>, make: &mut Make<'_>) {
+        self.entry().transform.forms(here, make);
+    }
+}
+
+impl From<Kind> for String {
+    fn from(kind: Kind) -> Self {
+        kind.name().to_owned()
+    }
+}
+
+impl TryFrom<String> for Kind {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        Self::named(&name).ok_or_else(|| format!("no kind of change has the name `{name}`"))
+    }
+}
+
+impl Allowed for Kind {
+    const TOOL: &'static str = "finch-mutate";
+
+    fn all() -> Vec<Self> {
+        Self::all().collect()
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::named(name)
+    }
+}

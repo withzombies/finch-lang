@@ -1,0 +1,20 @@
+[package]
+name = "finch-mutate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Changes of Finch code: a small interface and a catalog of known transforms."
+
+[dependencies]
+finch-abi.workspace = true
+finch-diagnostics.workspace = true
+finch-sema.workspace = true
+finch-syntax.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+finch-mir.workspace = true
+
+[lints]
+workspace = true

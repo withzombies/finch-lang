@@ -1,0 +1,223 @@
+//! What a transform sees of a program and what it can say about it.
+//!
+//! This part speaks of Finch alone: no type of the compiler and nothing about
+//! tests. It can become a module for Finch programs later.
+
+use std::fmt;
+
+/// One known way to change a program.
+pub trait Transform: Sync {
+    /// `border`, as the report and `// finch-mutate: allow(border)` name it.
+    const NAME: &'static str;
+    /// Every other form of `here`. None if the transform has nothing to say.
+    fn forms(&self, here: Place<'_>, make: &mut Make<'_>);
+}
+
+/// An operator between two values. `x += e` has the one before the `=`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Operator {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    WrapAdd,
+    WrapSub,
+    WrapMul,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    /// `a..<b`
+    HalfOpen,
+    /// `a...b`
+    Closed,
+}
+
+/// An operator before one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Sign {
+    /// `-a`
+    Minus,
+    /// `!a`
+    Not,
+}
+
+/// A value that the program computes at a place. It stays where it is, so it
+/// runs once and in the order of the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Operand {
+    /// The one that is written first, or the only one.
+    First,
+    Second,
+}
+
+/// A number that a person wrote.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Number {
+    Int(i128),
+    Float(f64),
+}
+
+impl Number {
+    /// The same number with the other sign, if there is one.
+    pub(crate) fn opposite(self) -> Self {
+        match self {
+            Self::Int(value) => Self::Int(value.saturating_neg()),
+            Self::Float(value) => Self::Float(-value),
+        }
+    }
+}
+
+/// `-0.0` and `0.0` are two forms, as their texts are.
+impl fmt::Display for Number {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Int(value) => write!(f, "{value}"),
+            Self::Float(value) => write!(f, "{value:?}"),
+        }
+    }
+}
+
+/// What stands at a place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum What {
+    /// `a < b`
+    Binary(Operator),
+    /// `-a`
+    Unary(Sign),
+    /// `-12`, which is one number
+    Negative(Number),
+    /// `x += e`
+    Update(Operator),
+    /// `true`
+    Truth(bool),
+    /// `12`
+    Number(Number),
+    /// A condition of some other form, such as a call.
+    Other,
+}
+
+/// One place of a program that a person wrote.
+#[derive(Debug, Clone, Copy)]
+pub struct Place<'a> {
+    pub(crate) what: What,
+    pub(crate) is_condition: bool,
+    pub(crate) text: &'a str,
+}
+
+impl<'a> Place<'a> {
+    /// `a < b`: an operator and its two sides. The types of the sides do not
+    /// matter, so `price + tax` is one too.
+    pub fn binary(self) -> Option<(Operator, Operand, Operand)> {
+        match self.what {
+            What::Binary(operator) => Some((operator, Operand::First, Operand::Second)),
+            _ => None,
+        }
+    }
+
+    /// `-a` or `!a`.
+    pub fn unary(self) -> Option<(Sign, Operand)> {
+        match self.what {
+            What::Unary(sign) => Some((sign, Operand::First)),
+            What::Negative(_) => Some((Sign::Minus, Operand::First)),
+            _ => None,
+        }
+    }
+
+    /// The operator of `x += e`.
+    pub fn update(self) -> Option<Operator> {
+        match self.what {
+            What::Update(operator) => Some(operator),
+            _ => None,
+        }
+    }
+
+    /// `true` or `false`.
+    pub fn truth(self) -> Option<bool> {
+        match self.what {
+            What::Truth(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn number(self) -> Option<Number> {
+        match self.what {
+            What::Number(number) | What::Negative(number) => Some(number),
+            _ => None,
+        }
+    }
+
+    /// Whether an `if`, `guard`, `while` or match arm decides by this value. A
+    /// `while true` decides nothing.
+    pub fn is_condition(self) -> bool {
+        self.is_condition
+    }
+
+    /// The source of the place.
+    pub fn text(self) -> &'a str {
+        self.text
+    }
+}
+
+/// What else could stand at a place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Form {
+    /// The same operands with another operator.
+    Operator(Operator),
+    /// One operand alone.
+    Only(Operand),
+    /// `true` or `false` in place of a condition.
+    Truth(bool),
+    /// The opposite of a condition.
+    Reversed,
+    Number(Number),
+    /// `x = e` in place of `x += e`.
+    Store,
+}
+
+/// Collects the forms of one place. A form that the types do not allow is left
+/// out, so a transform need not ask about them.
+pub struct Make<'a> {
+    pub(crate) add: &'a mut dyn FnMut(Form),
+}
+
+impl Make<'_> {
+    /// The same operands with another operator, also in `x += e`.
+    pub fn operator(&mut self, operator: Operator) {
+        (self.add)(Form::Operator(operator));
+    }
+
+    /// One operand and nothing else.
+    pub fn only(&mut self, operand: Operand) {
+        (self.add)(Form::Only(operand));
+    }
+
+    /// A fixed answer.
+    pub fn truth(&mut self, value: bool) {
+        (self.add)(Form::Truth(value));
+    }
+
+    /// The opposite answer.
+    pub fn reversed(&mut self) {
+        (self.add)(Form::Reversed);
+    }
+
+    pub fn number(&mut self, number: Number) {
+        (self.add)(Form::Number(number));
+    }
+
+    /// `x = e` for `x += e`.
+    pub fn store(&mut self) {
+        (self.add)(Form::Store);
+    }
+}
