@@ -1,0 +1,174 @@
+// Headers changed field by field. The fields and their places are those of the ustar
+// format in POSIX.1-2017, `pax`.
+
+func oneFile() -> [UInt8] {
+    let buffer = bytes.ByteWriter.empty()
+    let made = writer(buffer).use { out in out.addFile("file", data: [120]) }
+    #expect(made.isOk)
+    return buffer.toBytes()
+}
+
+func patched(_ data: [UInt8], _ at: Int, _ value: [UInt8]) -> [UInt8] {
+    data.prefix(at)
+        .appending(contentsOf: value)
+        .appending(contentsOf: data.dropFirst(at + value.count))
+}
+
+// Changes the header and computes its checksum again.
+func headerWith(_ at: Int, _ value: [UInt8]) -> [UInt8] {
+    let changed = patched(oneFile(), at, value)
+    return patched(changed, 148, number(checksum(changed), digits: 6))
+}
+
+func firstEntry(_ data: [UInt8]) -> Result<Entry?, ArchiveError> {
+    reader(bytes.ByteReader.fromBytes(data)).next()
+}
+
+@Test(arguments: [
+    (0, [0, 0, 0, 0], "tar header 1", .invalidName),
+    (5, [65], "tar header 1", .malformed("bytes after end of name")),
+    (0, [255], "tar header 1", .malformed("non-UTF-8 name")),
+    (345, [255], "file", .malformed("non-UTF-8 name")),
+    (345, [97, 0, 97], "file", .malformed("bytes after end of name")),
+    (345, [46, 46], "../file", .invalidName),
+    (0, [47], "/ile", .invalidName),
+    // The size is an octal number that a space or a zero byte ends.
+    (124, [56], "file", .malformed("octal number")),
+    (124, [47], "file", .malformed("octal number")),
+    (124, [128], "file", .malformed("octal number")),
+    (124, [0, 49], "file", .malformed("octal number")),
+    (124, [49, 32, 49], "file", .malformed("octal number")),
+    (124, [49, 0, 49], "file", .malformed("octal number")),
+    (124, [32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32], "file", .malformed("empty number")),
+    (124, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "file", .malformed("empty number")),
+    (124, [55, 55, 55, 55, 55, 55, 55, 55, 55, 55, 55], "file", .limit("expanded entry bytes")),
+    // GNU tar writes a different magic number.
+    (257, [117, 115, 116, 97, 114, 32, 32, 0], "file", .unsupported("requires POSIX ustar")),
+    (257, [0, 0, 0, 0, 0, 0, 0, 0], "file", .unsupported("requires POSIX ustar")),
+    (156, [49], "file", .unsupported("tar type 49")),
+    (156, [120], "file", .unsupported("tar type 120")),
+    (157, [97], "file", .unsupported("tar type 48")),
+    (156, [53], "file", .malformed("entry size")),
+])
+func aHeaderIsRefused(_ at: Int, _ value: [UInt8], _ entry: String, _ issue: archive.Issue) {
+    let refused = ArchiveError(entry: entry, issue: issue)
+    let input = reader(bytes.ByteReader.fromBytes(headerWith(at, value)))
+    #expect(input.next() == .err(refused))
+    // The first error stays.
+    #expect(input.next() == .err(refused) && input.read(1) == .err(refused))
+}
+
+@Test(arguments: [
+    (156, [0], "file", 1),
+    // Leading spaces, and a space at the end.
+    (124, [32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 49, 32], "file", 1),
+    (124, [49, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "file", 1),
+    // Without an end, as twelve digits leave no room for one.
+    (124, [48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 49, 48], "file", 8),
+    (345, [100, 105, 114], "dir/file", 1),
+])
+func aHeaderIsRead(_ at: Int, _ value: [UInt8], _ name: String, _ size: Int) {
+    #expect(firstEntry(headerWith(at, value)) == .ok(.some(Entry(name: name, kind: .file, size: size))))
+}
+
+@Test
+func anArchiveEndsWithTwoZeroBlocks() {
+    let data = oneFile()
+    #expect(data.count == 512 * 4)
+    let read = { (data: [UInt8]) -> Result<Entry?, ArchiveError> in
+        let input = reader(bytes.ByteReader.fromBytes(data))
+        _ = input.next()?
+        return input.next()
+    }
+    #expect(read(data) == .ok(nil))
+    #expect(read(patched(data, 512 * 3, [1])) == .err(ArchiveError(entry: "tar terminator", issue: .malformed("expected second zero block"))))
+    #expect(read(data.prefix(512 * 3)) == .err(ArchiveError(entry: "tar terminator", issue: .truncated)))
+    #expect(read(patched(data, 513, [1])) == .err(ArchiveError(entry: "file", issue: .malformed("nonzero tar padding"))))
+    #expect(read(data.prefix(512 * 2)) == .err(ArchiveError(entry: "tar header 2", issue: .truncated)))
+}
+
+@Test
+func aReadOfNothingIsRefusedAndHarmless() {
+    let input = reader(bytes.ByteReader.fromBytes(oneFile()))
+    #expect(input.read(1) == .ok([]))
+    #expect(input.next().isOk)
+    for count in [0, -1] {
+        #expect(input.read(count) == .err(ArchiveError(entry: "file", issue: .malformed("read size"))))
+    }
+    #expect(input.read(10) == .ok([120]) && input.read(10) == .ok([]))
+}
+
+@Test
+func aClosedWriterStaysClosed() {
+    let out = writer(bytes.ByteWriter.empty())
+    #expect(out.finish().isOk)
+    let closed = archive.Issue.closed
+    #expect(out.addFile("a", data: []) == .err(ArchiveError(entry: "a", issue: closed)))
+    #expect(out.addDirectory("d") == .err(ArchiveError(entry: "d", issue: closed)))
+    var ran = false
+    let used: Result<Int, ArchiveError> = out.use { _ in
+        ran = true
+        return .ok(1)
+    }
+    #expect(!ran && used == .err(ArchiveError(entry: "tar", issue: closed)))
+}
+
+// Eleven octal digits: 8 GiB less one byte.
+@Test
+func theLargestSizeFillsItsField() {
+    let wide = Limits(maxEntryBytes: Int.max, maxTotalBytes: Int.max)
+    let buffer = bytes.ByteWriter.empty()
+    let none = bytes.ByteReader.fromBytes([])
+    #expect(writer(buffer, limits: wide).addFile("a", size: 8_589_934_592, from: none) == .err(ArchiveError(entry: "a", issue: .limit("ustar file size"))))
+    #expect(buffer.isEmpty())
+    #expect(writer(buffer, limits: wide).addFile("a", size: 8_589_934_591, from: none) == .err(ArchiveError(entry: "a", issue: .truncated)))
+    #expect(buffer.toBytes().slice(124..<136) == "77777777777\0".utf8.toArray())
+    let input = reader(bytes.ByteReader.fromBytes(buffer.toBytes()), limits: wide)
+    #expect(input.next() == .ok(.some(Entry(name: "a", kind: .file, size: 8_589_934_591))))
+}
+
+// 100 bytes for the last part and 155 for the directories before it.
+@Test(arguments: [(0, 100, true), (0, 101, false), (155, 100, true), (156, 1, false), (155, 101, false), (1, 100, true)])
+func aNameFitsItsTwoFields(_ directory: Int, _ last: Int, _ fits: Bool) {
+    let name = if directory == 0 {
+        "a".repeating(last)
+    } else {
+        "d".repeating(directory) + "/" + "a".repeating(last)
+    }
+    let buffer = bytes.ByteWriter.empty()
+    let written = writer(buffer).use { out in out.addFile(name, data: []) }
+    if fits {
+        #expect(written == .ok(()))
+        #expect(firstEntry(buffer.toBytes()) == .ok(.some(Entry(name: name, kind: .file, size: 0))))
+    } else {
+        #expect(written == .err(ArchiveError(entry: name, issue: .limit("ustar name fields"))))
+    }
+}
+
+// Python's `tarfile` writes the same fields, but leaves the two device numbers empty.
+// Their fourteen zeros add 672 to its sums, 6576 and 6675 in octal. It also writes
+// "docs/", and the slash counts 47.
+@Test
+func aHeaderHasItsModeAndItsSum() {
+    let buffer = bytes.ByteWriter.empty()
+    let out = writer(buffer)
+    #expect(out.addFile("file", data: [120]).isOk && out.addDirectory("docs").isOk && out.finish().isOk)
+    let field = { (start: Int, end: Int) -> String in String.fromUtf8Lossy(buffer.toBytes().slice(start..<end)) }
+    #expect(field(100, 108) == "0000644\0" && field(148, 156) == "010036\0 ")
+    #expect(field(1124, 1132) == "0000755\0" && field(1172, 1180) == "010056\0 ")
+}
+
+@Test
+func theSumIsAnOctalNumber() {
+    let data = patched(oneFile(), 148, [120])
+    #expect(firstEntry(data) == .err(ArchiveError(entry: "file", issue: .malformed("octal number"))))
+    #expect(firstEntry(patched(oneFile(), 0, [70])) == .err(ArchiveError(entry: "File", issue: .checksum)))
+}
+
+@Test
+func aRefusedNameWritesNothing() {
+    let buffer = bytes.ByteWriter.empty()
+    let out = writer(buffer)
+    #expect(out.addFile("../file", data: [1]) == .err(ArchiveError(entry: "../file", issue: .invalidName)))
+    #expect(buffer.isEmpty() && out.finish() == .err(ArchiveError(entry: "tar", issue: .closed)))
+}

@@ -202,7 +202,7 @@ standard_modules! {
     "endian" = 51 => STD_ENDIAN ["endian/endian"],
     "random" = 52 => STD_RANDOM ["random/random"],
     "archive" = 56 => STD_ARCHIVE ["archive/archive", "archive/refused_tests"],
-    "tar" = 57 => STD_TAR ["tar/tar"],
+    "tar" = 57 => STD_TAR ["tar/tar", "tar/refused_tests"],
     "zip" = 58 => STD_ZIP ["zip/zip", "zip/writer", "zip/directory", "zip/zip_tests", "zip/places_tests"],
     "uuid" = 53 => STD_UUID ["uuid/uuid"],
     "bignum" = 18 => STD_BIGNUM [
