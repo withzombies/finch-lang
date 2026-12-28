@@ -1,0 +1,276 @@
+// What a server may not send, checked with the exact error, and what a program gets when a server
+// refuses a step. The layouts and numbers are those of the protocol documents of MySQL.
+// https://dev.mysql.com/doc/dev/mysql-server/latest/PAGE_PROTOCOL.html
+
+func myDer(_ tag: UInt8, _ body: [UInt8]) -> [UInt8] {
+    let size = body.count
+    let head: [UInt8] = if size < 128 {
+        [tag, UInt8(size)]
+    } else if size < 256 {
+        [tag, 0x81, UInt8(size)]
+    } else {
+        [tag, 0x82, UInt8(size / 256), UInt8(size % 256)]
+    }
+    return head.appending(contentsOf: body)
+}
+
+/// The PEM text of an RSA key with these two numbers (RFC 8017, A.1.1, and RFC 5480, 2).
+func myRsaKey(_ modulus: [UInt8], _ exponent: [UInt8]) -> String {
+    let number = { (raw: [UInt8]) -> [UInt8] in myDer(2, if (raw.first ?? 0) >= 128 { [UInt8(0)].appending(contentsOf: raw) } else { raw }) }
+    let numbers = myDer(0x30, number(modulus).appending(contentsOf: number(exponent)))
+    let key = myRaw("300d06092a864886f70d0101010500").appending(contentsOf: myDer(3, [UInt8(0)].appending(contentsOf: numbers)))
+    return f"-----BEGIN PUBLIC KEY-----\n{encoding.encodeBase64(myDer(0x30, key))}\n-----END PUBLIC KEY-----\n"
+}
+
+/// A weak key gives the password to everybody who listens.
+@Test
+func myServerKeysOfTheWrongSizeAreRefused() {
+    // The helper builds the key that OpenSSL made.
+    let text = TEST_KEY.split(separator: "\n").filter { line in !line.hasPrefix("-") }.join("")
+    #expect(myRsaKey(myRaw(TEST_MODULUS), [1, 0, 1]).split(separator: "\n")[1] == text)
+
+    let number = { (first: Int, size: Int, last: Int) -> [UInt8] in
+        [UInt8(first)].appending(contentsOf: (2..<size).stream().map { n -> UInt8 in UInt8(n % 251) }.toArray())
+            .appending(UInt8(last))
+    }
+    let usual: [UInt8] = [1, 0, 1]
+    let good = number(0x80, 128, 1)
+    for (modulus, exponent, isGood) in [
+        (good, usual, true), (number(0x80, 2048, 1), usual, true), (good, [3], true),
+        (good, [255, 255, 255, 255, 255, 255, 255, 255], true),
+        // 512, 1023 and 16,385 bits
+        (number(0x80, 64, 1), usual, false), (number(0x40, 128, 1), usual, false), (number(1, 2049, 1), usual, false),
+        // An even modulus or exponent, and exponents that change nothing or are too long.
+        (number(0x80, 128, 2), usual, false), (good, [1, 0, 0], false), (good, [0], false), (good, [1], false), (good, [1, 0, 0, 0, 0, 0, 0, 0, 1], false),
+    ] {
+        let key = RsaPublicKey.parse(myRsaKey(modulus, exponent))
+        #expect(key.isOk == isGood)
+        #expect(isGood || key.err() == .some(.protocolError("invalid mysql public key")))
+    }
+}
+
+/// The answer to the request for the key. The password must not leave the program without one.
+@Test
+func myAnswersInPlaceOfTheServerKey() {
+    let key = [UInt8(1)].appending(contentsOf: TEST_KEY.utf8.toArray())
+    let denied = myBuildErrPacket(code: 1045, state: "28000", msg: "Access denied")
+    let cases: [([UInt8], sql.SqlError)] = [
+        (myPacket(4, []), .protocolError("empty mysql public key")),
+        (myPacket(4, denied), .auth("Access denied (1045, SQLSTATE 28000)")),
+        (myPacket(4, TEST_KEY.utf8.toArray()), .protocolError("expected the mysql public key")),
+        (myPacket(4, myRaw("00000002000000")), .protocolError("expected the mysql public key")),
+        (myPacket(4, [1]), .protocolError("invalid mysql public key")),
+        (myPacket(4, key.dropLast(60)), .protocolError("invalid mysql public key")),
+        (myPacket(5, key), .protocolError("mysql packet has the number 5 and not 4")),
+    ]
+    for (answer, want) in cases {
+        let (client, server) = connections.WireStream.memoryPair()
+        _ = server.writeAll(answer)
+        let got = requestSealedPassword(client, "secret", nonce: myNonce.utf8.toArray(), seq: 3)
+        client.close()
+        #expect(got == .err(want))
+        #expect(readPacket(server) == .ok((3, [2])) && readPacket(server).isErr)
+    }
+}
+
+@Test
+func myGreetingsThatAreNotForThisDriver() {
+    let whole = myGreeting(myAbilities())
+    for version in [9, 11, 0] {
+        var other = whole
+        other[0] = UInt8(version)
+        #expect(myLogsIn(other, []).0 == .some(.protocolError(f"unsupported mysql handshake protocol {version}")))
+    }
+    // An error without a text still has its number.
+    #expect(myLogsIn([255, 0x10, 0x04], []).0 == .some(.connection("mysql error (1040)")))
+    #expect(myLogsIn(myCommand(255, "\u{1}\u{4}#28000"), []).0 == .some(.auth("mysql error (1025, SQLSTATE 28000)")))
+    // Without PLUGIN_AUTH nothing follows the challenge.
+    let old = parseInitialHandshake(whole.dropLast(myNative.count + 1)).ok()
+    #expect(old?.authPlugin == .some(myNative) && old?.nonce == .some(myNonce.utf8.toArray()))
+    // The challenge has a zero byte at its end. Without one it has 21 bytes, and no proof goes out.
+    var open = whole
+    open[whole.count - myNative.count - 2] = 65
+    let (error, seen) = myLogsIn(open, [])
+    #expect(error == .some(.protocolError("mysql login challenge has 21 bytes and not 20")) && seen.isEmpty)
+}
+
+@Test
+func myNamesWithANulAreNotSent() {
+    let (client, server) = connections.WireStream.memoryPair()
+    par let seen = myLoginPeer(server, myGreeting(myAbilities()), [])
+    let config = MySqlConfig.connect(host: "db", port: 3306, user: "root\u{0}x", password: "", database: "")
+        .withDialer(connections.WireDialer.custom(MyOneStream(stream: client)))
+    #expect(MySqlConn.connect(config).err() == .some(.syntax("a mysql user or database name contains a NUL character")))
+    #expect(seen.isEmpty)
+    let (error, more) = myLogsIn(myGreeting(myAbilities()), [], database: "app\u{0}")
+    #expect(error == .some(.syntax("a mysql user or database name contains a NUL character")) && more.isEmpty)
+}
+
+/// Each binary value cut at each byte.
+// https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_binary_resultset.html#sect_protocol_binary_resultset_row_value
+@Test(arguments: [
+    (1, false, "80", .int(-128)), (1, true, "80", .int(128)), (2, false, "0080", .int(-32768)), (2, true, "ffff", .int(65535)),
+    (3, false, "00000080", .int(-2147483648)), (3, true, "ffffffff", .int(4294967295)),
+    (8, false, "0000000000000080", .int(Int.min)), (8, true, "ffffffffffffffff", .text("18446744073709551615")),
+    (4, false, "00002041", .float(10.0)), (5, false, "0000000000002440", .float(10.0)),
+    (10, false, "04da070a11", .text("2010-10-17")), (12, false, "07da070a11131b1e", .text("2010-10-17 19:27:30")),
+    (12, false, "0bda070a11131b1e01000000", .text("2010-10-17 19:27:30")), (11, false, "080178000000131b1e", .text("-2899:27:30")),
+    (253, false, "03666f6f", .text("foo")), (252, false, "fc0300666f6f", .text("foo")), (246, false, "0431302e35", .text("10.5")),
+])
+func myBinaryValueCutAtAnyByte(_ colType: Int, _ isUnsigned: Bool, _ hex: String, _ want: sql.SqlValue) {
+    let column = MySqlColDef(name: "v", colType: UInt8(colType), charset: 45, flags: if isUnsigned {
+        32
+    } else {
+        0
+    })
+    let raw = myRaw("0000" + hex)
+    #expect(decodeBinaryRow(raw, cols: [column]) == .ok([want]))
+    for end in 0..<raw.count { #expect(isProtocolError(decodeBinaryRow(raw.prefix(end), cols: [column]))) }
+    #expect(isProtocolError(decodeBinaryRow(raw.appending(0), cols: [column])))
+}
+
+@Test
+func myNumbersAsTextThatAreNoNumbers() {
+    let read = { (colType: UInt8, text: String) -> Result<[sql.SqlValue], sql.SqlError> in
+        decodeTextRow(writtenCell(text.utf8.toArray()), cols: [myColumn(colType, isUnsigned: colType == MYSQL_TYPE_LONGLONG)])
+    }
+    for text in ["", "-", "1x", "0x10", "1.5", "NULL", "-9223372036854775809", "1 2", "1_000"] {
+        for colType in [MYSQL_TYPE_TINY, MYSQL_TYPE_LONGLONG] { #expect(read(colType, text) == .err(.protocolError(f"invalid mysql integer '{text}'"))) }
+    }
+    // Only an unsigned column can have it.
+    #expect(read(MYSQL_TYPE_TINY, "9223372036854775808") == .err(.protocolError("invalid mysql integer '9223372036854775808'")))
+    for text in ["", "abc", "1,5", "1.5x", "--1", "1e", "0x1p3", "1_0.5"] {
+        for colType in [MYSQL_TYPE_FLOAT, MYSQL_TYPE_DOUBLE] { #expect(read(colType, text) == .err(.protocolError(f"invalid mysql float '{text}'"))) }
+    }
+    #expect(read(MYSQL_TYPE_DOUBLE, "-1.5e-3") == .ok([.float(-0.0015)]))
+}
+
+/// The answer to a ping is an OK packet. Its flags say whether a transaction is open.
+@Test
+func myAnswersToAPing() {
+    let cases: [([UInt8], sql.SqlError?)] = [
+        (myOk(myIdle), nil),
+        (myPacket(1, [0]), .some(.protocolError("truncated mysql len-enc int"))),
+        (myPacket(1, [0, 0, 0, 2]), .some(.protocolError("truncated mysql status flags"))),
+        (myPacket(1, [0, 0, 0, 10, 0, 0, 0]), .some(.protocolError("mysql server announced a second result, which this driver did not ask for"))),
+        (myPacket(1, []), .some(.protocolError("empty mysql packet"))),
+        (myPacket(1, myBuildErrPacket(code: 1053, state: "08S01", msg: "Server shutdown in progress")), .some(.connection("Server shutdown in progress (1053, SQLSTATE 08S01)"))),
+    ]
+    for (reply, want) in cases {
+        let (result, _) = onReplies([reply]) { db in (db.ping().err(), db.isClosed()) }
+        #expect(result == (want, want.isSome))
+    }
+    // The session goes on after another error.
+    let refused = myPacket(1, myBuildErrPacket(code: 1105, state: "HY000", msg: "no"))
+    let (result, _) = onReplies([refused, myOk(myIdle)]) { db in (db.ping(), db.ping(), db.isClosed()) }
+    #expect(result == (.err(.server("no (1105, SQLSTATE HY000)")), .ok(()), false))
+}
+
+/// A server can refuse the two ends of a transaction like any other statement.
+@Test
+func myServerRefusesToBeginOrToCommit() {
+    let refused = myPacket(1, myBuildErrPacket(code: 1180, state: "HY000", msg: "Got error 149 during COMMIT"))
+    let why = "Got error 149 during COMMIT (1180, SQLSTATE HY000)"
+    let (began, asked) = onReplies([refused, myOk(myIdle)]) { db in (sql.withTransaction(db) { _ in .ok(1) }, db.isClosed()) }
+    #expect(began == (.err(.server("BEGIN failed: " + why)), false) && asked[0] == myCommand(COM_QUERY, "START TRANSACTION"))
+    let (ended, commands) = onReplies([myOk(myOpen), refused, myOk(myIdle), myOk(myIdle)]) { db in (sql.withTransaction(db) { _ in .ok(1) }, db.isClosed()) }
+    #expect(ended == (.err(.server("COMMIT failed: " + why)), false) && commands[1] == myCommand(COM_QUERY, "COMMIT"))
+    // A block that only reads does not run either.
+    let (read, seen) = onReplies([refused, myOk(myIdle)]) { db in
+        (db.readRows("SELECT n", params: [], for: .once, mapError: { e in e }, myNumbers), db.isClosed())
+    }
+    #expect(read == (.err(.server(why)), false) && seen[0] == myCommand(COM_QUERY, "START TRANSACTION READ ONLY") && seen[1] == [COM_QUIT])
+}
+
+/// A list that does not fit the statement stops the batch. Those before it are stored.
+@Test
+func myBatchStopsAtAListThatDoesNotFit() {
+    onMyBatchServer { db, server in
+        #expect(db.executeEach("INSERT INTO t VALUES (?, ?)", batch: [[.int(1), .int(2)], [.int(3)], [.int(4), .int(5)]]).isErr)
+        #expect(server.count(COM_STMT_EXECUTE) == 1 && !db.isClosed())
+        #expect(db.executeEach("INSERT INTO t VALUES (?, ?)", batch: [[.int(4), .int(5)]]) == .ok(1))
+    }
+}
+
+@Test
+func myStatementWithoutRowsHasNone() {
+    let (result, commands) = onReplies([myPacket(1, [0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), myOk(myIdle), []]) { db in
+        (db.withRows("DO 1", params: []) { rows in myNumbers(rows) }, db.isClosed())
+    }
+    #expect(result == (.ok([]), false) && commands[1].prefix(5) == [COM_STMT_EXECUTE, 9, 0, 0, 0])
+}
+
+/// With zero kept statements the server holds none after its answer. Otherwise the driver keeps one
+/// that it sees again.
+@Test
+func myConnectionKeepsAsManyStatementsAsItsSettingsSay() {
+    let done = myPacket(2, myBuildOkPacket(affected: 0, lastId: 0))
+    let prepared = myPacket(1, [0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    let once = [COM_STMT_PREPARE, COM_STMT_EXECUTE, COM_STMT_CLOSE]
+    let kept = once.appending(contentsOf: [COM_STMT_PREPARE, COM_STMT_EXECUTE, COM_STMT_EXECUTE])
+    for (count, codes) in [(0, once.appending(contentsOf: once).appending(contentsOf: once)), (1, kept)] {
+        let (client, server) = connections.WireStream.memoryPair()
+        let answers = codes.map { code -> [UInt8] in
+            if code == COM_STMT_PREPARE {
+                prepared
+            } else if code == COM_STMT_CLOSE {
+                []
+            } else {
+                myOk(myIdle)
+            }
+        }
+        par let seen = myLoginPeer(server, myGreeting(myAbilities() | CLIENT_DEPRECATE_EOF), [done].appending(contentsOf: answers))
+        let config = MySqlConfig.connect(host: "db", port: 3306, user: "u", password: "", database: "")
+            .withDialer(connections.WireDialer.custom(MyOneStream(stream: client)))
+            .keepingStatements(atMost: count)
+        let db = #require(MySqlConn.connect(config).ok())
+        for _ in 0..<3 { #expect(db.executePrepared("UPDATE t SET n = 1", params: []).isOk) }
+        db.close()
+        #expect(seen.dropFirst(1).map { packet in packet[0] } == codes.appending(COM_QUIT))
+    }
+}
+
+/// The messages of MySQL and MariaDB, some of them without all of their names.
+// https://github.com/MariaDB/server/blob/11.4/sql/share/errmsg-utf8.txt
+@Test
+func myViolationsWithoutTheirNames() {
+    let plain = [(1022, "Can't write; duplicate key in table 't'", sql.ViolationSort.unique), (1169, "Can't write, because of unique constraint, to table 't'", .unique),
+        (1217, "Cannot delete or update a parent row: a foreign key constraint fails", .foreignKey),
+        (1452, "Cannot add or update a child row: a foreign key constraint fails (`orders` FOREIGN KEY (`a`) REFERENCES `x` (`y`))", .foreignKey)]
+    for (code, text, sort) in plain {
+        let found = myViolation(code, text)
+        #expect(found.sort == sort && found.table.isNone && found.name.isNone && found.columns.isEmpty)
+    }
+    let check = myViolation(4025, "CONSTRAINT `t.n` failed for `t`")
+    #expect(check.sort == .check && check.name == .some("t.n") && check.table.isNone)
+}
+
+@Test
+func myPoolThatOnlyReadsAsksForItAndShowsNoPassword() {
+    let network = connections.MemoryNetwork.create()
+    let listener = network.listen("db:3306")
+    let config = MySqlConfig.connect(host: "db", port: 3306, user: "u", password: "hush", database: "")
+        .withDialer(connections.WireDialer.memory(network))
+    let shown = f"{MySqlServer(config: config)!r}"
+    #expect(shown.contains("host: \"db\"") && !shown.contains("hush"))
+    let refused = myPacket(1, myBuildErrPacket(code: 1227, state: "42000", msg: "Access denied"))
+    withScope { scope in
+        scope.spawn {
+            for answer in [refused, myOk(myIdle)] {
+                guard case let .ok(stream) = listener.accept() else { return #expect(false) }
+                let done = myPacket(2, myBuildOkPacket(affected: 0, lastId: 0))
+                let seen = myLoginPeer(stream, myGreeting(myAbilities() | CLIENT_DEPRECATE_EOF), [
+                    done, answer, myOk(myOpen), myPrepared(), myRowsReply([4, 5], end: myEnd(myOpen)), myOk(myIdle),
+                ])
+                #expect(seen[1] == myCommand(COM_QUERY, "SET SESSION TRANSACTION READ ONLY"))
+                #expect(seen.count < 4 || seen[2] == myCommand(COM_QUERY, "START TRANSACTION READ ONLY"))
+            }
+        }
+        let pool = MySqlReadPool.create(config, maxConnections: 1)
+        #expect(pool.dialect() == .mysql)
+        #expect(pool.withRows("SELECT n", params: []) { rows in myNumbers(rows) } == .err(.server("Access denied (1227, SQLSTATE 42000)")))
+        #expect(pool.withRows("SELECT n", params: []) { rows in myNumbers(rows) } == .ok([4, 5]))
+        pool.close()
+        listener.close()
+    }
+}

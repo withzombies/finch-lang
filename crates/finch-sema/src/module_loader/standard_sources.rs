@@ -542,6 +542,7 @@ standard_modules! {
         "mysql/mysql_tests",
         "mysql/query_tests",
         "mysql/reference_tests",
+        "mysql/refused_tests",
         "mysql/key_exchange_tests",
         "mysql/sharing_tests",
         "mysql/transaction_tests",
