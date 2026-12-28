@@ -10,6 +10,7 @@ Those of a paused RFC stay in the RFC.
 - **198.** Should `[T]` and `[K: V]` encode and decode through an `Encoder` or `Decoder` that a program writes? Today an array or a dictionary codes only through the encoder and decoder of the runtime, so a handwritten format cannot carry one. Recommended: yes, by calls on the `Encoder` and `Decoder` traits, with the runtime's own pair kept as the fast path.
 
 - **219.** Should each try of a property test have a memory limit of its own, besides the limit of the test ([RFC 0050](0050-generated-tests.md))? Recommended: no.
+- **225.** Should `finch test --coverage` leave out by default that `a ?? b` or `a?.b` always has a value ([RFC 0051](0051-untested-code.md))? In four modules of the library 1 of 13 such entries was worth a test. Wisps has 65 of them, and none of the 4 that were read led to a test. Recommended: yes. One line would count them, `-v` would show them, and `--deny-untested` would not fail because of them.
 
 ## Answered lately
 
@@ -59,4 +60,4 @@ Questions 220 to 224 of [RFC 0051](0051-untested-code.md#unresolved-questions) w
 
 Questions 200 to 218 were answered on 27 December 2026, in [RFC 0047](0047-test-support.md), [RFC 0049](0049-bulk-rows.md) and [RFC 0050](0050-generated-tests.md).
 
-The next free number is 225.
+The next free number is 226.
