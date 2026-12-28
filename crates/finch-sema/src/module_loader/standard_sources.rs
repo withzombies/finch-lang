@@ -521,6 +521,7 @@ standard_modules! {
         "sql/attempts_tests",
         "sql/row_stream_tests",
         "sql/insert_rows_tests",
+        "sql/refused_tests",
     ],
     "mysql" = 34 => STD_MYSQL [
         "mysql/mysql",

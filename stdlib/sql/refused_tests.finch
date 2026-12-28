@@ -1,0 +1,318 @@
+// Every accessor with every kind of value, and what each error says. The accepted kinds are those
+// of the documentation of `SqlRow`.
+
+@Test import io
+
+// One value of each kind, and its name in an error.
+let kinds: [(SqlValue, String)] = [
+    (.nullValue, "NULL"), (.bool(true), "Bool"), (.int(7), "Int"), (.float(1.5), "Float64"), (.text("a"), "text"), (.blob([97]), "bytes"),
+]
+
+struct Accessor {
+    let expected: String
+    // The kinds that it accepts, and that it shows as this text.
+    let accepted: [String: String]
+    let byName: (SqlRow, String) -> Result<String, SqlError>
+    let byIndex: (SqlRow, Int) -> Result<String, SqlError>
+    let optionalByName: (SqlRow, String) -> Result<String?, SqlError>
+    let optionalByIndex: (SqlRow, Int) -> Result<String?, SqlError>
+}
+
+func shown<T: Debug>(_ value: Result<T, SqlError>) -> Result<String, SqlError> { value.map { value in f"{value!r}" } }
+
+func optionallyShown<T: Debug>(_ value: Result<T?, SqlError>) -> Result<String?, SqlError> { value.map { value in value.map { value in f"{value!r}" } } }
+
+func accessors() -> [Accessor] { [
+    Accessor(
+        expected: "Int", accepted: ["Int": "7", "Bool": "1"], byName: { row, name in shown(row.int(name)) }, byIndex: { row, at in shown(row.intAt(at)) },
+        optionalByName: { row, name in optionallyShown(row.optionalInt(name)) }, optionalByIndex: { row, at in optionallyShown(row.optionalIntAt(at)) }),
+    Accessor(
+        expected: "Float64", accepted: ["Float64": "1.5", "Int": "7"], byName: { row, name in shown(row.float(name)) }, byIndex: { row, at in shown(row.floatAt(at)) },
+        optionalByName: { row, name in optionallyShown(row.optionalFloat(name)) }, optionalByIndex: { row, at in optionallyShown(row.optionalFloatAt(at)) }),
+    Accessor(
+        expected: "Bool", accepted: ["Bool": "true"], byName: { row, name in shown(row.bool(name)) }, byIndex: { row, at in shown(row.boolAt(at)) },
+        optionalByName: { row, name in optionallyShown(row.optionalBool(name)) }, optionalByIndex: { row, at in optionallyShown(row.optionalBoolAt(at)) }),
+    Accessor(
+        expected: "String", accepted: ["text": "\"a\""], byName: { row, name in shown(row.text(name)) }, byIndex: { row, at in shown(row.textAt(at)) },
+        optionalByName: { row, name in optionallyShown(row.optionalText(name)) }, optionalByIndex: { row, at in optionallyShown(row.optionalTextAt(at)) }),
+    Accessor(
+        expected: "[UInt8]", accepted: ["bytes": "[97]", "text": "[97]"], byName: { row, name in shown(row.blob(name)) }, byIndex: { row, at in shown(row.blobAt(at)) },
+        optionalByName: { row, name in optionallyShown(row.optionalBlob(name)) }, optionalByIndex: { row, at in optionallyShown(row.optionalBlobAt(at)) }),
+] }
+
+@Test
+func everyAccessorTakesItsKindsAndNoOther() {
+    for accessor in accessors() {
+        for (value, kind) in kinds {
+            let row = SqlRow(columns: ["Weight"], values: [value])
+            let wrong = SqlError.typeMismatch("Weight", accessor.expected)
+            let want: Result<String, SqlError> = if let text = accessor.accepted[kind] {
+                .ok(text)
+            } else {
+                .err(wrong)
+            }
+            #expect((accessor.expected, kind, accessor.byName(row, "weight")) == (accessor.expected, kind, want))
+            #expect(accessor.byIndex(row, 0) == want)
+            // NULL is a value for an optional, and another kind still is none.
+            let optional: Result<String?, SqlError> = if value.isNull() {
+                .ok(nil)
+            } else {
+                want.map { text in .some(text) }
+            }
+            #expect(accessor.optionalByName(row, "weight") == optional && accessor.optionalByIndex(row, 0) == optional)
+        }
+        // A value without a name has its place in the error.
+        let row = SqlRow(columns: [], values: [.nullValue])
+        #expect(accessor.byIndex(row, 0) == .err(.typeMismatch("#0", accessor.expected)))
+        #expect(accessor.byName(row, "age") == .err(.columnNotFound("age")) && accessor.optionalByName(row, "age") == .err(.columnNotFound("age")))
+        for at in [-1, 1, Int.min, Int.max] {
+            #expect(accessor.byIndex(row, at) == .err(.columnNotFound(f"#{at}")) && accessor.optionalByIndex(row, at) == .err(.columnNotFound(f"#{at}")))
+        }
+        // The driver has named a column and sent no value for it.
+        #expect(accessor.byName(SqlRow(columns: ["age"], values: []), "age") == .err(.columnNotFound("#0")))
+    }
+    #expect(SqlRow(columns: ["a", "A"], values: [.int(1), .int(2)]).int("A") == .ok(2))
+    #expect(SqlRow(columns: ["b"], values: [.int(1)]).isNull("a") == .err(.columnNotFound("a")))
+}
+
+struct OneText: Decode { let value: String }
+
+struct OneInt: Decode { let value: Int }
+
+struct OneFloat: Decode { let value: Float64 }
+
+struct OneBool: Decode { let value: Bool }
+
+struct Nested: Decode { let value: OneInt }
+
+struct BirdName: Decode { let birdName: String }
+
+func decodeError<T: Decode>(_ row: SqlRow, as sample: (T) -> Void) -> SqlError? {
+    let decoded: Result<T, SqlError> = decodeRow(row)
+    return decoded.err()
+}
+
+@Test
+func aFieldNamesTheKindThatItFound() {
+    for (value, kind) in kinds {
+        let row = SqlRow(columns: ["value"], values: [value])
+        let wrong = { (expected: String) -> SqlError? in .some(.decode(f"invalid value: column 'value': expected {expected}, found {kind}")) }
+        #expect(decodeError(row, as: { (_: OneText) in }) == if kind == "text" { nil } else { wrong("String") })
+        #expect(decodeError(row, as: { (_: OneInt) in }) == if kind == "Int" { nil } else { wrong("Int") })
+        #expect(decodeError(row, as: { (_: OneFloat) in }) == if kind == "Float64" || kind == "Int" { nil } else { wrong("Float64") })
+        #expect(decodeError(row, as: { (_: OneBool) in }).isNone == (kind == "Bool"))
+        #expect(decodeError(row, as: { (_: Nested) in }).isSome)
+    }
+}
+
+/// The exact name comes first, then the name with `_`, and then both in any case.
+@Test
+func aFieldFindsItsColumn() {
+    let name = { (columns: [String]) -> Result<String, SqlError> in
+        let row = SqlRow(columns: columns, values: columns.map { column in .text(column) })
+        let bird: Result<BirdName, SqlError> = decodeRow(row)
+        return bird.map { bird in bird.birdName }
+    }
+    for column in ["birdName", "bird_name", "BIRDNAME", "BIRD_NAME"] { #expect(name([column]) == .ok(column)) }
+    #expect(name(["bird-name"]).isErr)
+    #expect(name([]) == .err(.decode("missing column 'birdName'")))
+    let short: Result<BirdName, SqlError> = decodeRow(SqlRow(columns: ["birdName"], values: []))
+    #expect(short.err() == .some(.decode("missing column 'birdName'")))
+}
+
+@Test
+func oneRowIsDecodedOrCounted() {
+    let db = MockSqlDb.create()
+    let row: [SqlValue] = [.int(7)]
+    for (rows, want) in [([row], Result<Int, SqlError>.ok(7)), ([], .err(.unexpectedRowCount(0))), ([row, row], .err(.unexpectedRowCount(2)))] {
+        db.inTurn("SELECT", [.rows(columns: ["value"], rows)])
+        let one: Result<OneInt, SqlError> = queryOneDecoded(db, "SELECT value FROM t")
+        #expect(one.map { one in one.value } == want)
+    }
+}
+
+/// The classes of the codes, from the tables of PostgreSQL and MySQL.
+// https://www.postgresql.org/docs/current/errcodes-appendix.html
+@Test(arguments: [
+    ("28P01", .auth("x")), ("28000", .auth("x")), ("3D000", .syntax("x")), ("3F000", .syntax("x")), ("08006", .connection("x")), ("57P01", .connection("x")),
+    ("57014", .server("x")), ("23505", .constraint(Violation(sort: .other, text: "x"))), ("40001", .tryAgain("x")), ("40P01", .tryAgain("x")),
+    ("40002", .transaction("x")), ("55P03", .lockTimeout("x")), ("55006", .server("x")), ("25P02", .transaction("x")), ("42P01", .syntax("x")),
+    ("42501", .server("x")), ("22012", .server("x")), ("", .server("x")), ("HY000", .server("x")),
+])
+func aStateHasItsCase(_ code: String, _ want: SqlError) {
+    #expect(classifySqlState(code, "x") == want)
+    let keeps = match want { case .auth(_) | .syntax(_) => !code.hasPrefix("42") case _ => false }
+    #expect(classifySqlState(code, "x", fatal: true) == if keeps { want } else { .connection("x") })
+}
+
+@Test(arguments: [
+    (.connection("x"), "connection error: x"), (.auth("x"), "authentication failed: x"), (.syntax("x"), "syntax error: x"),
+    (.constraint(Violation(sort: .unique, name: .some("n"), text: "x")), "constraint violation: x"), (.columnNotFound("c"), "column 'c' not found"),
+    (.transaction("x"), "transaction error: x"), (.tryAgain("x"), "conflict with another transaction: x"), (.lockTimeout("x"), "lock timeout: x"),
+    (.server("x"), "server error: x"), (.protocolError("x"), "protocol error: x"), (.decode("x"), "decode error: x"),
+    (.stored("x"), "the work is stored, but its rows could not be read: x"), (.mayBeStored("x"), "the work may or may not be stored: x"),
+    (.busy("x"), "connection is busy: x"), (.closed, "connection closed"),
+])
+func anErrorSaysWhatItIs(_ error: SqlError, _ want: String) { #expect(error.description() == want) }
+
+@Test
+func anErrorOfTheConnectionKeepsItsReason() {
+    for (error, want) in [
+        (IOError.closed, "connection closed by peer"), (.unsupported, "unsupported transport operation"), (.limitExceeded, "byte limit exceeded"),
+        (.notFound, "endpoint not found"), (.other("reset"), "reset"),
+    ] {
+        #expect(sqlErrorFromIO(error) == .connection(want) && SqlError.from(.io(error)) == .connection(want))
+    }
+    #expect(SqlError.from(.closed) == .closed && SqlError.from(.busy("b")) == .busy("b") && SqlError.from(.misuse("m")) == .transaction("m"))
+    #expect(SqlError.from(.leftOpen("a transaction")) == .transaction("a transaction was still open, so its work was rolled back; use sql.withTransaction"))
+    // Only a lost answer leaves a doubt.
+    for (error, want) in [(SqlError.connection("x"), SqlError.mayBeStored("x")), (.protocolError("x"), .mayBeStored("protocol error: x")),
+        (.closed, .mayBeStored("the connection was closed")), (.server("x"), .server("x")), (.tryAgain("x"), .tryAgain("x"))] {
+        #expect(mayBeStored(after: error) == want)
+    }
+    #expect(explainRefusedWrite(.transaction("no (SQLSTATE 25006)")) == onlyReads() && explainRefusedWrite(.transaction("no (SQLSTATE 25P02)")) == .transaction("no (SQLSTATE 25P02)"))
+}
+
+/// A transaction that fails at one of its ends names the statement and keeps the case.
+@Test(arguments: [
+    (.connection("x"), .connection("# failed: x")), (.protocolError("x"), .connection("# failed: protocol error: x")),
+    (.mayBeStored("x"), .mayBeStored("# failed: x")), (.transaction("x"), .transaction("# failed: x")), (.tryAgain("x"), .tryAgain("# failed: x")),
+    (.lockTimeout("x"), .lockTimeout("# failed: x")), (.server("x"), .server("# failed: x")), (.busy("x"), .busy("# failed: x")),
+    (.syntax("x"), .syntax("# failed: x")), (.closed, .closed),
+    (.constraint(Violation(sort: .foreignKey, text: "x")), .constraint(Violation(sort: .foreignKey, text: "x"))),
+])
+func aFailedEndNamesItsStatement(_ error: SqlError, _ want: SqlError) {
+    // The text of the expected error has a mark for the name.
+    let named = { (error: SqlError?, name: String) -> String in f"{error!r}".replacing(name, with: "#") }
+    let wanted: SqlError? = .some(want)
+    let expected = f"{wanted!r}"
+    for (statement, commands) in [("BEGIN", ["BEGIN"]), ("COMMIT", ["BEGIN", "COMMIT", "ROLLBACK"])] {
+        let db = MockSqlDb.create()
+        db.always(statement, .failure(error))
+        #expect(named(withTransaction(db) { _ in .ok(1) }.err(), statement) == expected)
+        #expect(db.executedSql() == commands)
+    }
+    let db = MockSqlDb.create()
+    db.always("RELEASE SAVEPOINT", .failure(error))
+    let result = withTransaction(db) { tx in
+        #expect(named(withTransaction(tx) { _ in .ok(1) }.err(), "RELEASE SAVEPOINT") == expected)
+        return .ok(1)
+    }
+    #expect(result == .ok(1))
+    let begun = MockSqlDb.create()
+    begun.always("SAVEPOINT", .failure(error))
+    let inner = withTransaction(begun) { tx in withTransaction(tx) { _ in .ok(1) } }
+    #expect(named(inner.err(), "SAVEPOINT") == expected && begun.executedSql().last == .some("ROLLBACK"))
+    // The same for a block that undoes everything.
+    for statement in ["BEGIN", "ROLLBACK"] {
+        let db = MockSqlDb.create()
+        db.always(statement, .failure(error))
+        #expect(named(withRollback(db) { _ in .ok(1) }.err(), statement) == expected)
+    }
+}
+
+@Test
+func anUndoneTransactionPassesEverythingOn() {
+    let db = MockSqlDb.create(dialect: .mysql)
+    db.always("SELECT", .rows(columns: ["n"], [[.int(1)], [.int(2)]]))
+    db.always("INSERT", .exec(rowsAffected: 1, lastInsertId: nil))
+    let result = withRollback(db) { tx in
+        #expect(tx.dialect() == .mysql && tx.transactionDepth() == 0)
+        #expect(tx.withRows("SELECT n", params: []) { rows in numbers(rows) } == .ok([1, 2]))
+        return tx.executeEach("INSERT ?", batch: [[.int(1)], [.int(2)]])
+    }
+    #expect(result == .ok(2) && db.executedSql() == ["START TRANSACTION", "SELECT n", "INSERT ?", "INSERT ?", "ROLLBACK"])
+}
+
+/// A reply of the mock is the same through each call.
+@Test
+func theMockFailsWhereItIsToldTo() {
+    let db = MockSqlDb.create()
+    let columns = ["n"]
+    db.always("late", .rowsThenFailure(columns: columns, [[.int(1)], [.int(2)]], .server("late")))
+    db.always("early", .failure(.server("early")))
+    #expect(db.query("late", params: []) == .err(.server("late")) && db.query("early", params: []) == .err(.server("early")))
+    var seen: [Int] = []
+    let read = db.withRows("late", params: []) { rows in
+        for row in rows { seen = seen.appending((row?).int("n")?) }
+        return .ok(1)
+    }
+    #expect(read == .err(.server("late")) && seen == [1, 2])
+    #expect(db.withRows("early", params: []) { _ in .ok(1) } == .err(.server("early")))
+    #expect(db.executeEach("early", batch: [[]]) == .err(.server("early")))
+    for text in ["begin", "Start Transaction", " commit", "rollback to savepoint a", "release a", "savepoint a"] { #expect(db.execute(text, params: []).isOk) }
+}
+
+/// Each place has the last text that it was given to.
+@Test
+func aCacheGivesItsPlacesInTurn() {
+    let cache = StatementCache.create(atMost: 2)
+    let place = { (text: String, target: SqlDialect) -> Int in cache.find(text, for: target).map { found in found.1 }.unwrapOr(-2) }
+    #expect([place("a ?", .postgres), place("b", .postgres), place("a ?", .postgres)] == [0, 1, 0])
+    // A third text takes the place of the oldest, which then takes the next one.
+    #expect([place("c", .postgres), place("b", .postgres), place("a ?", .postgres), place("c", .postgres)] == [0, 1, 1, 0])
+    // Another dialect or another setting reads the same text again, at the same place.
+    #expect(cache.find("a ?", for: .sqlite).map { found in (found.0.text, found.1) } == .ok(("a ?1", 1)))
+    #expect(cache.find("a ?", for: .mysql).map { found in (found.0.text, found.1) } == .ok(("a ?", 1)))
+    let quoted = "SELECT 'a\\', ?"
+    #expect(cache.find(quoted, for: .mysql, backslashEscapes: .some(false)).isOk && cache.find(quoted, for: .mysql, backslashEscapes: .some(true)).isErr)
+    // A text of 16 KiB is still kept.
+    #expect(place("x".repeating(16_384), .postgres) >= 0 && place("x".repeating(16_385), .postgres) == -1)
+    let one = StatementCache.create(atMost: 0)
+    #expect(["a", "b", "a"].map { text in one.find(text, for: .mysql).map { found in found.1 } } == [.ok(0), .ok(0), .ok(0)])
+}
+
+@Test
+func aWatchSaysWhichStatementEndedTheTransaction() {
+    let watch = TransactionWatch.create()
+    let over = "the transaction of this block is over, so nothing was sent; "
+    #expect(watch.refusal() == .transaction("no transaction is open on this connection") && !watch.hasBegun() && !watch.lastSucceeded())
+    watch.begins()
+    watch.begins()
+    // An end without a statement says nothing.
+    watch.ends(nil)
+    #expect(watch.hasBegun() && !watch.lastSucceeded())
+    watch.starts("UPDATE t")
+    #expect(watch.refusal() == .transaction(over + "it ended when this statement was stopped: UPDATE t"))
+    watch.ends(nil)
+    #expect(watch.lastSucceeded())
+    // The error of a commit comes after the statement that succeeded.
+    watch.ends(.some(.server("full")))
+    #expect(watch.refusal() == .transaction(over + "it ended when this statement failed: UPDATE t: server error: full"))
+    watch.ends(.some(.server("another")))
+    #expect(watch.refusal() == .transaction(over + "it ended when this statement failed: UPDATE t: server error: full"))
+    watch.starts("CREATE TABLE t")
+    watch.ends(nil)
+    #expect(watch.lastSucceeded() && watch.refusal() == .transaction(over + "this statement has ended it: CREATE TABLE t"))
+    // Something was refused after it, so a commit must fail.
+    #expect(!watch.lastSucceeded() && watch.refusal() == .transaction(over + "this statement has ended it: CREATE TABLE t"))
+    watch.isOver()
+    #expect(!watch.hasBegun() && watch.refusal() == .transaction("no transaction is open on this connection"))
+}
+
+@Test
+func aPlaceholderHasItsRange() {
+    #expect(rewritePlaceholders("$65535", to: .postgres).map { found in found.0 } == .ok("$65535"))
+    for text in ["$65536", "$99999999999999999999"] { #expect(rewritePlaceholders(text, to: .postgres) == .err(.syntax("placeholder number too large at byte 0"))) }
+    // A `$` that begins no quote is only a character.
+    #expect(rewritePlaceholders("$a b $1", to: .postgres) == .ok(("$a b $1", [0])))
+    #expect(rewritePlaceholders("$", to: .postgres) == .ok(("$", [])))
+    #expect([SqlDialect.postgres, .mysql, .sqlite].map { dialect in f"{dialect}" } == ["postgres", "mysql", "sqlite"])
+}
+
+@Test
+func aValueHasATypeAndAText() {
+    for (value, name, text) in [
+        (SqlValue.nullValue, "NULL", "NULL"), (.bool(true), "Bool", "true"), (.int(-7), "Int", "-7"), (.float(3.0), "Float64", "3.0"),
+        (.text(""), "String", "''"), (.blob([]), "[UInt8]", "x''"), (.float(0.0 / 0.0), "Float64", "NaN"),
+    ] { #expect(value.typeName() == name && value.description() == text && (name == "Float64" || value.toSqlValue() == value)) }
+}
+
+@Test
+func textFromAServerIsUtf8() {
+    #expect(decodeUtf8("π".utf8.toArray(), column: "c") == .ok("π"))
+    for raw in [[255], [0xc0, 0x80], [0xed, 0xa0, 0x80], [0xe2, 0x82]] {
+        #expect(decodeUtf8(raw.map { n in UInt8(n) }, column: "a\nb") == .err(.decode("column 'a\\nb' holds text that is not UTF-8")))
+    }
+    #expect(hexDecode("0aF").isNone && hexDecode("0g").isNone && hexDecode("0aFf") == .some([10, 255]))
+}
