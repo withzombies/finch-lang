@@ -6,16 +6,18 @@ its RFC. The numbers do not change when others are removed.
 
 Those of a paused RFC stay in the RFC.
 
-- **197.** Should a module constant and a default argument accept every operator that a function body does? [The guide](../../guide/src/basics.md#checked-vs-wrapping-arithmetic) says they "use the same arithmetic as a function body", but the compiler evaluates only part of it there: it refuses `<` and the other comparisons of two computed values, `&`, `|`, `^`, `<<`, `>>`, `~`, `Float64` arithmetic and a truncating conversion. Recommended: yes, evaluate them with the rules of a function body, including its overflow errors, so that the sentence in the guide is true.
-- **198.** Should `[T]` and `[K: V]` encode and decode through an `Encoder` or `Decoder` that a program writes? Today an array or a dictionary codes only through the encoder and decoder of the runtime, so a handwritten format cannot carry one. Recommended: yes, by calls on the `Encoder` and `Decoder` traits, with the runtime's own pair kept as the fast path.
-
-- **219.** Should each try of a property test have a memory limit of its own, besides the limit of the test ([RFC 0050](0050-generated-tests.md))? Recommended: no.
-- **225.** Should `finch test --coverage` leave out by default that `a ?? b` or `a?.b` always has a value ([RFC 0051](0051-untested-code.md))? In four modules of the library 1 of 13 such entries was worth a test. In 11 modules 2 of 19 were. Wisps has 65 of them, and none of the 4 that were read led to a test. Recommended: yes. One line would count them, `-v` would show them, and `--deny-untested` would not fail because of them.
-- **226.** Should `zlibDecompress` and `inflate` refuse more bytes after the end of the data? They ignore these today, as Python's `zlib.decompress` does, while `gunzip` refuses them. Recommended: yes, because data is lost without a word otherwise.
-- **227.** Should `http` accept a header value with bytes that are not ASCII? One such byte, for example in a file name, makes the whole message an error today, also when a server answers our client. RFC 9110 section 5.5 says to treat these bytes as opaque data. Recommended: yes for values, in the client and the server. A name stays ASCII.
-- **228.** Should `parseRfc3339` accept only what RFC 3339 allows? Today it also reads `,` before a fraction, `+0100` without a colon and a year with a sign. Recommended: yes. It would still refuse second 60 of a leap second, which the RFC allows, because a `DateTime` cannot hold it.
+- **197.** Should a constant (a `let` outside of a function, or a `static let` in a type) and a default argument accept every operator that a function body does? [The guide](../../guide/src/basics.md#checked-vs-wrapping-arithmetic) says they "use the same arithmetic as a function body", but the compiler evaluates only part of it there: it refuses `<` and the other comparisons of two computed values, `&`, `|`, `^`, `<<`, `>>`, `~`, `Float64` arithmetic and a truncating conversion. Recommended: yes, evaluate them with the rules of a function body, including its overflow errors, so that the sentence in the guide is true.
 
 ## Answered lately
+
+Ryan answered these on 28 December 2026.
+
+- **198.** Yes: `[T]` and `[K: V]` encode and decode through an `Encoder` or `Decoder` that a program writes.
+- **219.** As an option: a test can set a memory limit, which also holds for each try of a property test. There is none by default.
+- **225.** Yes: the coverage list counts values that are never missing in one line, and `-v` shows them.
+- **226.** Yes: `zlibDecompress` and `inflate` refuse bytes after the end of the data.
+- **227.** Yes, and a value stays a `String` in UTF-8. Bytes that are not UTF-8 no longer fail the message, and a separate call gives them unchanged.
+- **228.** Yes: `parseRfc3339` accepts only what RFC 3339 allows, and refuses second 60.
 
 Ryan answered these on 26 December 2026.
 
