@@ -1,7 +1,8 @@
 //! FNV-1a with 64 bits, written once for the toolchain crates that keep its
-//! values: the type ids and the summary fingerprint of `finch-bindgen` are
-//! stored in generated code and compared across builds, so the function may
-//! never give another number for the same bytes. The tests pin it.
+//! values: the type ids and the summary fingerprint of `finch-bindgen` and the
+//! type ids of `finch-codegen` are stored in generated code and compared
+//! across builds, so the function may never give another number for the same
+//! bytes. The tests pin it.
 //!
 //! Framing (separators, length prefixes) is the business of the caller.
 //!

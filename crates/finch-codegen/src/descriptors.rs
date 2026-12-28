@@ -17,6 +17,7 @@ use cranelift_codegen::ir::Signature;
 use cranelift_codegen::isa::CallConv;
 use cranelift_module::{DataId, FuncId as ClifFuncId};
 use finch_abi::collections::{DictOps, ElemOps, KeyEqFn, KeyHashFn, SetOps};
+use finch_abi::fnv::{FNV1A64_BASIS, fnv1a64};
 use finch_abi::{CACHE_LINE_BYTES, SupportedTarget, TypeDesc, TypeFlags, WitnessTable, symbols};
 use finch_mir::{
     ClassDef, ClassId, ClassKind, FuncId, MirFunction, MirModule, MirType, RuntimeKey,
@@ -531,14 +532,9 @@ pub(crate) fn type_desc_bytes(
     bytes
 }
 
-/// Deterministic FNV-1a 64-bit hash for generating stable `TypeDesc::type_id` values.
+/// The `TypeDesc::type_id` of a name, which is the same in every build.
 fn stable_type_id(name: &str) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.as_bytes() {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
+    fnv1a64(FNV1A64_BASIS, name.as_bytes())
 }
 
 /// Sanitizes a MIR nominal display name into an identifier-safe symbol suffix.

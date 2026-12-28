@@ -36,6 +36,13 @@ fn an_environment_is_shared_by_its_fields_and_is_no_class_to_the_runtime() {
     assert_eq!(flags(&module, holds), Some(cyclic));
 }
 
+/// Objects of separate builds are linked together, so an id never changes.
+#[test]
+fn a_type_id_is_the_same_in_every_build() {
+    assert_eq!(stable_type_id("Node"), 0x66bd_1cc6_d2f6_b68d);
+    assert_eq!(stable_type_id("geom.Point"), 0xea61_a16e_5870_f1c5);
+}
+
 #[test]
 fn the_first_parameter_of_an_entry_names_its_environment() {
     let mut module = MirModule::new("environments");

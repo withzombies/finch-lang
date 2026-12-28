@@ -8,6 +8,7 @@
 
 use core::hash::{Hash, Hasher};
 
+use finch_abi::fnv::{FNV1A64_BASIS, fnv1a64};
 use finch_syntax::ast::{FormatConversion, FormatField, FormatSpec, Interpolation};
 
 use crate::hir::{
@@ -20,7 +21,7 @@ pub(super) struct Fnv1aHasher(u64);
 
 impl Default for Fnv1aHasher {
     fn default() -> Self {
-        Self(0xcbf2_9ce4_8422_2325)
+        Self(FNV1A64_BASIS)
     }
 }
 
@@ -30,10 +31,7 @@ impl Hasher for Fnv1aHasher {
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 ^= u64::from(b);
-            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
-        }
+        self.0 = fnv1a64(self.0, bytes);
     }
 
     fn write_u16(&mut self, i: u16) {
