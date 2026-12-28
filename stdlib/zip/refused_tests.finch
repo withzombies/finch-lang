@@ -1,0 +1,261 @@
+// Archives that Python's `zipfile` wrote, changed field by field. The fields and their
+// places are those of APPNOTE.TXT, sections 4.3 and 4.5.
+
+import encoding
+
+// "file" with the bytes "abc", not compressed. The entry takes 37 bytes, its record in
+// the directory 50 and the end record 22.
+let ONE_FILE = "504b03041400000000008318225cc241243503000000030000000400000066696c65616263504b010214031400000000008318225cc24124350300000003000000040000000000000000000000a4810000000066696c65504b0506000000000100010032000000250000000000"
+let RECORD: Int = 37
+let END: Int = 87
+
+// Three entries. Two of them and the archive have a comment, and that of the archive
+// begins like an end record.
+let WITH_COMMENTS = "504b03041400000000008318225c8f5f61fa03000000030000000100000061726564504b03041400000008008318225caccb4e10080000001700000001000000622b4a4d5128c2c400504b03041400000000008318225c0000000000000000000000000100000063504b010214031400000000008318225c8f5f61fa0300000003000000010000000500000000000000a48100000000616669727374504b010214031400000008008318225caccb4e100800000017000000010000000000000000000000a4812200000062504b010214031400000000008318225c000000000000000000000000010000000500000000000000a48149000000637468697264504b0506000000000300030097000000680000000e00504b0506206120636f6d6d656e74"
+
+func fromHex(_ text: String) -> [UInt8] {
+    #require(encoding.decodeHex(text))
+}
+
+func patched(_ data: [UInt8], _ at: Int, _ value: [UInt8]) -> [UInt8] {
+    data.prefix(at)
+        .appending(contentsOf: value)
+        .appending(contentsOf: data.dropFirst(at + value.count))
+}
+
+func inserted(_ data: [UInt8], _ at: Int, _ value: [UInt8]) -> [UInt8] {
+    data.prefix(at)
+        .appending(contentsOf: value)
+        .appending(contentsOf: data.dropFirst(at))
+}
+
+@Test
+func anArchiveOfAnotherProgramIsRead() {
+    #expect(verify(fromHex(ONE_FILE)) == .ok(()))
+    let input = #require(reader(io.MemoryFile(bytes: fromHex(WITH_COMMENTS))))
+    var read: [String] = []
+    while let entry = #require(input.next()) {
+        let body = #require(input.read(100))
+        read = read.appending(f"{entry.name}={String.fromUtf8Lossy(body)}")
+    }
+    #expect(read == ["a=red", "b=red red red red red red", "c="])
+}
+
+@Test(arguments: [
+    (4, [1], .unsupported("multiple disks")),
+    (6, [1], .unsupported("multiple disks")),
+    (8, [2], .unsupported("multiple disks")),
+    (8, [255, 255, 255, 255], .unsupported("ZIP64")),
+    (12, [255, 255, 255, 255], .unsupported("ZIP64")),
+    (16, [255, 255, 255, 255], .unsupported("ZIP64")),
+    (12, [51], .malformed("central directory bounds")),
+    (16, [36], .malformed("central directory bounds")),
+    (8, [2, 0, 2, 0], .malformed("central directory bounds")),
+    (8, [0, 0, 0, 0], .malformed("central directory length")),
+    (20, [1], .truncated),
+    (0, [0], .truncated),
+])
+func anEndRecordIsRefused(_ at: Int, _ value: [UInt8], _ issue: archive.Issue) {
+    #expect(verify(patched(fromHex(ONE_FILE), END + at, value)) == .err(ArchiveError(entry: "zip directory", issue: issue)))
+}
+
+@Test(arguments: [
+    (0, [0], "zip header 1", .malformed("central header signature")),
+    (6, [45], "file", .unsupported("ZIP version, disk or size")),
+    (34, [1], "file", .unsupported("ZIP version, disk or size")),
+    (8, [1], "file", .unsupported("encryption or flags")),
+    (8, [2], "file", .unsupported("encryption or flags")),
+    (8, [0, 32], "file", .unsupported("encryption or flags")),
+    (10, [12], "file", .unsupported("compression method 12")),
+    (20, [4], "file", .malformed("stored size")),
+    (24, [2], "file", .malformed("stored size")),
+    (28, [5], "zip header 1", .truncated),
+    (30, [1], "zip header 1", .truncated),
+    (32, [1], "zip header 1", .truncated),
+    (28, [3], "zip directory", .malformed("central directory length")),
+    (38, [16], "file", .malformed("conflicting file type")),
+    (38, [16, 0, 0, 0], "file", .malformed("entry size")),
+    (38, [8, 0, 0, 0], "file", .unsupported("special file")),
+    (38, [0, 4, 0, 0], "file", .unsupported("special file")),
+    (38, [0, 0, 0, 0x21], "file", .unsupported("special file")),
+    (46, [255], "zip header 1", .malformed("non-UTF-8 name")),
+    (42, [1], "zip directory", .unsupported("archive prefix")),
+    (16, [0], "file", .malformed("local sizes or CRC")),
+])
+func aRecordIsRefused(_ at: Int, _ value: [UInt8], _ entry: String, _ issue: archive.Issue) {
+    #expect(verify(patched(fromHex(ONE_FILE), RECORD + at, value)) == .err(ArchiveError(entry: entry, issue: issue)))
+}
+
+@Test(arguments: [
+    (0, [0], .malformed("local header mismatch")),
+    (4, [45], .malformed("local header mismatch")),
+    (6, [8], .malformed("local header mismatch")),
+    (8, [8], .malformed("local header mismatch")),
+    (14, [0], .malformed("local sizes or CRC")),
+    (18, [2], .malformed("local sizes or CRC")),
+    (22, [2], .malformed("local sizes or CRC")),
+    (26, [5], .malformed("entry bounds")),
+    (28, [1], .malformed("entry bounds")),
+    (26, [3, 0, 1], .malformed("entry bounds")),
+    (30, [70], .malformed("local name mismatch")),
+    (34, [70], .checksum),
+])
+func aLocalHeaderIsRefused(_ at: Int, _ value: [UInt8], _ issue: archive.Issue) {
+    #expect(verify(patched(fromHex(ONE_FILE), at, value)) == .err(ArchiveError(entry: "file", issue: issue)))
+}
+
+@Test
+func everyByteBelongsToAnEntry() {
+    let between = patched(inserted(fromHex(ONE_FILE), RECORD, [0]), END + 1 + 16, [38])
+    #expect(verify(between) == .err(ArchiveError(entry: "file", issue: .malformed("unindexed bytes"))))
+    let before = patched(patched(inserted(fromHex(ONE_FILE), 0, [0]), END + 1 + 16, [38]), RECORD + 1 + 42, [1])
+    #expect(verify(before) == .err(ArchiveError(entry: "zip directory", issue: .unsupported("archive prefix"))))
+    // Two records for one place in the file.
+    let three = fromHex(WITH_COMMENTS)
+    #expect(verify(patched(three, 104 + 52 + 42, [0])).isErr)
+}
+
+// The same field in the directory and before the file.
+func withExtra(_ extra: [UInt8]) -> [UInt8] {
+    let size = UInt8(extra.count)
+    let directory = patched(inserted(fromHex(ONE_FILE), RECORD + 50, extra), RECORD + 30, [size])
+    let both = patched(inserted(directory, 34, extra), 28, [size])
+    let end = END + 2 * extra.count
+    return patched(patched(both, end + 12, [50 + size]), end + 16, [37 + size])
+}
+
+@Test(arguments: [
+    ([], nil),
+    ([0x55, 0x54, 5, 0, 1, 0, 0, 0, 0], nil),
+    ([0x55, 0x54, 0, 0, 0x0a, 0, 1, 0, 7], nil),
+    ([0x55, 0x54, 5], .some(.malformed("extra field header"))),
+    ([0x55, 0x54, 0, 0, 1], .some(.malformed("extra field header"))),
+    ([0x55, 0x54, 2, 0, 1], .some(.malformed("extra field size"))),
+    ([1, 0, 0, 0], .some(.unsupported("extra field 1"))),
+    // A second name, which another program would use.
+    ([0x75, 0x70, 0, 0], .some(.unsupported("extra field 28789"))),
+])
+func anExtraFieldCannotChangeTheEntry(_ extra: [UInt8], _ issue: archive.Issue?) {
+    #expect(verify(withExtra(extra)).err() == issue.map { issue in ArchiveError(entry: "file", issue: issue) })
+}
+
+// Section 4.3.9.3: the signature before the descriptor may be missing.
+@Test
+func aDescriptorHasTwoForms() {
+    let raw: [UInt8] = [75, 76, 74, 6, 0]
+    let data = fixture("file", raw, 3, hash.crc32("abc".utf8.toArray()))
+    let start = 30 + 4 + raw.count
+    let end = data.count - 22
+    let without = { (count: Int) -> [UInt8] in
+        let shorter = data.prefix(start).appending(contentsOf: data.dropFirst(start + count))
+        return patched(shorter, end - count + 16, [UInt8(start + 16 - count)])
+    }
+    #expect(verify(data) == .ok(()) && verify(without(4)) == .ok(()))
+    #expect(verify(without(5)) == .err(ArchiveError(entry: "file", issue: .malformed("descriptor length"))))
+    #expect(verify(patched(data, start, [0])) == .err(ArchiveError(entry: "file", issue: .malformed("descriptor mismatch"))))
+    // The local header has zeros or the right values, and nothing else.
+    #expect(verify(patched(data, 22, [3])) == .ok(()))
+    for at in [14, 18, 22] {
+        #expect(verify(patched(data, at, [99])) == .err(ArchiveError(entry: "file", issue: .malformed("local sizes or CRC"))))
+    }
+    #expect(verify(patched(without(4), start, [0])) == .err(ArchiveError(entry: "file", issue: .malformed("descriptor mismatch"))))
+}
+
+@Test
+func bytesAfterTheCompressedDataAreRefused() {
+    let raw: [UInt8] = [75, 76, 74, 6, 0]
+    let crc = hash.crc32("abc".utf8.toArray())
+    #expect(verify(fixture("file", raw.appending(0), 3, crc)) == .err(ArchiveError(entry: "file", issue: .malformed("deflate stream"))))
+    // One block that is not compressed, which fills the first piece of 64 KiB.
+    let song = "x".repeating(65_531).utf8.toArray()
+    let block: [UInt8] = [1, 0xfb, 0xff, 4, 0]
+    let packed = block.appending(contentsOf: song)
+    #expect(verify(fixture("file", packed, song.count, hash.crc32(song))) == .ok(()))
+    #expect(verify(fixture("file", packed.appending(0), song.count, hash.crc32(song))) == .err(ArchiveError(entry: "file", issue: .malformed("trailing deflate bytes"))))
+    #expect(verify(fixture("file", raw, 0, 0)) == .err(ArchiveError(entry: "file", issue: .malformed("expanded size"))))
+}
+
+@Test(arguments: [
+    (Limits(maxEntries: 2), "zip directory", .limit("entry count")),
+    (Limits(maxNameBytes: 0), "zip header 1", .limit("name bytes")),
+    (Limits(maxStoredBytes: 7), "b", .limit("stored entry bytes")),
+    (Limits(maxEntryBytes: 22), "b", .limit("expanded entry bytes")),
+    (Limits(maxTotalBytes: 25), "b", .limit("total expanded bytes")),
+])
+func aReaderHasLimits(_ limits: Limits, _ entry: String, _ issue: archive.Issue) {
+    #expect(reader(io.MemoryFile(bytes: fromHex(WITH_COMMENTS)), limits: limits).err() == .some(ArchiveError(entry: entry, issue: issue)))
+}
+
+@Test
+func aReadOfNothingIsRefusedAndHarmless() {
+    let input = #require(reader(io.MemoryFile(bytes: fromHex(ONE_FILE))))
+    #expect(input.read(1) == .ok([]) && input.next().isOk)
+    #expect(input.read(0) == .err(ArchiveError(entry: "zip", issue: .malformed("read size"))))
+    #expect(input.read(-1) == .err(ArchiveError(entry: "zip", issue: .malformed("read size"))))
+    #expect(input.read(10) == .ok("abc".utf8.toArray()))
+}
+
+@Test
+func aWriterHasLimitsAndStaysClosed() {
+    let wide = Limits(maxEntryBytes: Int.max, maxTotalBytes: Int.max, maxNameBytes: Int.max)
+    let none = bytes.ByteReader.fromBytes([])
+    let fields = archive.Issue.limit("ZIP32 header fields")
+    #expect(writer(bytes.ByteWriter.empty(), limits: wide).addFile("a", size: 0xFFFF_FFFF, from: none) == .err(ArchiveError(entry: "a", issue: fields)))
+    #expect(writer(bytes.ByteWriter.empty(), limits: wide).addFile("a", size: 0xFFFF_FFFE, from: none) == .err(ArchiveError(entry: "a", issue: .truncated)))
+    let name = "a/".repeating(32_768)
+    #expect(writer(bytes.ByteWriter.empty(), limits: wide).addDirectory(name) == .err(ArchiveError(entry: name, issue: fields)))
+    let small = writer(bytes.ByteWriter.empty(), limits: Limits(maxStoredBytes: 2))
+    #expect(small.addFile("two", data: [1, 2]) == .ok(()))
+    #expect(small.addFile("three", data: [1, 2, 3]) == .err(ArchiveError(entry: "three", issue: .limit("stored entry bytes"))))
+    #expect(small.addFile("one", data: [1]) == .err(ArchiveError(entry: "one", issue: .closed)))
+    var ran = false
+    let used: Result<Int, ArchiveError> = small.use { _ in
+        ran = true
+        return .ok(1)
+    }
+    #expect(!ran && used == .err(ArchiveError(entry: "zip directory", issue: .closed)))
+}
+
+// A slash at the end makes a directory, also without the attribute.
+@Test
+func aNameWithASlashIsADirectory() {
+    let entry = Entry(name: "docs", kind: .file, size: 0)
+    let record = Record(entry: entry, rawName: "docs/", flags: 0, method: 0, crc: 0, stored: 0, offset: 0)
+    let first = header(record, central: false)
+    let second = patched(header(record, central: true), 38, [0, 0, 0, 0])
+    let data = first.appending(contentsOf: second)
+        .appending(contentsOf: endRecord(Directory(count: 1, offset: first.count, length: second.count)))
+    #expect(#require(reader(io.MemoryFile(bytes: data))).entries() == [Entry(name: "docs", kind: .directory, size: 0)])
+}
+
+@Test
+func aWriterCompressesWhenAsked() {
+    let song = "chirp ".repeating(1000).utf8.toArray()
+    let size = { (compression: Compression) -> Int in
+        let buffer = bytes.ByteWriter.empty()
+        #expect(writer(buffer).use { out in out.addFile("song", data: song, compression: compression) } == .ok(()))
+        #expect(buffer.toBytes()[8] == (if compression == .stored { 0 } else { 8 }))
+        return buffer.count()
+    }
+    #expect(size(.stored) > 6000 && size(.deflate) < 300)
+    // The name of a directory ends with a slash, which other programs look for.
+    let buffer = bytes.ByteWriter.empty()
+    #expect(writer(buffer).addDirectory("docs").isOk)
+    #expect(buffer.toBytes()[26] == 5 && buffer.toBytes().slice(30..<35) == "docs/".utf8.toArray())
+}
+
+// The directory has no extra field, and the header of the file has one.
+@Test
+func anExtraFieldBeforeTheFileIsRead() {
+    let extra: [UInt8] = [0x75, 0x70, 0, 0]
+    let data = patched(inserted(fromHex(ONE_FILE), 34, extra), 28, [4])
+    #expect(verify(patched(data, END + 4 + 16, [41])) == .err(ArchiveError(entry: "file", issue: .unsupported("extra field 28789"))))
+}
+
+@Test
+func theFirstErrorStays() {
+    let input = #require(reader(io.MemoryFile(bytes: patched(fromHex(ONE_FILE), 34, [70]))))
+    let damaged = ArchiveError(entry: "file", issue: .checksum)
+    #expect(input.next().isOk && input.read(10) == .err(damaged))
+    #expect(input.read(10) == .err(damaged) && input.next() == .err(damaged))
+}
