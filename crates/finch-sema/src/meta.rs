@@ -27,10 +27,7 @@ use crate::hir::{
     ParamSummary, TypeFacts, TypedPackage, Vis,
 };
 use crate::ids::{CallableKey, DefId, ModuleId, WellKnown};
-use crate::module_loader::{
-    ExternalFuncSummary, ExternalModuleSummary, ExternalOrigin, ExternalParamSummary,
-    ExternalTraitSummary, ExternalTypeSummary,
-};
+use crate::module_loader::{ExternalModuleSummary, ExternalOrigin};
 use crate::ty::Ty;
 use fingerprint::{Fnv1aHasher, fingerprint_func_body};
 
@@ -561,63 +558,15 @@ impl ModuleSummary {
 
     /// Converts this `.meta` summary into an [`ExternalModuleSummary`] that downstream
     /// compilations can import without re-parsing this module's source files!
+    /// Its types, traits and functions stay in the summary, where the collector
+    /// reads them.
     pub fn to_external_module_summary(&self) -> ExternalModuleSummary {
-        let types = self
-            .types
-            .iter()
-            .map(|t| ExternalTypeSummary {
-                name: t.name.clone(),
-                generic_params: t.generics.iter().map(|g| g.name.clone()).collect(),
-                facts: t.facts.clone(),
-                source_def_id: Some(t.source_def_id),
-            })
-            .collect();
-        let traits = self
-            .traits
-            .iter()
-            .map(|tr| ExternalTraitSummary {
-                name: tr.name.clone(),
-                assoc_types: tr.assoc_types.clone(),
-                methods: tr.methods.iter().map(meta_func_to_external).collect(),
-            })
-            .collect();
-        let functions = self.functions.iter().map(meta_func_to_external).collect();
         ExternalModuleSummary {
             package_name: self.identity.package_name.clone(),
             module_name: self.identity.module_name.clone(),
             origin: ExternalOrigin::FinchMeta(Box::new(self.clone())),
-            types,
-            traits,
-            functions,
-            unselected_hints: Vec::new(),
+            ..ExternalModuleSummary::default()
         }
-    }
-}
-
-fn meta_func_to_external(m: &MetaFuncEntry) -> ExternalFuncSummary {
-    ExternalFuncSummary {
-        name: m.name.clone(),
-        owner_type: m.owner_type.clone(),
-        is_static: m.is_static,
-        params: m
-            .params
-            .iter()
-            .map(|p| ExternalParamSummary {
-                external_label: p.ext_label.clone(),
-                internal_name: p.int_name.clone(),
-                ty: p.ty.clone(),
-                is_sending: p.is_sending,
-                has_default: p.has_default,
-            })
-            .collect(),
-        ret_ty: m.ret_ty.clone(),
-        ret_sending: false,
-        c_symbol: Some(m.symbol.clone()),
-        is_blocking: m.exit_summary.can_block,
-        is_audited_exit_safe: m.exit_summary.audited_safe,
-        callback_summaries: m.callback_summaries.clone(),
-        ownership_summary: m.ownership_summary.clone(),
-        exit_summary: Some(m.exit_summary.clone()),
     }
 }
 
