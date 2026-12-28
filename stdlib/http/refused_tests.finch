@@ -27,6 +27,16 @@ func responseBody(_ wire: String, isHead: Bool = false, size: Int = 16384) -> Re
     return .ok(String.fromUtf8Lossy(body))
 }
 
+/// HTTP/1.0 has no transfer encodings, so a program in front may have read another length.
+// https://www.rfc-editor.org/rfc/rfc9112.html#section-6.1-16
+@Test
+func anOldRequestHasNoChunks() {
+    let chunks = "\r\n\r\n3\r\nabc\r\n0\r\n\r\n"
+    #expect(requestBody("POST / HTTP/1.0\r\nTransfer-Encoding: chunked" + chunks) == .err(400))
+    #expect(requestBody("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked" + chunks) == .ok("abc"))
+    #expect(requestBody("POST / HTTP/1.0\r\nContent-Length: 3\r\n\r\nabc") == .ok("abc"))
+}
+
 /// A server refuses a `Host` that cannot be a host.
 // https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2-6
 // https://github.com/golang/go/blob/go1.22.0/src/net/http/serve_test.go (TestServerValidatesHostHeader)

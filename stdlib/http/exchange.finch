@@ -65,6 +65,9 @@ func http1ReadRequestHead(_ reader: HttpBufReader, from link: tls.SocketLink? = 
         return .err(.protocolError("an HTTP/1.1 request needs exactly one Host header"))
     }
     if let host = headers.get("host"), !httpIsHost(host) { return .err(.protocolError("invalid Host header")) }
+    if reader.http1_0 && headers.contains("transfer-encoding") {
+        return .err(.protocolError("an HTTP/1.0 request cannot have a transfer encoding"))
+    }
     let (chunked, given) = http1Framing(headers)?
     let length = given ?? 0
     let hasBody = chunked || length > 0

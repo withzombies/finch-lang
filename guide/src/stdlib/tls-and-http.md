@@ -1290,7 +1290,8 @@ body limit. The defaults allow 65,536 header bytes and 16 MiB of body.
 An oversized header gives `431` and an oversized body gives `413`.
 The parser checks declared and chunked lengths before reading the
 payload. Invalid input only ends the affected connection. An HTTP/1.1 request
-needs exactly one `Host`, and its target has no control characters.
+needs exactly one `Host`, which has only the characters of a host and a port, and its
+target has no control characters. An HTTP/1.0 request has no `Transfer-Encoding`.
 Otherwise the client gets `400`. Methods are compared exactly, so `delete` is
 an unknown method and gets `501`. A proxy in front of the server reads the
 same bytes, and these rules keep it from reading another request. For a `HEAD`
