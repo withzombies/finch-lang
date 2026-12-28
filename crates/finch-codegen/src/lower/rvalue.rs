@@ -6,6 +6,7 @@
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{InstBuilder, MemFlagsData, TrapCode, Value, types};
 use cranelift_frontend::FunctionBuilder;
+use finch_abi::int_range::IntRange;
 use finch_abi::{BufferHeader, OBJ_HEADER_SIZE, ObjHeader, symbols};
 use finch_diagnostics::Span;
 use finch_mir::{
@@ -577,11 +578,8 @@ fn resize_int(
     }
 }
 
-const fn signed_min(bits: u8) -> i64 {
-    match bits {
-        8 => i8::MIN as i64,
-        16 => i16::MIN as i64,
-        32 => i32::MIN as i64,
-        _ => i64::MIN,
-    }
+/// A width that no type has gets a 64-bit register, see [`int_clif_ty`].
+fn signed_min(bits: u8) -> i64 {
+    let range = IntRange::new(bits, true).unwrap_or(IntRange::I64);
+    range.min() as i64
 }

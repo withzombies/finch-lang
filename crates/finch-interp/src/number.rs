@@ -3,8 +3,13 @@
 //! build's overflow settings. Even UInt64 multiplication fits in 128 raw bits.
 use crate::value::Value;
 use crate::{Eval, invalid, trap};
+use finch_abi::int_range::IntRange;
 use finch_abi::traps;
 use finch_mir::{BinaryOp, MirType, UnaryOp};
+
+fn range(bits: u8, signed: bool) -> Eval<IntRange> {
+    IntRange::new(bits, signed).ok_or_else(|| invalid(format!("invalid integer width {bits}")))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Integer {
@@ -23,17 +28,8 @@ impl Integer {
 
     /// Keep the low N bits, then extend the sign of the new value.
     fn cast(value: i128, bits: u8, signed: bool) -> Eval<Self> {
-        if !matches!(bits, 8 | 16 | 32 | 64) {
-            return Err(invalid(format!("invalid integer width {bits}")));
-        }
-        let shift = 128 - bits;
-        let value = if signed {
-            (value << shift) >> shift
-        } else {
-            value & ((1_i128 << bits) - 1)
-        };
         Ok(Self {
-            value,
+            value: range(bits, signed)?.wrap(value),
             bits,
             signed,
         })
@@ -87,7 +83,7 @@ impl Integer {
                 if b == 0 {
                     return Err(trap(traps::message(traps::DIVISION_BY_ZERO)));
                 }
-                if self.signed && a == -(1_i128 << (self.bits - 1)) && b == -1 {
+                if range(self.bits, self.signed)?.division_overflows(a, b) {
                     return Err(trap(traps::message(traps::OVERFLOW)));
                 }
                 self.checked(if op == Div { a / b } else { a % b })
