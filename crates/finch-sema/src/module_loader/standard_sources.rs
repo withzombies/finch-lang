@@ -606,13 +606,13 @@ standard_modules! {
         "process/edges_tests",
     ],
     "uri" = 37 => STD_URI ["uri/uri", "uri/paths", "uri/percent", "uri/parser", "uri/standard_tests", "uri/uri_tests"],
-    "cli" = 38 => STD_CLI ["cli/cli", "cli/arguments", "cli/cli_tests"],
+    "cli" = 38 => STD_CLI ["cli/cli", "cli/arguments", "cli/cli_tests", "cli/usage_tests"],
     "fmt" = 39 => STD_FMT ["fmt/fmt"],
     "term" = 40 => STD_TERM ["term/term", "term/style", "term/layout", "term/term_tests", "term/styles_tests"],
     /// Bit operations on machine integers.
     "bits" = 42 => STD_BITS ["bits/bits"],
     /// Immutable numeric IP addresses, prefixes and socket endpoints.
-    "ip" = 43 => STD_IP ["ip/ip"],
+    "ip" = 43 => STD_IP ["ip/ip", "ip/ip_tests"],
     "websocket" = 59 => STD_WEBSOCKET [
         "websocket/websocket",
         "websocket/handshake",

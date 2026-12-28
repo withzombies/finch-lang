@@ -1,0 +1,62 @@
+// The whole help text, long flags, and each error.
+
+func search() -> Command {
+    Command.new("search").version("2.1").about("Find birds")
+        .flag(Flag.bool("exact", short: "x", help: "Whole words"))
+        .flag(Flag.bool("verbose", help: "Say more"))
+        .option(Opt.string("out", short: "o", default: "-", valueName: "FILE", help: "Where to write"))
+        .option(Opt.int("limit", default: 10, help: "At most this many"))
+        .arg(Arg.required("term", help: "What to find"))
+        .arg(Arg.optional("place", help: "Where"))
+}
+
+@Test
+func theHelpTextIsComplete() {
+    #expect(search().allowRest().helpText() == """
+        search 2.1
+        Find birds
+
+        USAGE:
+          search [OPTIONS] <term> [place] [ARGS...]
+
+        ARGS:
+          <term>   What to find
+          [place]  Where
+
+        OPTIONS:
+          -x, --exact       Whole words
+              --verbose     Say more
+          -o, --out <FILE>  Where to write
+              --limit <N>   At most this many
+          -h, --help        Print help information
+        """)
+    #expect(Command.new("a").helpText() == "a\n\nUSAGE:\n  a [OPTIONS]\n\nOPTIONS:\n  -h, --help  Print help information")
+}
+
+@Test
+func aLongFlagTakesNoValue() {
+    let given = #require(search().parseArgs(["--exact", "wren", "--verbose"]))
+    #expect(given.bool("exact") && given.bool("verbose") && given.arg("term") == "wren" && given.arg("place") == "")
+    // The next word belongs to an option, whatever it looks like.
+    let given = #require(search().parseArgs(["--out", "--exact", "-o", "--", "-"]))
+    #expect(given.strings("out") == ["--exact", "--"] && !given.bool("exact") && given.arg("term") == "-")
+    #expect(search().parseArgs(["--out=a=b", "x"]).map { given in given.string("out") } == .ok("a=b") && search().parseArgs(["--out=", "x"]).map { given in given.optString("out") } == .ok(.some("")))
+}
+
+@Test(arguments: [
+    (["--exact=yes", "a"], CliError.unknownOption("--exact")), (["--ex", "a"], .unknownOption("--ex")), (["--=a"], .unknownOption("--")), (["-out", "a"], .unknownOption("-out")), (["-xo", "a"], .unknownOption("-xo")),
+    (["a", "--out"], .missingValue("--out")), (["a", "-o"], .missingValue("-o")), ([], .missingPositional("term")), (["--"], .missingPositional("term")), (["a", "b", "--", "--c"], .unexpectedPositional("--c")),
+    (["a", "--limit", "1e3"], .invalidValue("--limit", "1e3", "invalid digit \"e\"")), (["a", "--limit=9223372036854775808"], .invalidValue("--limit", "9223372036854775808", "integer is out of range")),
+])
+func aWrongArgumentIsNamed(_ given: [String], _ error: CliError) { #expect(search().parseArgs(given) == .err(error)) }
+
+@Test(arguments: [
+    (CliError.unknownOption("-q"), "unknown option '-q'"), (.missingValue("--out"), "option '--out' requires a value"), (.invalidValue("--n", "x", "why"), "option '--n' cannot be 'x': why"),
+    (.missingPositional("term"), "missing required argument '<term>'"), (.unexpectedPositional("b"), "unexpected argument 'b'"), (.validation("two options with one name"), "two options with one name"),
+])
+func aUsageErrorSaysWhatToChange(_ error: CliError, _ text: String) { #expect(error.description() == text) }
+
+@Test
+func theNameOfTheProgramIsNoArgument() {
+    #expect(dropFirstArg(["tool", "a", "tool"]) == ["a", "tool"] && dropFirstArg(["tool"]).isEmpty && dropFirstArg([]).isEmpty)
+}

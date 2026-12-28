@@ -1,0 +1,59 @@
+// Text that is no network, the first and last address of networks, and every error.
+
+func addressOf(_ text: String) -> IpAddress { #require(IpAddress.parse(text)) }
+
+/// The errors are those of Go's `netip.ParsePrefix`, except for host bits, which Go keeps. Go's
+/// cases are in https://github.com/golang/go/blob/go1.22.0/src/net/netip/netip_test.go.
+@Test(arguments: [
+    ("192.168.0.0", AddressError.invalidPrefix("192.168.0.0")), ("1.257.1.1/24", .invalidAddress("1.257.1.1")), ("/8", .invalidAddress("")), ("1.1.1.0/", .invalidPrefix("1.1.1.0/")),
+    ("1.1.1.0/q", .invalidPrefix("1.1.1.0/q")), ("1.1.1.0/-1", .invalidPrefix("1.1.1.0/-1")), ("1.1.1.0/+1", .invalidPrefix("1.1.1.0/+1")), ("1.1.1.0/33", .invalidPrefixLength(33)),
+    ("1.1.1.0/1000", .invalidPrefix("1.1.1.0/1000")), ("2001::/129", .invalidPrefixLength(129)), ("2001::/ 8", .invalidPrefix("2001::/ 8")), ("1.1.1.1/24", .hostBitsSet("1.1.1.1/24")),
+    ("2001::1/64", .hostBitsSet("2001::1/64")), ("::1%lo/128", .invalidAddress("::1%lo")), ("1.1.1.0/24/24", .invalidPrefix("1.1.1.0/24/24")), ("", .invalidPrefix("")),
+])
+func thatIsNoNetwork(_ text: String, _ error: AddressError) { #expect(IpPrefix.parse(text) == .err(error)) }
+
+/// `(address, length, network, first address outside)`, from Python's `ipaddress`.
+@Test(arguments: [
+    ("192.0.2.200", 0, "0.0.0.0/0", ""), ("192.0.2.200", 1, "128.0.0.0/1", "127.255.255.255"), ("192.0.2.200", 25, "192.0.2.128/25", "192.0.2.127"), ("192.0.2.200", 32, "192.0.2.200/32", "192.0.2.201"),
+    ("2001:db8::ffff:1", 0, "::/0", ""), ("2001:db8::ffff:1", 32, "2001:db8::/32", "2001:db9::"), ("2001:db8::ffff:1", 63, "2001:db8::/63", "2001:db8:0:2::"), ("2001:db8::ffff:1", 64, "2001:db8::/64", "2001:db8:0:1::"),
+    ("2001:db8::8000:0:0:1", 65, "2001:db8:0:0:8000::/65", "2001:db8::7fff:ffff:ffff:ffff"), ("2001:db8::ffff:1", 112, "2001:db8::ffff:0/112", "2001:db8::fffe:ffff"), ("2001:db8::ffff:1", 128, "2001:db8::ffff:1/128", "2001:db8::ffff:0"),
+])
+func aNetworkBeginsWhereItsBitsSay(_ address: String, _ length: Int, _ network: String, _ outside: String) {
+    let ip = addressOf(address)
+    let block = #require(IpPrefix.containing(ip, length: length))
+    #expect(block.description() == network && IpPrefix.parse(network) == .ok(block) && block.length() == length && block.contains(ip) && block.contains(block.network()))
+    if !outside.isEmpty { #expect(!block.contains(addressOf(outside))) }
+}
+
+@Test
+func anAddressKnowsItsKindAndItsBytes() {
+    let (four, six) = (addressOf("1.2.3.4"), addressOf("::1.2.3.4"))
+    #expect(four.family() == .ipv4 && six.family() == .ipv6 && f"{four.family()} {six.family()}" == "IPv4 IPv6")
+    // Only ::ffff:0:0/96 stands for IPv4, and not the old `::1.2.3.4`.
+    #expect(six.unmapped() == six && addressOf("1::ffff:1.2.3.4").unmapped().family() == .ipv6 && addressOf("::1:ffff:1.2.3.4").unmapped().family() == .ipv6)
+    #expect(four.bytes() == [1, 2, 3, 4] && six.bytes() == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4])
+    for count in [0, 1, 3, 5, 15, 17] { #expect(IpAddress.fromBytes("a".repeating(count).utf8.toArray()) == .err(.invalidByteCount(count))) }
+    #expect(!addressOf("126.255.255.255").isLoopback() && !addressOf("128.0.0.0").isLoopback() && !addressOf("::2").isLoopback() && !addressOf("1::1").isLoopback())
+    #expect(!addressOf("223.255.255.255").isMulticast() && addressOf("239.255.255.255").isMulticast() && !addressOf("240.0.0.0").isMulticast() && !addressOf("fe00::").isMulticast())
+    #expect(!addressOf("0.0.0.1").isUnspecified() && !addressOf("1::").isUnspecified())
+}
+
+@Test
+func anEndpointKeepsItsZoneAndRefusesTheRest() {
+    let six = addressOf("fe80::1")
+    for zone in ["en0", "1", "eth0.100", "4294967295"] {
+        let peer = #require(SocketAddress.of(six, port: 65535, zone: zone))
+        #expect(peer.zone() == .some(zone) && peer.address() == six && peer.port() == 65535 && SocketAddress.parse(peer.description()) == .ok(peer))
+    }
+    for zone in ["", "a]:1", "a%b", "a/b", "a b", "a\n", "a\0", "[a"] { #expect(SocketAddress.of(six, port: 1, zone: zone) == .err(.invalidZone(zone))) }
+    #expect(SocketAddress.of(addressOf("1.2.3.4"), port: 1, zone: "en0") == .err(.invalidZone("en0")))
+    for port in [-1, 65536, Int.max] { #expect(SocketAddress.of(six, port: port) == .err(.invalidPort(port)) && SocketAddress.of(six, port: port, zone: "en0") == .err(.invalidPort(port))) }
+    #expect(SocketAddress.of(addressOf("1.2.3.4"), port: 80).map { at in f"{at}" } == .ok("1.2.3.4:80"))
+}
+
+@Test(arguments: [
+    (AddressError.invalidAddress("a\n"), "invalid IP address \"a\\n\""), (.invalidByteCount(3), "expected 4 or 16 address bytes, found 3"), (.invalidPrefix("a"), "invalid address prefix \"a\""),
+    (.invalidPrefixLength(33), "prefix length 33 is out of range"), (.hostBitsSet("1.1.1.1/8"), "address prefix \"1.1.1.1/8\" has host bits set"), (.invalidEndpoint("a"), "invalid socket address \"a\""),
+    (.invalidPort(-1), "port -1 is outside 0...65535"), (.invalidZone(""), "invalid IPv6 zone \"\""),
+])
+func anAddressErrorSaysWhatIsWrong(_ error: AddressError, _ text: String) { #expect(error.description() == text) }
