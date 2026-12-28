@@ -1,0 +1,167 @@
+// What RFC 4648, RFC 3986 and RFC 4180 forbid, and every symbol of the alphabets.
+
+// Python's `base64` gives these bytes for the alphabets in their own order.
+@Test
+func everySymbolHasItsValue() {
+    let sixes = "00108310518720928b30d38f41149351559761969b71d79f8218a39259a7a29aabb2dbafc31cb3d35db7e39ebbf3dfbf"
+    let upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    #expect(decodeBase64(upper + "+/").map(encodeHex) == .ok(sixes))
+    #expect(decodeBase64Url(upper + "-_").map(encodeHex) == .ok(sixes))
+    #expect(encodeBase64(#require(decodeHex(sixes))) == upper + "+/")
+    #expect(encodeBase64Url(#require(decodeHex(sixes))) == upper + "-_")
+    let fives = "00443214c74254b635cf84653a56d7c675be77df"
+    let standard = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    let hex = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+    let crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    for text in [standard, standard.lowercased()] { #expect(decodeBase32(text).map(encodeHex) == .ok(fives)) }
+    for text in [hex, hex.lowercased()] { #expect(decodeBase32Hex(text).map(encodeHex) == .ok(fives)) }
+    for text in [crockford, crockford.lowercased()] { #expect(decodeCrockford32(text).map(encodeHex) == .ok(fives)) }
+    let bytes = #require(decodeHex(fives))
+    #expect(encodeBase32(bytes) == standard)
+    #expect(encodeBase32Hex(bytes) == hex)
+    #expect(encodeCrockford32(bytes) == crockford)
+}
+
+// The characters beside each range of an alphabet are not part of it.
+@Test(arguments: [
+    ("base32", "@[189`{"),
+    ("base32hex", "/:@W`w"),
+    ("crockford", "/:@[Uu`{"),
+    ("base64", "*,.:@[`{-_"),
+    ("base64url", "+,./:@[^`{"),
+    ("hex", "/:@G`g"),
+])
+func aNeighborOfTheAlphabetIsNamed(_ codec: String, _ wrong: String) {
+    for symbol in wrong {
+        let text = "0000000" + symbol
+        let found = match codec {
+            case "base32" => decodeBase32("AAAAAAA" + symbol)
+            case "base32hex" => decodeBase32Hex(text)
+            case "crockford" => decodeCrockford32(text)
+            case "base64" => decodeBase64(text)
+            case "base64url" => decodeBase64Url(text)
+            case _ => decodeHex(text)
+        }
+        #expect(found == .err(.invalidCharacter(symbol, 7)))
+    }
+}
+
+@Test(arguments: [
+    ("MZXW6", .invalidLength(5)),
+    ("MZXW6YTBO", .invalidLength(9)),
+    ("MZ=W6YTB", .invalidPadding),
+    ("=ZXW6YTB", .invalidPadding),
+    ("M=======", .invalidPadding),
+    ("MZX=====", .invalidPadding),
+    ("========", .invalidPadding),
+    ("MZXW6YTé", .invalidLength(9)),
+    ("MZXW6Yé", .invalidCharacter("é", 6)),
+])
+func paddedBase32IsWhole(_ text: String, _ expected: EncodingError) {
+    #expect(decodeBase32(text) == .err(expected))
+}
+
+@Test(arguments: [
+    ("000-U", .invalidCharacter("U", 4)),
+    ("-0--0-0!", .invalidCharacter("!", 7)),
+    ("0-", .invalidLength(1)),
+    ("0=", .invalidPadding),
+    ("01", .invalidPadding),
+])
+func crockfordCountsItsHyphensInAPosition(_ text: String, _ expected: EncodingError) {
+    #expect(decodeCrockford32(text) == .err(expected))
+}
+
+@Test
+func onlyHyphensAreNoBytes() {
+    #expect(decodeCrockford32("--") == .ok([]))
+}
+
+@Test(arguments: ["====", "Zg=", "Zg==Zg==", "Z=g=", "Zg==="])
+func paddedBase64EndsOnce(_ text: String) {
+    let count = text.utf8.count
+    #expect(decodeBase64(text) == .err(if count % 4 == 0 { .invalidPadding } else { .invalidLength(count) }))
+}
+
+@Test
+func aFailureOfTheFirstCodecIsKept() {
+    #expect(transcode("abc", from: HexCodec.lowercase, to: Base64Codec.standard) == .err(.invalidLength(3)))
+    #expect(transcode("A", from: Base64Codec.urlNoPad, to: HexCodec.lowercase) == .err(.invalidLength(1)))
+}
+
+@Test(arguments: [
+    ("%", 0), ("a%2", 1), ("%2g", 0), ("%g2", 0), ("%2/", 0), ("%2:", 0), ("%@0", 0), ("%`0", 0), ("é%2G", 2), ("%%20", 0),
+])
+func anEscapeHasTwoHexDigits(_ text: String, _ at: Int) {
+    #expect(percentDecode(text) == .err(.malformedEscape(at)))
+    #expect(percentDecodeUtf8(text) == .err(.malformedEscape(at)))
+    #expect(decodeFormQueryBytes(text + "=1") == .err(.malformedEscape(at)))
+    #expect(decodeFormQueryBytes("k=" + text) == .err(.malformedEscape(at)))
+}
+
+@Test
+func aFormHoldsUtf8() {
+    for text in ["%FF=1", "k=%C3", "k=%C0%AF"] {
+        #expect(decodeFormQueryBytes(text) == .err(.invalidUtf8))
+        #expect(decodeFormQuery(text) == .err(.invalidUtf8))
+    }
+    #expect(decodeFormQuery("&&a&=b&") == .ok([("a", ""), ("", "b")]))
+}
+
+// RFC 3986 section 3.3 lists what a segment holds, and section 2.3 what is never escaped.
+@Test
+func aPathSegmentKeepsItsOwnSigns() {
+    let kept = "azAZ09-._~!$&'()*+,;=:@"
+    #expect(percentEncodePathSegment(kept) == kept)
+    #expect(percentEncodePathSegment("/?#[]%\"<>\\^`{|} ") == "%2F%3F%23%5B%5D%25%22%3C%3E%5C%5E%60%7B%7C%7D%20")
+    #expect(percentEncode(kept) == "azAZ09-._~%21%24%26%27%28%29%2A%2B%2C%3B%3D%3A%40")
+}
+
+@Test(arguments: [
+    (.unclosedQuote, "unclosed quoted field"),
+    (.unexpectedQuote, "quote inside an unquoted field"),
+    (.afterQuote, "expected a separator or record terminator after a closing quote"),
+    (.bareCarriageReturn, "expected LF after CR"),
+    (.invalidUtf8, "invalid UTF-8 in field"),
+    (.emptyRecord, "a record must have at least one field"),
+    (.wrongWidth(2, 3), "expected 2 fields, found 3"),
+    (.closed, "CSV parser is closed"),
+])
+func aCsvErrorIsReadable(_ reason: CsvErrorReason, _ expected: String) {
+    #expect(reason.description() == expected)
+    #expect(EncodingError.csv(4, 2, reason).description() == f"CSV record 4, field 2: {expected}")
+}
+
+@Test(arguments: [
+    (.invalidCharacter("!", 4), "invalid character '!' at index 4"),
+    (.invalidLength(3), "invalid encoded length 3"),
+    (.invalidPadding, "invalid padding or non-zero trailing pad bits"),
+    (.invalidUtf8, "invalid UTF-8 byte sequence"),
+    (.malformedEscape(7), "malformed percent escape at index 7"),
+])
+func anErrorIsReadable(_ error: EncodingError, _ expected: String) {
+    #expect(error.description() == expected)
+}
+
+@Test
+func aCsvParserStaysClosedAfterItsEnd() {
+    let bad = CsvParser.new()
+    #expect(bad.push(bytes: [97, 44, 255]) == .ok([]))
+    #expect(bad.finish() == .err(.csv(1, 2, .invalidUtf8)))
+    #expect(bad.push("a") == .err(.csv(1, 1, .closed)))
+    let done = CsvParser.new()
+    #expect(done.push("a\nb\n") == .ok([["a"], ["b"]]))
+    #expect(done.finish() == .ok([]))
+    #expect(done.finish() == .err(.csv(3, 1, .closed)))
+    #expect(formatCsv([["a"], []]) == .err(.csv(2, 1, .emptyRecord)))
+}
+
+@Test
+func aSignOfAnotherFormatIsOrdinary() {
+    // Only Crockford skips hyphens, only a form reads `+` as a space, and only an empty
+    // field on its own needs quotes.
+    #expect(decodeBase32("MZ-W6YTB") == .err(.invalidCharacter("-", 2)))
+    #expect(percentDecode("a+b") == .ok("a+b".utf8.toArray()))
+    #expect(formatCsv([["a"], [""]]) == .ok("a\r\n\"\""))
+    #expect(formatCsv([["a\rb", "c"]]) == .ok("\"a\rb\",c"))
+}

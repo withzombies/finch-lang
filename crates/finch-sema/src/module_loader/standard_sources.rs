@@ -168,6 +168,7 @@ standard_modules! {
         "encoding/encoding_tests",
         "encoding/conversion_tests",
         "encoding/csv_tests",
+        "encoding/refused_tests",
     ],
     "bytes" = 15 => STD_BYTES [
         "bytes/bytes",
