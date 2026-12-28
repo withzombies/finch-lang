@@ -211,6 +211,28 @@ can still see how the closure was made. Declare the field as
 returned, kept in an array or handed to an actor. See
 [storing a closure that several tasks call](functions-and-closures.md#storing-a-closure-that-several-tasks-call).
 
+A `move` into the struct keeps what Finch knows about the closure. Here
+`greet` captures a `String`, so two tasks can call it through `run`:
+
+```finch
+struct Job { let run: () -> String }
+
+func main() {
+    let name = "Ada"
+    let greet = { () -> String in f"Hello, {name}" }
+    let job = Job(run: move greet)
+    let run = job.run
+    par let first = run()
+    par let second = run()
+    precondition(first == second)
+}
+```
+
+The same program is an error if `greet` changes a `var`. It is also an
+error if `greet` is a parameter of the function, because `move` does not ask
+its callers what the closure captured. Leave out the `move` or declare the
+parameter as `(() -> String) & Send`.
+
 ### Values returned by a method
 
 A shareable result can go to another task even when the object that

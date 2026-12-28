@@ -864,6 +864,10 @@ impl<'a> Summary<'a> {
             }
             HirExprKind::Block(b) => self.block(b, inv_counts, in_loop, in_cross_task),
             // A transfer to one task does not show that several may use it.
+            // As with a field, a Send value needs nobody to show that.
+            HirExprKind::Move { .. } if is_ty_send(self.ctx, &expr.ty, self.where_env) => {
+                Sources::default()
+            }
             HirExprKind::Move { .. } => Sources::from_elsewhere(),
             HirExprKind::IntLit { .. }
             | HirExprKind::FloatLit(_)

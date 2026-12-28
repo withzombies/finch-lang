@@ -133,6 +133,64 @@ func main() {
 }
 "#;
 
+/// Each value takes over an object or a closure with `move`, then several
+/// tasks use it at once and release their references.
+const MOVED: &str = r#"
+class Word { let text: String }
+struct Holder { let word: Word }
+struct Job { let run: (Int) -> Int }
+struct Hook { let run: ((Int) -> Int) & Send }
+enum Parcel { case empty; case full(Word) }
+
+func hammer(_ word: Word) { for _ in 0..<20000 {
+    let again = Holder(word: word)
+    precondition(again.word.text.utf8.count == 6)
+} }
+
+func objects() {
+    let a = Word(text: "he".repeating(3))
+    let b = Word(text: "ab".repeating(3))
+    let c = Word(text: "xy".repeating(3))
+    let d = Word(text: "no".repeating(3))
+    let holder = Holder(word: move a)
+    let maybe = Optional.some(move b)
+    let parcel = Parcel.full(move c)
+    let list = [Holder(word: move d)]
+    withScope { scope in
+        for _ in 0..<8 {
+            scope.spawn { hammer(holder.word) }
+            scope.spawn { if let word = maybe { hammer(word) } }
+            scope.spawn { if case let .full(word) = parcel { hammer(word) } }
+            scope.spawn { hammer(list[0].word) }
+        }
+    }
+}
+
+func functions() {
+    let text = "he".repeating(3)
+    let first = { (n: Int) -> Int in n + text.utf8.count }
+    let second = { (n: Int) -> Int in n * text.utf8.count }
+    let job = Job(run: move first)
+    let run = job.run
+    let hook = Hook(run: move second)
+    withScope { scope in
+        for _ in 0..<8 {
+            scope.spawn { for n in 0..<20000 { precondition(run(n) == n + 6) } }
+            scope.spawn { for n in 0..<20000 {
+                let call = hook.run
+                precondition(call(n) == n * 6)
+            } }
+        }
+    }
+}
+
+func main() {
+    objects()
+    functions()
+    print("moved")
+}
+"#;
+
 fn repeated(name: &str, source: &str, expected: &str) {
     for release in [false, true] {
         let (_dir, binary) = common::build_finch_profile(name, source, release);
@@ -156,6 +214,11 @@ fn nested_closures_keep_one_environment_across_tasks() {
 #[test]
 fn stored_sendable_closures_keep_their_environments_across_tasks() {
     repeated("stored_closures", STORED, "stored\n");
+}
+
+#[test]
+fn values_built_with_move_are_used_by_several_tasks() {
+    repeated("moved_values", MOVED, "moved\n");
 }
 
 #[test]

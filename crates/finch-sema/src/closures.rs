@@ -31,6 +31,10 @@ use enforce::check_fn_closures;
 enum ValueShareProof {
     /// Proven safe to share across tasks (e.g. `Job(run: { answer })`, capture-free closure).
     ProvenShareable,
+    /// Safe to share, because each use that shares it obliges the callers of
+    /// this function to prove it. A `move` ends that: `summaries` asks nothing
+    /// of a caller for a value that one task takes over.
+    ProvenByCallers,
     /// Proven NOT safe to share (e.g. `makeCounter()`, `Job(run: makeCounter())`, mutable slot or task-local capture).
     UnsafeToShare { reason: String, span: Span },
     /// A trait method's parameter. Its callers were never told that it crosses.
@@ -72,9 +76,23 @@ impl ValueShareProof {
         }
     }
 
+    fn is_proven(&self) -> bool {
+        matches!(self, Self::ProvenShareable | Self::ProvenByCallers)
+    }
+
+    /// What is still known about a value after `move`. A transfer does not
+    /// change the captures of a closure, so a fact about them stays true.
+    fn after_move(&self) -> Self {
+        match self {
+            Self::ProvenShareable | Self::UnsafeToShare { .. } => self.clone(),
+            Self::ProvenByCallers | Self::HiddenByTrait(_) | Self::Unknown => Self::Unknown,
+        }
+    }
+
     fn join(&self, other: &Self) -> Self {
         match (self, other) {
             (Self::ProvenShareable, Self::ProvenShareable) => Self::ProvenShareable,
+            (a, b) if a.is_proven() && b.is_proven() => Self::ProvenByCallers,
             (u @ (Self::UnsafeToShare { .. } | Self::HiddenByTrait(_)), _)
             | (_, u @ (Self::UnsafeToShare { .. } | Self::HiddenByTrait(_))) => u.clone(),
             _ => Self::Unknown,

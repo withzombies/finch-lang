@@ -79,6 +79,8 @@ impl ClosureEnforcer<'_> {
         forced_par_joins.clear();
         if let Some(summaries) = self.calls.literal(*id) {
             admit_checked_parameters(
+                self.ctx,
+                &self.where_env,
                 &mut self.value_share,
                 &mut self.reducer_params,
                 params,
@@ -169,12 +171,14 @@ impl ClosureEnforcer<'_> {
             let captured = self.value_share.get(&cap.local);
             if !is_var_local
                 && matches!(cap.ty, Ty::Fn { .. })
-                && matches!(captured, Some(ValueShareProof::ProvenShareable))
+                && let Some(proof) = captured
+                && proof.is_proven()
             {
+                share_proof = share_proof.join(proof);
                 continue;
             }
             if let Some(p) = captured
-                && !matches!(p, ValueShareProof::ProvenShareable)
+                && !p.is_proven()
             {
                 share_proof = share_proof.join(p);
                 if ctx_crosses_task {

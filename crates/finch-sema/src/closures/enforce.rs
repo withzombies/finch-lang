@@ -65,7 +65,10 @@ pub(super) struct ClosureEnforcer<'a> {
 /// function (or closure) a sharing obligation for the whole container.
 /// Trust this at entry only when its callers check the actual argument,
 /// preserving stronger evidence about writes inside the body.
+/// A `Send` type is a proof of its own.
 pub(super) fn admit_checked_parameters(
+    ctx: &SemaContext,
+    env: &WhereEnv,
     values: &mut HashMap<LocalId, ValueShareProof>,
     reducer_params: &mut HashSet<LocalId>,
     params: &[HirParam],
@@ -78,10 +81,11 @@ pub(super) fn admit_checked_parameters(
         if summary.required_sharing != ShareRequirement::Local
             && !summary.crosses_task
             && calls::checked_at_call(&param.ty)
+            && !is_ty_send(ctx, &param.ty, env)
         {
             values
                 .entry(param.local_id)
-                .or_insert(ValueShareProof::ProvenShareable);
+                .or_insert(ValueShareProof::ProvenByCallers);
         }
     }
 }
@@ -102,6 +106,8 @@ pub(super) fn check_fn_closures(
     let mut reducer_params = HashSet::new();
     if let Some(summaries) = ctx.callback_summaries.get(&func.def_id) {
         admit_checked_parameters(
+            ctx,
+            &where_env,
             &mut value_share,
             &mut reducer_params,
             &func.params,
@@ -119,13 +125,15 @@ pub(super) fn check_fn_closures(
         }
         // The `required_sharing` summary checks the callers that pass a function
         // or a struct.
-        if loc.is_param
-            && (matches!(loc.ty, Ty::Fn { .. } | Ty::Struct { .. })
-                || is_ty_send(ctx, &loc.ty, &where_env))
-        {
-            value_share
-                .entry(loc.id)
-                .or_insert(ValueShareProof::ProvenShareable);
+        if loc.is_param {
+            let proof = if is_ty_send(ctx, &loc.ty, &where_env) {
+                ValueShareProof::ProvenShareable
+            } else if matches!(loc.ty, Ty::Fn { .. } | Ty::Struct { .. }) {
+                ValueShareProof::ProvenByCallers
+            } else {
+                continue;
+            };
+            value_share.entry(loc.id).or_insert(proof);
         }
     }
 
@@ -296,6 +304,7 @@ impl ClosureEnforcer<'_> {
                 // The parameter's own use has already been reported.
                 ValueShareProof::Unknown
                 | ValueShareProof::HiddenByTrait(_)
+                | ValueShareProof::ProvenByCallers
                 | ValueShareProof::ProvenShareable => {}
             }
         }
@@ -329,7 +338,7 @@ impl ClosureEnforcer<'_> {
         }
         if let Some(tail) = &mut blk.tail_expr {
             let proof = self.check_expr(tail, true, in_cross_task, MaxInvocations::Many, in_loop);
-            if matches!(proof, ValueShareProof::ProvenShareable) {
+            if proof.is_proven() {
                 return proof;
             }
         }
@@ -451,7 +460,7 @@ impl ClosureEnforcer<'_> {
                 let proof = self.check_operand(value, in_cross_task, in_loop);
                 pattern.for_each_binding(&mut |local, ty| {
                     if !is_ty_send(self.ctx, ty, &self.where_env)
-                        && (proof == ValueShareProof::ProvenShareable
+                        && (proof.is_proven()
                             || holds_callback(self.ctx, ty, &mut StoredFields::default()))
                     {
                         self.bind_value(local, proof.clone());
@@ -493,7 +502,7 @@ impl ClosureEnforcer<'_> {
                 "several tasks can call this closure, because its type is `& Send`",
             ));
         }
-        if let HirExprKind::Move { .. } = inner.kind {
+        if matches!(inner.kind, HirExprKind::Move { .. }) && !proof.is_proven() {
             // A transfer to one task says nothing about calls from several.
             self.report_unshareable(
                 Diagnostic::error("cannot make a transferred closure sendable")
@@ -522,10 +531,17 @@ impl ClosureEnforcer<'_> {
                 self.check_conversion(inner, sendable, ctx_crosses_task, in_loop);
                 ValueShareProof::ProvenShareable
             }
-            HirExprKind::Move { .. } => {
+            HirExprKind::Move { local, .. } => {
                 // The ownership pass verifies exclusive control and destination
-                // safety. A transfer does not establish a sharing proof.
-                ValueShareProof::Unknown
+                // safety. A transfer does not establish a sharing proof. It
+                // keeps the one of the type or of the closure that was moved.
+                match self.result_share_proof(&expr.ty) {
+                    ValueShareProof::Unknown => self
+                        .value_share
+                        .get(local)
+                        .map_or(ValueShareProof::Unknown, ValueShareProof::after_move),
+                    proof => proof,
+                }
             }
             HirExprKind::Local(loc) => {
                 if ctx_crosses_task {
@@ -533,7 +549,8 @@ impl ClosureEnforcer<'_> {
                         self.bag.emit(child_scope_error(span));
                     } else if let Some(proof) = self.value_share.get(loc).cloned() {
                         match proof {
-                            ValueShareProof::ProvenShareable => {}
+                            ValueShareProof::ProvenShareable | ValueShareProof::ProvenByCallers => {
+                            }
                             ValueShareProof::HiddenByTrait(param) => {
                                 self.report_unshareable(param.error(span));
                             }
@@ -674,8 +691,9 @@ impl ClosureEnforcer<'_> {
                         self.check_expr(eb, ctx_escapes, ctx_crosses_task, ctx_max_inv, in_loop);
                     // Only an unconditional proof survives a branch. In a
                     // chain the absent branch is nil and carries no captures.
-                    if matches!(present.join(&other), ValueShareProof::ProvenShareable) {
-                        return ValueShareProof::ProvenShareable;
+                    let either = present.join(&other);
+                    if either.is_proven() {
+                        return either;
                     }
                 }
                 self.result_share_proof(&expr.ty)
