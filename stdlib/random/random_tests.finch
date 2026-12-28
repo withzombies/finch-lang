@@ -1,0 +1,70 @@
+// The generators against published sequences, and the functions that seed themselves.
+
+import crypto
+
+/// The first five words are in many ports of `splitmix64.c`, such as
+/// https://rosettacode.org/wiki/Pseudo-random_numbers/Splitmix64. Those of xoshiro256++ from the
+/// state 1, 2, 3, 4 are in https://github.com/rust-random/rngs/blob/master/rand_xoshiro/src/xoshiro256plusplus.rs.
+@Test
+func theGeneratorsGiveThePublishedWords() {
+    let small = SmallRng.seeded(1234567)
+    let first: [UInt64] = [6457827717110365317, 3203168211198807973, 9817491932198370423, 4593380528125082431, 16408922859458223821]
+    for word in first { #expect(small.nextU64() == word) }
+    let big = Xoshiro256PlusPlus(a: 1, b: 2, c: 3, d: 4)
+    let second: [UInt64] = [
+        41943041, 58720359, 3588806011781223, 3591011842654386, 9228616714210784205, 9973669472204895162, 14011001112246962877, 12406186145184390807, 15849039046786891736, 10450023813501588000,
+    ]
+    for word in second { #expect(big.nextU64() == word) }
+}
+
+/// From the same algorithms written in Python.
+@Test(arguments: [
+    (0, [5987356902031041503, 7051070477665621255, 6633766593972829180, 211316841551650330]),
+    (42, [15021278609987233951, 5881210131331364753, 18149643915985481100, 12933668939759105464]),
+    (UInt64.max, [6254647548650071986, 16610832622747802512, 16422857234328439435, 5048281510058307187]),
+])
+func aSeedGivesItsSequence(_ seed: UInt64, _ words: [UInt64]) {
+    let rng = Rng.seeded(seed)
+    for word in words { #expect(rng.nextU64() == word) }
+}
+
+@Test
+func freshGeneratorsDifferAndStayInsideTheirLimits() -> Result<Void, RandomError> {
+    #expect(nextU64()? != nextU64()?)
+    var heads = 0
+    var seen: Set<Int> = #{}
+    for _ in 0..<400 {
+        if coin()? { heads += 1 }
+        let u = unit()?
+        #expect(u >= 0.0 && u < 1.0)
+        seen = seen.inserting(int(in: -1..<2)?).inserting(int(through: 7...8)?)
+    }
+    // Each of these fails by chance less than once in 2^100 runs.
+    #expect(heads > 60 && heads < 340 && seen == #{-1, 0, 1, 7, 8})
+    return .ok(())
+}
+
+@Test
+func aShuffleAndASampleHaveEveryItemOnce() -> Result<Void, RandomError> {
+    let items = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+    let deck = shuffled(items)?
+    #expect(deck.sorted() == items && deck != items)
+    let some = sample(items, count: 12)?
+    #expect(some.count == 12 && Set.from(some).count == 12 && some.filter { n in items.contains(n) } == some)
+    #expect((sample(items, count: 30)?).sorted() == items && items.contains(choice(items)?))
+    #expect(sample(["a"], count: 1) == .ok(["a"]) && shuffled(["a"]) == .ok(["a"]) && choice(["a"]) == .ok("a"))
+    #expect((bytes(33)?).count == 33 && bytes(16)? != bytes(16)?)
+    return .ok(())
+}
+
+@Test
+func aRequestThatCannotBeMetIsAnError() {
+    #expect(sample([1, 2], count: 3) == .err(.invalidSampleCount(3, 2)) && sample([1, 2], count: -1) == .err(.invalidSampleCount(-1, 2)))
+    #expect(bytes(-1) == .err(.invalidByteCount(-1)) && int(through: 2...1) == .err(.emptyRange) && int(in: 2..<1) == .err(.emptyRange))
+}
+
+@Test(arguments: [
+    (RandomError.emptyPopulation, "cannot choose from an empty population"), (.emptyRange, "random integer range is empty"), (.invalidSampleCount(3, 2), "cannot sample 3 positions from 2 items"),
+    (.invalidByteCount(-1), "byte count -1 is outside 0...67108864"), (.entropy(.invalidParameter("a")), "OS seed unavailable: invalid cryptographic parameter: a"),
+])
+func aRandomErrorSaysWhatIsWrong(_ error: RandomError, _ text: String) { #expect(error.description() == text) }
