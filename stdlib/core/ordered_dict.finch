@@ -122,10 +122,10 @@ impl<K: Hashable & Debug, V: Debug> Debug for OrderedDict<K, V> {
     }
 }
 
-/// Writes the entries in order.
+/// Writes the entries in order, as the same record as those of a dictionary.
 impl<V: Encode> Encode for OrderedDict<String, V> {
     func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
-        encoder.beginRecord("OrderedDict")?
+        encoder.beginRecord("Dictionary")?
         for (key, value) in self { encoder.field(key, value: value)? }
         return encoder.endRecord()
     }

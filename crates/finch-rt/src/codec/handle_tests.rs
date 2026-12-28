@@ -214,3 +214,57 @@ fn parse_commits_only_the_selected_slot_even_if_storage_overlaps() {
         rt_rc_dec(err.cast());
     }
 }
+
+/// Two openings of one array each start at its first item. The handles stay
+/// valid while the arena grows.
+#[test]
+fn an_opened_list_keeps_its_own_position() {
+    let input = alloc_finch_str("[[5,6,7],true]");
+    let mut root = null_mut();
+    // SAFETY: Every handle is borrowed until the single final root free.
+    unsafe {
+        let status = rt_codec_parse_json(input, CODEC_MAX_DEPTH, &raw mut root, null_mut());
+        assert_eq!(status, PARSE_OK);
+        rt_rc_dec(input.cast());
+        let open = |value| {
+            let mut list = null_mut();
+            assert_eq!(rt_codec_dec_list(value, &raw mut list, null_mut()), DEC_OK);
+            list
+        };
+        let number = |value| {
+            let mut n = 0;
+            assert_eq!(rt_codec_dec_integer(value, &raw mut n, null_mut()), DEC_OK);
+            n
+        };
+        let outer = open(root);
+        let inner = rt_codec_list_next(outer);
+        assert_eq!(inner, rt_codec_dec_list_elem(root, 0));
+        let first = open(inner);
+        assert_eq!(number(rt_codec_list_next(first)), 5);
+        let second = open(inner);
+        let more: Vec<_> = (0..100).map(|_| open(inner)).collect();
+        assert_eq!(number(rt_codec_list_next(first)), 6);
+        assert_eq!(number(rt_codec_list_next(second)), 5);
+        assert_eq!(number(rt_codec_list_next(first)), 7);
+        assert!(rt_codec_list_next(first).is_null());
+        assert!(rt_codec_list_next(first).is_null());
+        assert!(
+            more.iter()
+                .all(|&list| number(rt_codec_list_next(list)) == 5)
+        );
+
+        // A value that is no array opens nothing.
+        let flag = rt_codec_list_next(outer);
+        let mut list = null_mut();
+        let mut message = null_mut();
+        assert_eq!(
+            rt_codec_dec_list(flag, &raw mut list, &raw mut message),
+            DEC_ERR_INVALID_VALUE
+        );
+        assert!(list.is_null());
+        assert_eq!(crate::collections::string::string_as_str(message), "Array");
+        rt_rc_dec(message.cast());
+        assert_eq!(rt_codec_dec_check_unknown(root, null_mut()), DEC_OK);
+        rt_codec_dec_free(root);
+    }
+}

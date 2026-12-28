@@ -4164,6 +4164,9 @@ impl Encoder for Writer {
     func beginRecord(_ name: String) -> Result<Void, EncodeError> { .ok(()) }
     func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> { .ok(()) }
     func endRecord() -> Result<Void, EncodeError> { .ok(()) }
+    func beginList(count: Int) -> Result<Void, EncodeError> { .ok(()) }
+    func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> { .ok(()) }
+    func endList() -> Result<Void, EncodeError> { .ok(()) }
     func integer(_ value: Int) -> Result<Void, EncodeError> { .ok(()) }
 }
 class Fields {}
@@ -4174,6 +4177,7 @@ impl RecordDecoder for Fields {
 class Reader {}
 impl Decoder for Reader {
     func record(_ name: String) -> Result<Fields, DecodeError> { .ok(Fields()) }
+    func list() -> Result<Never, DecodeError> { .err(.invalidValue("Array")) }
     func integer() -> Result<Int, DecodeError> { .ok(1) }
     func string() -> Result<String, DecodeError> { .ok("") }
     func optional<T: Decode>() -> Result<T?, DecodeError> { .ok(nil) }

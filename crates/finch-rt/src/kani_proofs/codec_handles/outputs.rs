@@ -4,8 +4,9 @@
 use crate::codec::tree::{Field, Span, Visited, visit_field};
 use crate::codec::{
     CodecNode, RtCodecHandle, Tree, rt_codec_dec_boolean, rt_codec_dec_float, rt_codec_dec_free,
-    rt_codec_dec_list_elem, rt_codec_dec_list_len, rt_codec_dec_map_key, rt_codec_dec_map_len,
-    rt_codec_dec_map_val, rt_codec_dec_record, rt_codec_dec_string,
+    rt_codec_dec_list, rt_codec_dec_list_elem, rt_codec_dec_list_len, rt_codec_dec_map_key,
+    rt_codec_dec_map_len, rt_codec_dec_map_val, rt_codec_dec_record, rt_codec_dec_string,
+    rt_codec_list_next, take_next,
 };
 use core::ptr::null_mut;
 use finch_abi::EMPTY_BUFFER_HANDLE;
@@ -274,6 +275,82 @@ fn proof_codec_list_child() {
     );
 }
 
+#[cfg(kani)]
+fn lent_list(
+    _: &mut crate::codec::DecoderArena,
+    _: &std::sync::Arc<crate::codec::CodecDoc>,
+    node: usize,
+) -> *mut RtCodecHandle {
+    assert!(node == 0, "the list belongs to the selected node");
+    std::ptr::dangling_mut()
+}
+
+/// The opener is replaced, so the arena stays empty. The native and Miri test
+/// `an_opened_list_keeps_its_own_position` checks real handles and growth.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(2))]
+#[cfg_attr(kani, kani::stub(crate::codec::DecoderArena::open_list, lent_list))]
+#[cfg_attr(kani, kani::stub(crate::codec::DecoderArena::value, unexpected_value))]
+#[cfg_attr(kani, kani::stub(crate::codec::write_err_msg, unexpected_error))]
+fn proof_codec_opened_list() {
+    let mut owner = RtCodecHandle::root(tree(CodecNode::Array(Span::default())), 0);
+    let root = &raw mut owner;
+    let mut list = null_mut();
+    // SAFETY: The root is live for each call. The published pointer is only
+    // compared.
+    let (absent, unopened, status) = unsafe {
+        (
+            rt_codec_list_next(null_mut()),
+            rt_codec_list_next(root),
+            rt_codec_dec_list(root, &raw mut list, null_mut()),
+        )
+    };
+    assert!(
+        absent.is_null() && unopened.is_null(),
+        "only an opened list has items"
+    );
+    assert!(
+        status == -1 && !list.is_null() && list != root,
+        "an array publishes the list that was opened"
+    );
+    #[cfg(kani)]
+    kani::cover!(status == -1 && !list.is_null(), "published list");
+}
+
+fn position(start: usize) {
+    let items = [7, 9];
+    let mut taken = start;
+    let item = take_next(&items, &mut taken);
+    let (expected, after) = match start {
+        0 => (Some(7), 1),
+        1 => (Some(9), 2),
+        _ => (None, start),
+    };
+    assert!(
+        item == expected && taken == after,
+        "each item is taken once and in order"
+    );
+    #[cfg(kani)]
+    {
+        kani::cover!(item == Some(9), "last item");
+        kani::cover!(start == 2 && item.is_none(), "end of the list");
+        kani::cover!(
+            start == usize::MAX && item.is_none(),
+            "no position overflows"
+        );
+    }
+}
+
+#[cfg_attr(kani, kani::proof)]
+fn proof_codec_list_position() {
+    #[cfg(kani)]
+    position(kani::any());
+    #[cfg(not(kani))]
+    for start in [0, 1, 2, usize::MAX] {
+        position(start);
+    }
+}
+
 fn empty_object() -> RtCodecHandle {
     RtCodecHandle::root(tree(CodecNode::Object(Span::default())), 0)
 }
@@ -362,7 +439,7 @@ fn proof_codec_record_output() {
     // SAFETY: The output is a local slot, and the opener lends a
     // pointer that remains live throughout the check.
     let status = unsafe {
-        crate::codec::publish_record(true, "User", &raw mut record, null_mut(), || borrowed)
+        crate::codec::publish_opened(true, "User", &raw mut record, null_mut(), || borrowed)
     };
     assert!(
         status == -1 && record == borrowed,
@@ -496,6 +573,8 @@ pub(super) fn smoke() {
     proof_codec_string_output();
     proof_codec_list_output();
     proof_codec_list_child();
+    proof_codec_opened_list();
+    proof_codec_list_position();
     proof_codec_map_output();
     proof_codec_map_key();
     proof_codec_map_child();

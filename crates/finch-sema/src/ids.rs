@@ -527,6 +527,16 @@ well_known! {
     DecodeVisitFieldsMethod = 516,
     RecordDecoderKeysMethod = 517,
 
+    // ---- Lists in a codec (`guide/src/stdlib/codecs.md#codec-traits`) ----
+    ListDecoder = 538,
+    ListDecoderNextMethod = 539,
+    DecoderListMethod = 540,
+    EncoderBeginListMethod = 541,
+    EncoderItemMethod = 542,
+    EncoderEndListMethod = 543,
+    DecodeErrorPlace = 544,
+    DecodeErrorPlaced = 545,
+
     // ---- Arithmetic operators through traits (`guide/src/traits-and-generics.md#arithmetic-operators`) ----
     Additive = 520,
     Signed = 521,

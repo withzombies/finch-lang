@@ -18,6 +18,12 @@ pub(super) enum DefaultMethod {
     NoFieldList,
 }
 
+/// The traits of a format. The runtime has a handle for each of them.
+pub(super) fn is_format(known: WellKnown) -> bool {
+    use WellKnown::{Decoder, Encoder, ListDecoder, RecordDecoder};
+    matches!(known, Encoder | Decoder | RecordDecoder | ListDecoder)
+}
+
 pub(super) fn default_method(method: DefId) -> Option<DefaultMethod> {
     Some(match WellKnown::from_def_id(method)? {
         WellKnown::EncoderStringMethod => DefaultMethod::UnsupportedEncoding("String"),

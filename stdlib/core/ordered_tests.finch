@@ -221,6 +221,7 @@ impl RecordDecoder for TwiceReader {
 }
 impl Decoder for TwiceReader {
     func record(_ name: String) -> Result<TwiceReader, DecodeError> { .ok(self) }
+    func list() -> Result<Never, DecodeError> { .err(.invalidValue("Array")) }
     func integer() -> Result<Int, DecodeError> { .ok(1) }
     func string() -> Result<String, DecodeError> { .ok("") }
     func optional<T: Decode>() -> Result<T?, DecodeError> { .ok(nil) }

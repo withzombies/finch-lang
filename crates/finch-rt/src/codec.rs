@@ -551,6 +551,14 @@ struct OpenedRecord {
     _handle: Arc<RtCodecHandle>,
 }
 
+/// A list that a handwritten `Decode` takes item by item.
+struct OpenedList {
+    node_idx: usize,
+    // How many items were taken.
+    taken: usize,
+    _handle: Arc<RtCodecHandle>,
+}
+
 pub(crate) struct CodecDoc {
     tree: Tree,
     arena: Mutex<DecoderArena>,
@@ -562,6 +570,7 @@ pub(crate) struct DecoderArena {
     // allocation, because a decoder mostly visits them too.
     values: Vec<Option<Arc<[RtCodecHandle]>>>,
     opened_records: Vec<OpenedRecord>,
+    opened_lists: Vec<OpenedList>,
 }
 
 pub(crate) enum Document<T> {
@@ -588,7 +597,8 @@ impl<T> Document<T> {
 /// through the last call. No child can keep the document alive in return.
 pub struct RtCodecHandle {
     doc: Document<CodecDoc>,
-    /// Index in the tree for a value or in `opened_records` for a record.
+    /// Index in the tree for a value, in `opened_records` for a record or in
+    /// `opened_lists` for a list.
     index: usize,
 }
 
@@ -601,6 +611,7 @@ impl RtCodecHandle {
             arena: Mutex::new(DecoderArena {
                 values: vec![None; tree.nodes.len().div_ceil(NEIGHBORS)],
                 opened_records: Vec::new(),
+                opened_lists: Vec::new(),
             }),
             tree,
         };
@@ -650,6 +661,17 @@ impl DecoderArena {
         self.opened_records.push(OpenedRecord {
             node_idx,
             visited: tree::Visited::default(),
+            _handle: handle,
+        });
+        borrowed
+    }
+
+    pub(crate) fn open_list(&mut self, doc: &Arc<CodecDoc>, node_idx: usize) -> *mut RtCodecHandle {
+        let handle = Arc::new(RtCodecHandle::child(doc, self.opened_lists.len()));
+        let borrowed = Arc::as_ptr(&handle).cast_mut();
+        self.opened_lists.push(OpenedList {
+            node_idx,
+            taken: 0,
             _handle: handle,
         });
         borrowed
@@ -839,7 +861,7 @@ pub unsafe extern "C" fn rt_codec_dec_record(
     // diagnostic. The arena retains the opened record until root teardown.
     // KANI: proof_codec_non_record
     unsafe {
-        publish_record(
+        publish_opened(
             doc.tree.object(node).is_some(),
             expected_name,
             out_rec,
@@ -849,31 +871,31 @@ pub unsafe extern "C" fn rt_codec_dec_record(
     }
 }
 
-/// Validate an object before opening the arena.
-/// Only a JSON object may create a new record and publish its address.
+/// Validate the kind of the value before opening the arena. Only a JSON object
+/// may create a new record and only an array a new list.
 ///
 /// # Safety
 /// Each supplied output is writable for one pointer. The opener returns
-/// a borrowed record whose owner survives all uses of the result.
+/// a borrowed handle whose owner survives all uses of the result.
 // SAFETY: The caller supplies the opener and writable result slots.
 // KANI: proof_codec_record_output
-pub(crate) unsafe fn publish_record<T>(
-    is_object: bool,
+pub(crate) unsafe fn publish_opened<T>(
+    is_expected: bool,
     expected_name: &str,
-    out_rec: *mut *mut T,
+    out_opened: *mut *mut T,
     out_err_msg: *mut *mut BufferHeader,
     open: impl FnOnce() -> *mut T,
 ) -> i32 {
-    if !is_object {
+    if !is_expected {
         // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
         // KANI: proof_codec_non_record
         unsafe { write_err_msg(out_err_msg, expected_name) };
         return DEC_ERR_INVALID_VALUE;
     }
-    let rec_ptr = open();
-    // SAFETY: The optional record slot accepts one borrowed handle.
+    let opened = open();
+    // SAFETY: The optional result slot accepts one borrowed handle.
     // KANI: proof_codec_record_output
-    unsafe { write_out_slot(out_rec, rec_ptr) };
+    unsafe { write_out_slot(out_opened, opened) };
     DEC_OK
 }
 
@@ -1115,6 +1137,74 @@ pub unsafe extern "C" fn rt_codec_dec_list_elem(
     };
     let items = doc.tree.items(node).unwrap_or_default();
     doc.child(indexed(items, index).copied())
+}
+
+/// Opens a list decoder on `dec` (`Decoder.list`). Each one starts at the
+/// first item.
+///
+/// # Safety
+/// - `dec` must be null or a live decoder borrowed from a parsed document.
+/// - `out_list` and `out_err_msg`, if non-null, must point to writable storage.
+#[runtime(fails(Tag))]
+#[unsafe(no_mangle)]
+// KANI: proof_codec_opened_list
+pub unsafe extern "C" fn rt_codec_dec_list(
+    dec: *mut RtCodecHandle,
+    out_list: *mut *mut RtCodecHandle,
+    out_err_msg: *mut *mut BufferHeader,
+) -> i32 {
+    // SAFETY: The caller lends the decoder for this operation.
+    // KANI: proof_codec_opened_list
+    let Some((doc, node)) = (unsafe { decoder(&dec) }) else {
+        // SAFETY: Caller guarantees `out_err_msg` is writable when non-null.
+        // KANI: proof_codec_null_outputs
+        unsafe { write_err_msg(out_err_msg, "Array") };
+        return DEC_ERR_INVALID_VALUE;
+    };
+    // SAFETY: The selected slot accepts a borrowed list or an owned
+    // diagnostic. The arena retains the opened list until root teardown.
+    // KANI: proof_codec_opened_list
+    unsafe {
+        publish_opened(
+            doc.tree.items(node).is_some(),
+            "Array",
+            out_list,
+            out_err_msg,
+            || doc.with_arena(|arena| arena.open_list(&doc, node)),
+        )
+    }
+}
+
+/// The item after the first `taken`, which then counts as taken too.
+pub(crate) fn take_next(items: &[usize], taken: &mut usize) -> Option<usize> {
+    let item = *items.get(*taken)?;
+    *taken += 1;
+    Some(item)
+}
+
+/// Takes the next item of `list` (`ListDecoder.next`), or returns null after
+/// the last one.
+///
+/// # Safety
+/// `list` must be null or a live list decoder returned by `rt_codec_dec_list`.
+#[unsafe(no_mangle)]
+// KANI: proof_codec_opened_list
+pub unsafe extern "C" fn rt_codec_list_next(list: *mut RtCodecHandle) -> *mut RtCodecHandle {
+    // SAFETY: The caller keeps this list's root live for the read.
+    // KANI: proof_codec_opened_list
+    let Some((doc, list)) = (unsafe { decoder(&list) }) else {
+        return std::ptr::null_mut();
+    };
+    doc.with_arena(|arena| {
+        let Some(opened) = arena.opened_lists.get_mut(list) else {
+            return std::ptr::null_mut();
+        };
+        let items = doc.tree.items(opened.node_idx).unwrap_or_default();
+        match take_next(items, &mut opened.taken) {
+            Some(item) => arena.value(&doc, item),
+            None => std::ptr::null_mut(),
+        }
+    })
 }
 
 /// Returns the number of entries in a JSON/Tiny object node when decoding `[String: V]`,

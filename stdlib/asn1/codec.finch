@@ -1,4 +1,4 @@
-// These adapters map record fields and scalar values to the ASN.1 value tree consumed
+// These adapters map records, lists and scalar values to the ASN.1 value tree consumed
 // by the DER writer.
 //
 // ```finch
@@ -22,8 +22,10 @@
 /// join the results.
 pub class Asn1Encoder {
     let maxDepth: Int
-    var frames: [Asn1RecordFrame]
-    var lastValue: Asn1Value?
+    // The records and the lists that are open.
+    var frames: [Asn1RecordFrame] = []
+    var lists: [Asn1ListFrame] = []
+    var lastValue: Asn1Value? = nil
 }
 
 /// Pure-Finch `RecordDecoder` backed by an ASN.1 `SEQUENCE` of `(UTF8String, value)` pairs.
@@ -31,9 +33,21 @@ pub class Asn1Encoder {
 /// it reads can be shared.
 pub class Asn1RecordDecoder {
     let entries: [Asn1FieldEntry]
-    // This record and those around it.
+    // This record and what is around it.
     let depth: Int
     var consumed: [String]
+    // Where the last field was found, plus one. Most are read in the order of the input.
+    var next: Int = 0
+    let tracker: Asn1DecodeTracker
+}
+
+/// Pure-Finch `ListDecoder` backed by an ASN.1 `SEQUENCE` of values.
+/// Task-local, because it remembers which items it has read.
+pub class Asn1ListDecoder {
+    let items: [Asn1Value]
+    // This list and what is around it.
+    let depth: Int
+    var taken: Int = 0
     let tracker: Asn1DecodeTracker
 }
 
@@ -42,7 +56,7 @@ pub class Asn1RecordDecoder {
 /// it reads can be shared.
 pub class Asn1Decoder {
     let value: Asn1Value
-    // The records around this value.
+    // The records and lists around this value.
     let depth: Int
     let tracker: Asn1DecodeTracker
 }
@@ -50,8 +64,8 @@ pub class Asn1Decoder {
 impl Encoder for Asn1Encoder {
     func beginRecord(_ name: String) -> Result<Void, EncodeError> {
         let _ = name
-        if self.frames.count >= self.maxDepth { return .err(.failed(tooDeep(self.maxDepth))) }
-        self.frames = self.frames.appending(Asn1RecordFrame(pairs: [], keys: []))
+        self.checkDepth()?
+        self.frames = self.frames.appending(Asn1RecordFrame())
         self.lastValue = nil
         return .ok(())
     }
@@ -66,12 +80,10 @@ impl Encoder for Asn1Encoder {
             return .err(.failed("field `" + name + "` encoded outside record"))
         }
         let top = self.frames[self.frames.count - 1]
-        for existing in top.keys {
-            if existing == name {
-                return .err(.failed("duplicate field `" + name + "` during ASN.1 encoding"))
-            }
+        if top.names.contains(name) {
+            return .err(.failed("duplicate field `" + name + "` during ASN.1 encoding"))
         }
-        top.keys = top.keys.appending(name)
+        top.names = top.names.inserting(name)
         let pair: Asn1Value = .sequence([.utf8String(name), encoded])
         top.pairs = top.pairs.appending(pair)
         self.lastValue = nil
@@ -85,6 +97,32 @@ impl Encoder for Asn1Encoder {
         let top = self.frames[self.frames.count - 1]
         self.frames = self.frames.removingLast()
         self.lastValue = .some(.sequence(top.pairs))
+        return .ok(())
+    }
+
+    // DER writes the length in bytes instead of a count.
+    func beginList(count: Int) -> Result<Void, EncodeError> {
+        let _ = count
+        self.checkDepth()?
+        self.lists = self.lists.appending(Asn1ListFrame())
+        self.lastValue = nil
+        return .ok(())
+    }
+
+    func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> {
+        self.lastValue = nil
+        value.encode(to: self)?
+        guard let encoded = self.lastValue else { return .err(.failed("a list item produced no ASN.1 value")) }
+        guard let top = self.lists.last else { return .err(.failed("a list item encoded outside a list")) }
+        top.items = top.items.appending(encoded)
+        self.lastValue = nil
+        return .ok(())
+    }
+
+    func endList() -> Result<Void, EncodeError> {
+        guard let top = self.lists.last else { return .err(.failed("endList called without matching beginList")) }
+        self.lists = self.lists.removingLast()
+        self.lastValue = .some(.sequence(top.items))
         return .ok(())
     }
 
@@ -112,22 +150,28 @@ impl Encoder for Asn1Encoder {
 impl RecordDecoder for Asn1RecordDecoder {
     func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
         self.consumed = self.consumed.appending(name)
-        var found: Asn1Value? = nil
-        for entry in self.entries {
-            if entry.key == name {
-                found = .some(entry.value)
-                break
-            }
+        let isNext = self.next < self.entries.count && self.entries[self.next].key == name
+        let found: Int? = if isNext { .some(self.next) } else {
+            self.entries.firstIndex { entry in entry.key == name }
         }
-        guard let raw = found else {
-            return .ok(.missing)
-        }
-        let child = Asn1Decoder(value: raw, depth: self.depth, tracker: self.tracker)
+        guard let at = found else { return .ok(.missing) }
+        self.next = at + 1
+        let child = Asn1Decoder(value: self.entries[at].value, depth: self.depth, tracker: self.tracker)
         let decoded: T = T.decode(from: child)?
         return .ok(.present(decoded))
     }
 
     func keys() -> [String] { self.entries.map { entry in entry.key } }
+}
+
+impl ListDecoder for Asn1ListDecoder {
+    func next<T: Decode>() -> Result<T?, DecodeError> {
+        guard let item = self.items.get(self.taken) else { return .ok(nil) }
+        self.taken += 1
+        let child = Asn1Decoder(value: item, depth: self.depth, tracker: self.tracker)
+        let decoded: T = T.decode(from: child)?
+        return .ok(.some(decoded))
+    }
 }
 
 impl Decoder for Asn1Decoder {
@@ -136,6 +180,12 @@ impl Decoder for Asn1Decoder {
             case let .sequence(items) => self.openRecord(items, name)
             case _ => .err(.invalidValue(name))
         }
+    }
+
+    func list() -> Result<Asn1ListDecoder, DecodeError> {
+        guard case let .sequence(items) = self.value else { return .err(.invalidValue("Array")) }
+        self.checkDepth()?
+        return .ok(Asn1ListDecoder(items: items, depth: self.depth + 1, tracker: self.tracker))
     }
 
     func integer() -> Result<Int, DecodeError> {
@@ -176,7 +226,7 @@ impl Decoder for Asn1Decoder {
 
 // A codec calls itself once for each level. Without a limit a short text could use up
 // the stack of its task. `json` has the same default.
-func tooDeep(_ maxDepth: Int) -> String { f"more than {maxDepth} records inside each other" }
+func tooDeep(_ maxDepth: Int) -> String { f"more than {maxDepth} records and lists inside each other" }
 
 func mapEncodeError(_ err: EncodeError) -> CodecError {
     return match err {
@@ -203,8 +253,19 @@ func mapAsn1Error(_ err: Asn1Error) -> CodecError {
 }
 
 class Asn1RecordFrame {
-    var pairs: [Asn1Value]
-    var keys: [String]
+    var pairs: [Asn1Value] = []
+    var names: Set<String> = #{}
+}
+
+class Asn1ListFrame {
+    var items: [Asn1Value] = []
+}
+
+impl Asn1Encoder {
+    func checkDepth() -> Result<Void, EncodeError> {
+        let isFull = self.frames.count + self.lists.count >= self.maxDepth
+        return if isFull { .err(.failed(tooDeep(self.maxDepth))) } else { .ok(()) }
+    }
 }
 
 class Asn1FieldEntry {
@@ -228,11 +289,15 @@ impl Asn1RecordDecoder {
 }
 
 impl Asn1Decoder {
+    func checkDepth() -> Result<Void, DecodeError> {
+        let isFull = self.depth >= self.tracker.maxDepth
+        return if isFull { .err(.invalidValue(tooDeep(self.tracker.maxDepth))) } else { .ok(()) }
+    }
+
     func openRecord(_ items: [Asn1Value], _ recordName: String) -> Result<Asn1RecordDecoder, DecodeError> {
-        if self.depth >= self.tracker.maxDepth {
-            return .err(.invalidValue(tooDeep(self.tracker.maxDepth)))
-        }
+        self.checkDepth()?
         var entries: [Asn1FieldEntry] = []
+        var names: Set<String> = #{}
         for item in items {
             let pair = match item {
                 case let .sequence(elems) => elems
@@ -242,11 +307,8 @@ impl Asn1Decoder {
                 return .err(.invalidValue(recordName))
             }
             guard case let .utf8String(key) = pair[0] else { return .err(.invalidValue(recordName)) }
-            for prev in entries {
-                if prev.key == key {
-                    return .err(.duplicateKey(key))
-                }
-            }
+            if names.contains(key) { return .err(.duplicateKey(key)) }
+            names = names.inserting(key)
             entries = entries.appending(Asn1FieldEntry(key: key, value: pair[1]))
         }
         let rec = Asn1RecordDecoder(entries: entries, depth: self.depth + 1, consumed: [], tracker: self.tracker)

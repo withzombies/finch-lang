@@ -46,7 +46,8 @@ pub func isUnknownKeyError(_ error: JsonError) -> Bool {
     }
 }
 
-/// Write a record or integer in the example Tiny format, such as `Point{x=1;y=2;}`.
+/// Write a record, a list or an integer in the example Tiny format, such as
+/// `Point{x=1;y=2;}` or `[1;2;]`.
 /// A string, boolean or null value returns `EncodeError.failed`.
 pub func encodeWithTinyWriter<T: Encode>(_ value: T) -> Result<String, EncodeError> {
     let writer = TinyFormatWriter(text: "")
@@ -54,16 +55,15 @@ pub func encodeWithTinyWriter<T: Encode>(_ value: T) -> Result<String, EncodeErr
     return .ok(writer.text)
 }
 
-/// Write records, integers that fit in `Int`, strings, booleans and null.
-/// Use `json.encode` for arrays, dictionaries, floating-point values and
-/// integers above `Int.max`.
+/// Write records, lists, integers that fit in `Int`, strings, booleans and null.
+/// Use `json.encode` for floating-point values and integers above `Int.max`.
 pub func encodeWithJsonWriter<T: Encode>(_ value: T) -> Result<String, EncodeError> {
     let writer = JsonFormatWriter(text: "")
     value.encode(to: writer)?
     return .ok(writer.text)
 }
 
-/// In-memory structured value tree for testing custom `Decoder` and `RecordDecoder` pipelines.
+/// In-memory structured value tree for testing custom decoders.
 pub enum CodecValue: Debug {
     /// JSON / codec null value.
     case null
@@ -75,6 +75,8 @@ pub enum CodecValue: Debug {
     case string(String)
     /// Key-value record object.
     case record([String: CodecValue])
+    /// The items of a list.
+    case list([CodecValue])
 }
 
 // Private helpers
@@ -111,6 +113,23 @@ impl Encoder for TinyFormatWriter {
         return .ok(())
     }
 
+    func beginList(count: Int) -> Result<Void, EncodeError> {
+        let _ = count
+        self.text = self.text + "["
+        return .ok(())
+    }
+
+    func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> {
+        value.encode(to: self)?
+        self.text = self.text + ";"
+        return .ok(())
+    }
+
+    func endList() -> Result<Void, EncodeError> {
+        self.text = self.text + "]"
+        return .ok(())
+    }
+
     func integer(_ value: Int) -> Result<Void, EncodeError> {
         self.text = self.text + f"{value}"
         return .ok(())
@@ -122,54 +141,51 @@ class JsonFormatWriter {
     var needsComma: Bool = false
 }
 
-impl Encoder for JsonFormatWriter {
-    func beginRecord(_ name: String) -> Result<Void, EncodeError> {
-        let _ = name
-        self.text = self.text + "{"
+impl JsonFormatWriter {
+    func open(_ bracket: String) -> Result<Void, EncodeError> {
+        self.text = self.text + bracket
         self.needsComma = false
         return .ok(())
     }
 
-    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
-        if self.needsComma {
-            self.text = self.text + ","
-        }
-        self.text = self.text + json.quote(name) + ":"
+    // A record or a list inside the value resets the flag. What is around it has now
+    // written one part, even if the inner one was empty.
+    func part<T: Encode>(_ start: String, _ value: T) -> Result<Void, EncodeError> {
+        self.text = self.text + (if self.needsComma { "," } else { "" }) + start
         value.encode(to: self)?
-        // A nested record resets the flag. Its parent has now written
-        // one field even if the nested record itself was empty.
         self.needsComma = true
         return .ok(())
     }
 
-    func endRecord() -> Result<Void, EncodeError> {
-        self.text = self.text + "}"
+    func write(_ text: String) -> Result<Void, EncodeError> {
+        self.text = self.text + text
         return .ok(())
+    }
+}
+
+impl Encoder for JsonFormatWriter {
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> {
+        let _ = name
+        return self.open("{")
     }
 
-    func integer(_ value: Int) -> Result<Void, EncodeError> {
-        self.text = self.text + f"{value}"
-        return .ok(())
+    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
+        self.part(json.quote(name) + ":", value)
     }
 
-    func string(_ value: String) -> Result<Void, EncodeError> {
-        self.text = self.text + json.quote(value)
-        return .ok(())
+    func endRecord() -> Result<Void, EncodeError> { self.write("}") }
+
+    func beginList(count: Int) -> Result<Void, EncodeError> {
+        let _ = count
+        return self.open("[")
     }
 
-    func boolean(_ value: Bool) -> Result<Void, EncodeError> {
-        if value {
-            self.text = self.text + "true"
-        } else {
-            self.text = self.text + "false"
-        }
-        return .ok(())
-    }
-
-    func null() -> Result<Void, EncodeError> {
-        self.text = self.text + "null"
-        return .ok(())
-    }
+    func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> { self.part("", value) }
+    func endList() -> Result<Void, EncodeError> { self.write("]") }
+    func integer(_ value: Int) -> Result<Void, EncodeError> { self.write(f"{value}") }
+    func string(_ value: String) -> Result<Void, EncodeError> { self.write(json.quote(value)) }
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> { self.write(f"{value}") }
+    func null() -> Result<Void, EncodeError> { self.write("null") }
 }
 
 class MemoryRecordReader {
@@ -190,6 +206,20 @@ impl RecordDecoder for MemoryRecordReader {
     func keys() -> [String] { self.fields.keys() }
 }
 
+class MemoryListReader {
+    let items: [CodecValue]
+    var taken: Int = 0
+}
+
+impl ListDecoder for MemoryListReader {
+    func next<T: Decode>() -> Result<T?, DecodeError> {
+        guard let item = self.items.get(self.taken) else { return .ok(nil) }
+        self.taken += 1
+        let decoded: T = T.decode(from: MemoryReader(value: item))?
+        return .ok(.some(decoded))
+    }
+}
+
 class MemoryReader {
     let value: CodecValue
 }
@@ -199,6 +229,13 @@ impl Decoder for MemoryReader {
         return match self.value {
             case let .record(fields) => .ok(MemoryRecordReader(fields: fields))
             case _ => .err(.invalidValue(name))
+        }
+    }
+
+    func list() -> Result<MemoryListReader, DecodeError> {
+        return match self.value {
+            case let .list(items) => .ok(MemoryListReader(items: items))
+            case _ => .err(.invalidValue("Array"))
         }
     }
 

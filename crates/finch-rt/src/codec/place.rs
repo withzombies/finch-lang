@@ -61,16 +61,21 @@ pub(super) fn text(steps: &[Step<'_>]) -> *mut BufferHeader {
     alloc_finch_str(&out)
 }
 
+/// `codec.ErrorPaths` in Finch counts from here for the readers that a program
+/// writes itself. `FIRST_PLACE` in `stdlib/codec/error_paths.finch` is the same.
+pub(crate) const OTHER_READERS: u32 = 1 << 31;
+
 /// The place that an error keeps on its way out of a decoder: one more than
 /// the index of the value at `dec`. An error that comes from further inside
-/// already has its place in `known`. Zero means that there is none.
+/// already has its place in `known`. Zero means that there is none, and
+/// numbers from [`OTHER_READERS`] on say nothing about this document.
 ///
 /// # Safety
 /// `dec` must be null or a live value decoder.
 #[unsafe(no_mangle)]
 // KANI: proof_codec_error_place
 pub unsafe extern "C" fn rt_codec_dec_place(dec: *mut RtCodecHandle, known: u32) -> u32 {
-    if known != 0 {
+    if (1..OTHER_READERS).contains(&known) {
         return known;
     }
     // SAFETY: The caller keeps this handle's root live for the read.

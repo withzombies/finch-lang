@@ -118,11 +118,31 @@ func derChain(_ depth: Int) -> DerChain {
 
 @Test
 func recordsInsideEachOtherHaveALimit() {
-    let refused = "more than 1000 records inside each other"
+    let refused = "more than 1000 records and lists inside each other"
     #expect(encodeRecordDer(derChain(1001)) == .err(.failed(refused)))
     let der = encodeRecordDer(derChain(1001), maxDepth: 1001).unwrapOr([])
     let read: Result<DerChain, CodecError> = decodeRecordDer(der)
     #expect(read.err() == .some(.invalidValue(refused)))
     let more: Result<DerChain, CodecError> = decodeRecordDer(der, maxDepth: 1001)
     #expect(more.isOk)
+}
+
+struct Shipment: Encode, Decode, Equatable {
+    let weights: [Int]
+    let stops: [String: [String]]
+    let next: [Shipment]
+}
+
+@Test
+func recordsKeepTheirLists() {
+    let last = Shipment(weights: [], stops: [:], next: [])
+    let shipment = Shipment(weights: [1, 2], stops: ["a": ["b"]], next: [last])
+    // A list is a SEQUENCE of its items.
+    #expect(encodeRecordDer([1, 2]) == .ok([0x30, 6, 2, 1, 1, 2, 1, 2]))
+    let der = encodeRecordDer(shipment).unwrapOr([])
+    let read: Result<Shipment, CodecError> = decodeRecordDer(der)
+    #expect(read == .ok(shipment))
+    let wrong: Result<[Shipment], CodecError> = decodeRecordDer([2, 1, 1])
+    #expect(wrong == .err(.invalidValue("Array")))
+    #expect(encodeRecordDer([[1]], maxDepth: 1) == .err(.failed("more than 1 records and lists inside each other")))
 }

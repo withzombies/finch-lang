@@ -83,6 +83,8 @@ struct OneFloat: Decode { let value: Float64 }
 
 struct OneBool: Decode { let value: Bool }
 
+struct OneList: Decode { let value: [Int] }
+
 struct Nested: Decode { let value: OneInt }
 
 struct BirdName: Decode { let birdName: String }
@@ -101,6 +103,7 @@ func aFieldNamesTheKindThatItFound() {
         #expect(decodeError(row, as: { (_: OneInt) in }) == if kind == "Int" { nil } else { wrong("Int") })
         #expect(decodeError(row, as: { (_: OneFloat) in }) == if kind == "Float64" || kind == "Int" { nil } else { wrong("Float64") })
         #expect(decodeError(row, as: { (_: OneBool) in }).isNone == (kind == "Bool"))
+        #expect(decodeError(row, as: { (_: OneList) in }) == wrong("Array"))
         #expect(decodeError(row, as: { (_: Nested) in }).isSome)
     }
 }

@@ -138,6 +138,45 @@ impl LowerCtx<'_> {
 }
 
 impl FnLowerer<'_, '_> {
+    /// The number that a `DecodeError` keeps.
+    pub(super) fn lower_decode_error_place(&mut self, error: Operand, span: Span) -> Operand {
+        let id = self.ctx.ensure_enum(WellKnown::DecodeError.def_id(), &[]);
+        let error = self.b.save(error, MirType::Enum(id), span);
+        let out = self.b.new_temp(MirType::u32(), None, span);
+        let done = self.b.new_block();
+        for (block, case) in self.ctx.enter_cases(&mut self.b, error, id, span) {
+            self.b.switch_to_block(block);
+            let place = Place::local(error).variant_payload(case.tag, PLACE);
+            self.b.set(out, Operand::Copy(place), span);
+            self.b.goto(done, span);
+        }
+        self.b.switch_to_block(done);
+        Operand::move_local(out)
+    }
+
+    /// The same `DecodeError` with another number.
+    pub(super) fn lower_decode_error_placed(
+        &mut self,
+        error: Operand,
+        place: Operand,
+        span: Span,
+    ) -> Operand {
+        let id = self.ctx.ensure_enum(WellKnown::DecodeError.def_id(), &[]);
+        let error = self.b.save(error, MirType::Enum(id), span);
+        let place = self.b.save(place, MirType::u32(), span);
+        let out = self.b.new_temp(MirType::Enum(id), None, span);
+        let done = self.b.new_block();
+        for (block, case) in self.ctx.enter_cases(&mut self.b, error, id, span) {
+            self.b.switch_to_block(block);
+            let detail = Place::local(error).variant_payload(case.tag, 0);
+            let payload = vec![Operand::Copy(detail), Operand::copy_local(place)];
+            self.b.set_variant(out, id, case.tag, payload, span);
+            self.b.goto(done, span);
+        }
+        self.b.switch_to_block(done);
+        Operand::move_local(out)
+    }
+
     /// The path in a `JsonError`, or no text for a case without one.
     pub(super) fn lower_json_error_place(&mut self, error: Operand, span: Span) -> Operand {
         let id = self.ctx.ensure_enum(WellKnown::JsonError.def_id(), &[]);

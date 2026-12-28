@@ -397,7 +397,7 @@ func tomlChain(_ depth: Int) -> TomlChain {
 // Two letters for each level would otherwise use up the stack of the task.
 @Test
 func recordsInsideEachOtherHaveALimit() {
-    let refused = "more than 1000 tables inside each other"
+    let refused = "more than 1000 tables and arrays inside each other"
     let most: Result<TomlChain, CodecError> = decode("[" + "next.".repeating(998) + "next]")
     #expect(most.isOk)
     for depth in [1000, 4000] {

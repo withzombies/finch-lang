@@ -79,11 +79,13 @@ DecodeError.case.duplicateKey	The input specifies the named field more than once
 DecodeError.case.invalidValue	The input fails a type check or a validation rule.
 DecodeError.case.missingKey	A required field is absent.
 DecodeError.case.unknownKey	The input contains a field that the destination type does not accept.
-Decoder	Reads typed values and named records from an input format.
+Decoder	Reads typed values, named records and lists from an input format.
+Decoder.List	The reader returned by `list` for the items of one list. Use `Never` for a format without lists.
 Decoder.Record	The reader returned by `record` for the fields of one record.
 Decoder.boolean	Reads one Boolean. A decoder that uses the default implementation reports `.invalidValue("Bool")`.
 Decoder.float	Reads a `Float64`. The default rejects the value.
 Decoder.integer	Reads an integer representable as a Finch `Int`.
+Decoder.list	Opens a list. Its reader starts at the first item.
 Decoder.optional	Decodes an explicit null as `nil` and a non-null value as the requested type.
 Decoder.record	Opens a named record for field-by-field decoding.
 Decoder.string	Reads a text value from the input.
@@ -110,13 +112,16 @@ EncodeError	Reports a writer failure, an ambiguous null or a name the encoder ca
 EncodeError.case.ambiguousNull	The format cannot distinguish two optional states that would both encode as null.
 EncodeError.case.failed	The encoder failed with the supplied explanation.
 EncodeError.case.unsupportedName	The encoder cannot represent this name.
-Encoder	Writes typed values and named records to an output format.
+Encoder	Writes typed values, named records and lists to an output format.
+Encoder.beginList	Starts a list of `count` items. Write exactly that many with `item` before calling `endList()`.
 Encoder.beginRecord	Starts a named record. Write its fields before calling `endRecord()`.
 Encoder.boolean	Writes one Boolean value.
+Encoder.endList	Finishes the current list after its items have been written.
 Encoder.endRecord	Finishes the current record after its fields have been written.
 Encoder.field	Encodes a value under the given field name in the current record.
 Encoder.float	Writes a `Float64`. The default reports that this format does not support it.
 Encoder.integer	Writes a Finch `Int` using the output format's integer representation.
+Encoder.item	Encodes a value as the next item of the current list. Items can have different types.
 Encoder.null	Writes an explicit null value.
 Encoder.string	Writes one string, leaving any required escaping to the encoder.
 Equatable	Defines the value comparison used by `==` and `!=`.
@@ -185,6 +190,8 @@ JsonError.case.invalidSyntax	The input is malformed JSON.
 JsonError.case.invalidValue	The JSON value does not satisfy the requested type.
 JsonError.case.missingKey	The JSON object omits a required field.
 JsonError.case.unknownKey	The JSON object has a key the requested type does not declare.
+ListDecoder	Reads the items of a list, one after the other. `Never` conforms, for a format without lists.
+ListDecoder.next	Decodes the next item, or returns `nil` after the last one. Items can have different types.
 Listener	A shareable TCP listener. Accepted connections have their own sockets.
 Listener.accept	Waits for one incoming connection and returns its socket. Several tasks can wait at once, and each connection goes to one of them. While the program has no free descriptor or memory, clients wait in the system and this tries again. An error means that the listener is closed or cannot accept any more.
 Listener.bind	Starts listening at an address. Port zero asks the system to choose a free port.

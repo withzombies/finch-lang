@@ -191,6 +191,9 @@ impl Decoder for SqlValDecoder {
         }
     }
 
+    // No driver returns a list as one value.
+    func list() -> Result<Never, DecodeError> { self.mismatch("Array") }
+
     func integer() -> Result<Int, DecodeError> {
         match self.target {
             case let .cell(.int(n)) => .ok(n)

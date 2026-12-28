@@ -332,6 +332,15 @@ impl FnLowerer<'_, '_> {
                 let error = self.eval(args.first()?)?;
                 Some(self.lower_json_error_place(error, span))
             }
+            DecodeErrorPlace => {
+                let error = self.eval(args.first()?)?;
+                Some(self.lower_decode_error_place(error, span))
+            }
+            DecodeErrorPlaced => {
+                let error = self.eval(args.first()?)?;
+                let place = self.eval(args.get(1)?)?;
+                Some(self.lower_decode_error_placed(error, place, span))
+            }
             JsonQuote => Some(self.lower_json_quote(args, span)),
             Service => {
                 let mailbox = vec![Operand::const_i64(64)];

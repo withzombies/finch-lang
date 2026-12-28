@@ -102,6 +102,9 @@ impl Encoder for FieldKeys {
         return .ok(())
     }
     func endRecord() -> Result<Void, EncodeError> { .ok(()) }
+    func beginList(count: Int) -> Result<Void, EncodeError> { .ok(()) }
+    func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> { .ok(()) }
+    func endList() -> Result<Void, EncodeError> { .ok(()) }
     func integer(_ value: Int) -> Result<Void, EncodeError> { .ok(()) }
 }
 

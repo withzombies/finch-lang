@@ -159,8 +159,13 @@ impl<'pkg> LowerCtx<'pkg> {
                 _ => {}
             }
         }
-        if name == "Record" && base.is_well_known(WellKnown::Decoder) {
-            return Some(Ty::well_known_opaque(WellKnown::RecordDecoder, vec![]));
+        if base.is_well_known(WellKnown::Decoder) {
+            let reader = match name {
+                "Record" => WellKnown::RecordDecoder,
+                "List" => WellKnown::ListDecoder,
+                _ => return None,
+            };
+            return Some(Ty::well_known_opaque(reader, vec![]));
         }
         None
     }

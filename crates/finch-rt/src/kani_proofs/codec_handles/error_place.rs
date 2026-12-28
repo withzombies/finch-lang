@@ -31,11 +31,13 @@ pub(super) fn proof_codec_error_place() {
     // SAFETY: The live root and the empty string are only read.
     unsafe {
         let placed = place::rt_codec_dec_place(root, known);
+        let is_own = known != 0 && known < place::OTHER_READERS;
         assert!(
-            placed == if known == 0 { 2 } else { known },
+            placed == if is_own { known } else { 2 },
             "only an error without a place gets the one of this value"
         );
-        assert!(place::rt_codec_dec_place(null_mut(), known) == known);
+        let kept = if is_own { known } else { 0 };
+        assert!(place::rt_codec_dec_place(null_mut(), known) == kept);
         assert!(place::rt_codec_dec_path(root, 2) == EMPTY_BUFFER_HANDLE);
         assert!(place::rt_codec_dec_path(null_mut(), known) == EMPTY_BUFFER_HANDLE);
         assert!(place::rt_codec_dec_unknown_path(root) == EMPTY_BUFFER_HANDLE);
@@ -44,6 +46,10 @@ pub(super) fn proof_codec_error_place() {
         #[cfg(kani)]
         {
             kani::cover!(placed == 2 && known == 0, "a new error gets a place");
+            kani::cover!(
+                placed == 2 && known >= place::OTHER_READERS,
+                "a number of another reader is no place here"
+            );
             kani::cover!(placed == 7, "an error from further inside keeps its own");
         }
     }

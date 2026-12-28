@@ -1,0 +1,47 @@
+import json
+
+// A set in a format, and the types of a format that has no lists or records.
+
+@Test
+func aSetIsAList() {
+    let none: Set<Int> = #{}
+    #expect(json.encode(none) == .ok("[]") && json.encode(#{7}) == .ok("[7]"))
+    let colors = #{"red", "green", "blue"}
+    let read: Result<Set<String>, JsonError> = json.decode(json.encode(colors).unwrapOr(""))
+    #expect(read == .ok(colors))
+    let nested: Result<[String: Set<Int>], JsonError> = json.decode(#"{"a":[2,1],"b":[]}"#)
+    #expect(nested == .ok(["a": #{1, 2}, "b": none]))
+}
+
+@Test(arguments: [
+    ("[1,2,1]", "invalid JSON value: a set with each item once"),
+    ("[1,true]", "invalid JSON value at [1]: Int"),
+    ("{}", "invalid JSON value: Array"),
+])
+func aSetRefusesWhatItCannotHold(_ text: String, _ expected: String) {
+    let read: Result<Set<Int>, JsonError> = json.decode(text)
+    #expect(read.err().map { e in f"{e}" } == .some(expected))
+}
+
+/// One number and nothing else.
+struct NumberReader {}
+
+impl Decoder for NumberReader {
+    func record(_ name: String) -> Result<Never, DecodeError> { .err(.invalidValue(name)) }
+    func list() -> Result<Never, DecodeError> { .err(.invalidValue("Array")) }
+    func integer() -> Result<Int, DecodeError> { .ok(4) }
+    func string() -> Result<String, DecodeError> { .err(.invalidValue("String")) }
+    func optional<T: Decode>() -> Result<T?, DecodeError> { T.decode(from: self).map { value in .some(value) } }
+}
+
+struct Bough: Decode, Equatable { let eggs: Int }
+
+@Test
+func aFormatCanDoWithoutListsAndRecords() {
+    let number: Result<Int?, DecodeError> = Optional<Int>.decode(from: NumberReader())
+    #expect(number == .ok(.some(4)))
+    #expect(Bough.decode(from: NumberReader()) == .err(.invalidValue("Bough")))
+    #expect(Array<Int>.decode(from: NumberReader()) == .err(.invalidValue("Array")))
+    #expect(Dictionary<String, Int>.decode(from: NumberReader()) == .err(.invalidValue("Dictionary")))
+    #expect(Set<Int>.decode(from: NumberReader()) == .err(.invalidValue("Array")))
+}

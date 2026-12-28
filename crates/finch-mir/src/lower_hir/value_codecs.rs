@@ -1,7 +1,8 @@
 //! Codecs for built-in types and the methods of the runtime's own encoder and
-//! decoder. Records and enums have theirs in `records`.
+//! decoder. Arrays and dictionaries have theirs in `collection_codecs`, records
+//! and enums in `records`.
 
-use finch_abi::prelude_cases::{DecodeErrorCase, EncodeErrorCase, FieldCase};
+use finch_abi::prelude_cases::{EncodeErrorCase, FieldCase};
 use finch_abi::symbols::*;
 use finch_diagnostics::Span;
 use finch_sema::{DefId, Ty, WellKnown};
@@ -14,7 +15,7 @@ use crate::ir::{BinaryOp, EnumId, LocalId, MirType, Operand, Place};
 const ENCODE: (WellKnown, WellKnown) = (WellKnown::Encode, WellKnown::EncodeMethod);
 const DECODE: (WellKnown, WellKnown) = (WellKnown::Decode, WellKnown::DecodeMethod);
 
-fn error_ty(error: WellKnown) -> Ty {
+pub(super) fn error_ty(error: WellKnown) -> Ty {
     Ty::well_known_enum(error, vec![])
 }
 
@@ -44,7 +45,7 @@ impl LowerCtx<'_> {
     }
 
     /// Return whatever a method of `ty` returns.
-    fn forward(
+    pub(super) fn forward(
         &mut self,
         b: &mut MirBuilder,
         method: (WellKnown, WellKnown),
@@ -63,7 +64,7 @@ impl LowerCtx<'_> {
     }
 
     /// Encode a nested value and return early if that fails.
-    fn encode_part(
+    pub(super) fn encode_part(
         &mut self,
         b: &mut MirBuilder,
         value: Operand,
@@ -83,7 +84,7 @@ impl LowerCtx<'_> {
     }
 
     /// Decode a nested value and return early if that fails.
-    fn decode_part(
+    pub(super) fn decode_part(
         &mut self,
         b: &mut MirBuilder,
         decoder: Operand,
@@ -109,22 +110,21 @@ impl LowerCtx<'_> {
         encoder_ty: &Ty,
         span: Span,
     ) {
-        let runtime = encoder_ty.is_well_known(WellKnown::Encoder);
         let method = match ty {
             Ty::Int(kind) => return self.emit_integer_encode(b, *kind, encoder_ty, span),
             Ty::String => WellKnown::EncoderStringMethod,
             Ty::Bool => WellKnown::EncoderBooleanMethod,
             Ty::Float64 => WellKnown::EncoderFloatMethod,
-            Ty::Array(_) if runtime => return self.encode_elements(b, ty, encoder_ty, span),
-            Ty::Dict(key, _) if runtime && **key == Ty::String => {
-                return self.encode_elements(b, ty, encoder_ty, span);
+            Ty::Array(_) => return self.encode_collection(b, ty, encoder_ty, span),
+            Ty::Set(item) => return self.encode_set(b, ty, item, encoder_ty, span),
+            Ty::Dict(key, _) if **key == Ty::String => {
+                return self.encode_collection(b, ty, encoder_ty, span);
             }
             Ty::Optional(some) => return self.encode_optional(b, some, encoder_ty, span),
-            // The public Encoder trait has no operations for these shapes.
-            // Succeeding without writing a value would corrupt the enclosing record.
-            Ty::Array(_) => return self.reject_encoding(b, "array", span),
-            Ty::Dict(_, _) => return self.reject_encoding(b, "dictionary", span),
-            _ => return self.reject_encoding(b, "value", span),
+            _ => {
+                self.emit_internal_error("no built-in encoding for this type", span);
+                return;
+            }
         };
         let args = [2, 1].map(|arg| Operand::copy_local(LocalId::new(arg)));
         self.forward(
@@ -135,51 +135,6 @@ impl LowerCtx<'_> {
             args.into(),
             span,
         );
-    }
-
-    /// An array as a list, or a dictionary with string keys as a record.
-    fn encode_elements(&mut self, b: &mut MirBuilder, ty: &Ty, encoder_ty: &Ty, span: Span) {
-        let encoder = LocalId::new(2);
-        let result = self.ensure_result_enum(&Ty::Void, &error_ty(WellKnown::EncodeError));
-        let mut args = vec![Operand::copy_local(encoder)];
-        let (begin, end) = if matches!(ty, Ty::Array(_)) {
-            (RT_CODEC_ENC_BEGIN_LIST, RT_CODEC_ENC_END_LIST)
-        } else {
-            let name = b.save(Operand::const_str("Map"), MirType::String, span);
-            args.push(Operand::move_local(name));
-            (RT_CODEC_ENC_BEGIN_RECORD, RT_CODEC_ENC_END_RECORD)
-        };
-        let begun = b.runtime_value(begin, args, MirType::Enum(result), span);
-        self.ok_or_return(b, begun, result, result, span);
-
-        let (items, values) = self.snapshot(b, LocalId::new(1).into(), ty, span);
-        let count = b.array_length(items.clone(), span);
-        let scan = b.count(Operand::const_i64(0), count, span);
-        let array = if let Some(values) = &values {
-            let key = b.array_item(items, scan.index, MirType::String, span);
-            let args = vec![Operand::copy_local(encoder), Operand::move_local(key)];
-            let named = b.runtime_value(RT_CODEC_ENC_FIELD_KEY, args, MirType::Enum(result), span);
-            self.ok_or_return(b, named, result, result, span);
-            values.clone()
-        } else {
-            b.runtime_call(RT_CODEC_ENC_LIST_ELEM, &[encoder], None, span);
-            items
-        };
-        let (Ty::Array(element) | Ty::Dict(_, element)) = ty else {
-            self.emit_internal_error("expected elements to encode", span);
-            return;
-        };
-        let item = b.array_item(array, scan.index, self.lower_ty(element), span);
-        let item = Operand::move_local(item);
-        self.encode_part(b, item, element, (encoder, encoder_ty), result, span);
-        if values.is_some() {
-            b.runtime_call(RT_CODEC_ENC_FIELD_END, &[encoder], None, span);
-        }
-        b.advance(&scan, span);
-        b.goto(scan.header, span);
-        b.switch_to_block(scan.done);
-        b.runtime_call(end, &[encoder], Some(LocalId::RETURN_PLACE), span);
-        b.ret(span);
     }
 
     /// `null` or the value. An optional optional has no encoding for
@@ -214,7 +169,6 @@ impl LowerCtx<'_> {
         decoder_ty: &Ty,
         span: Span,
     ) {
-        let runtime = decoder_ty.is_well_known(WellKnown::Decoder);
         let result = self.ensure_result_enum(ty, &error_ty(WellKnown::DecodeError));
         let mut type_args = Vec::new();
         let method = match ty {
@@ -222,19 +176,18 @@ impl LowerCtx<'_> {
             Ty::String => WellKnown::DecoderStringMethod,
             Ty::Bool => WellKnown::DecoderBooleanMethod,
             Ty::Float64 => WellKnown::DecoderFloatMethod,
-            Ty::Array(element) if runtime => {
-                return self.decode_elements(b, ty, element, decoder_ty, result, span);
-            }
-            Ty::Dict(key, element) if runtime && **key == Ty::String => {
-                return self.decode_elements(b, ty, element, decoder_ty, result, span);
+            Ty::Array(_) => return self.decode_collection(b, ty, decoder_ty, result, span),
+            Ty::Set(item) => return self.decode_set(b, ty, item, decoder_ty, result, span),
+            Ty::Dict(key, _) if **key == Ty::String => {
+                return self.decode_collection(b, ty, decoder_ty, result, span);
             }
             Ty::Optional(some) => {
                 type_args.push((**some).clone());
                 WellKnown::DecoderOptionalMethod
             }
             _ => {
-                let detail = Operand::const_str("cannot decode value");
-                return self.codec_error(b, DecodeErrorCase::InvalidValue, detail, span);
+                self.emit_internal_error("no built-in decoding for this type", span);
+                return;
             }
         };
         let args = vec![Operand::copy_local(LocalId::new(1))];
@@ -242,73 +195,7 @@ impl LowerCtx<'_> {
         self.forward(b, method, decoder_ty, &type_args, args, span);
     }
 
-    /// The reverse of [`Self::encode_elements`].
-    fn decode_elements(
-        &mut self,
-        b: &mut MirBuilder,
-        ty: &Ty,
-        element: &Ty,
-        decoder_ty: &Ty,
-        result: EnumId,
-        span: Span,
-    ) {
-        let decoder = LocalId::new(1);
-        let is_map = matches!(ty, Ty::Dict(..));
-        let (length, child, insert) = if is_map {
-            (RT_CODEC_DEC_MAP_LEN, RT_CODEC_DEC_MAP_VAL, RT_DICT_INSERT)
-        } else {
-            (RT_CODEC_DEC_LIST_LEN, RT_CODEC_DEC_LIST_ELEM, RT_ARRAY_PUSH)
-        };
-        let counted = self.ensure_result_enum(&Ty::int(), &error_ty(WellKnown::DecodeError));
-        let args = vec![Operand::copy_local(decoder)];
-        let count = b.runtime_value(length, args, MirType::Enum(counted), span);
-        let count = self.ok_or_return(b, count, counted, result, span);
-        let count = b.save(count, MirType::i64(), span);
-        let out_ty = self.lower_ty(ty);
-        let out = b.new_local(out_ty.clone(), true, None, span);
-        b.set(out, Operand::empty(out_ty.clone()), span);
-        let alloc = if is_map { RT_DICT_NEW } else { RT_ARRAY_NEW };
-        let positive = b.test(
-            BinaryOp::Gt,
-            Operand::copy_local(count),
-            Operand::const_i64(0),
-            span,
-        );
-        let (reserve, body) = b.fork(positive, span);
-        b.switch_to_block(reserve);
-        let made = b.runtime_value(
-            alloc,
-            vec![Operand::copy_local(count)],
-            out_ty.clone(),
-            span,
-        );
-        b.set(out, Operand::move_local(made), span);
-        b.goto(body, span);
-        b.switch_to_block(body);
-        let scan = b.count(Operand::const_i64(0), count, span);
-        let position = vec![
-            Operand::copy_local(decoder),
-            Operand::copy_local(scan.index),
-        ];
-        let mut args = vec![Operand::copy_local(out)];
-        if is_map {
-            let key = position.clone();
-            let key = b.runtime_value(RT_CODEC_DEC_MAP_KEY, key, MirType::String, span);
-            args.push(Operand::move_local(key));
-        }
-        let child = b.runtime_value(child, position, self.lower_ty(decoder_ty), span);
-        let value = self.decode_child(b, child, element, result, span);
-        let value = b.save(value, self.lower_ty(element), span);
-        args.push(Operand::move_local(value));
-        let next = b.runtime_value(insert, args, out_ty, span);
-        b.set(out, Operand::move_local(next), span);
-        b.advance(&scan, span);
-        b.goto(scan.header, span);
-        b.switch_to_block(scan.done);
-        b.return_variant(result, RES_OK_TAG, vec![Operand::move_local(out)], span);
-    }
-
-    /// Methods of the runtime's encoder, decoder and record decoder.
+    /// Methods of the runtime's encoder and decoder, and of what they open.
     pub(super) fn emit_runtime_codec_method(
         &mut self,
         b: &mut MirBuilder,
@@ -322,17 +209,32 @@ impl LowerCtx<'_> {
         let symbol = match (method, type_args) {
             (Some(EncoderBeginRecordMethod), _) => RT_CODEC_ENC_BEGIN_RECORD,
             (Some(EncoderEndRecordMethod), _) => RT_CODEC_ENC_END_RECORD,
+            (Some(EncoderEndListMethod), _) => RT_CODEC_ENC_END_LIST,
             (Some(EncoderIntegerMethod), _) => RT_CODEC_ENC_INTEGER,
             (Some(EncoderStringMethod), _) => RT_CODEC_ENC_STRING,
             (Some(EncoderFloatMethod), _) => RT_CODEC_ENC_FLOAT,
             (Some(EncoderBooleanMethod), _) => RT_CODEC_ENC_BOOLEAN,
             (Some(EncoderNullMethod), _) => RT_CODEC_ENC_NULL,
             (Some(DecoderRecordMethod), _) => RT_CODEC_DEC_RECORD,
+            (Some(DecoderListMethod), _) => RT_CODEC_DEC_LIST,
             (Some(DecoderIntegerMethod), _) => RT_CODEC_DEC_INTEGER,
             (Some(DecoderStringMethod), _) => RT_CODEC_DEC_STRING,
             (Some(DecoderFloatMethod), _) => RT_CODEC_DEC_FLOAT,
             (Some(DecoderBooleanMethod), _) => RT_CODEC_DEC_BOOLEAN,
             (Some(RecordDecoderKeysMethod), _) => RT_CODEC_REC_KEYS,
+            (Some(EncoderBeginListMethod), _) => {
+                // JSON needs no count.
+                let encoder = b.func().params[0];
+                b.runtime_call(
+                    RT_CODEC_ENC_BEGIN_LIST,
+                    &[encoder],
+                    Some(LocalId::RETURN_PLACE),
+                    span,
+                );
+                return b.ret(span);
+            }
+            (Some(EncoderItemMethod), [ty]) => return self.encode_item(b, ty, span),
+            (Some(ListDecoderNextMethod), [ty]) => return self.decode_next(b, ty, span),
             (Some(EncoderFieldMethod), [ty]) => return self.encode_field(b, ty, span),
             (Some(DecoderOptionalMethod), [ty]) => return self.decode_optional(b, ty, span),
             (Some(RecordDecoderFieldMethod), [ty]) => return self.decode_field(b, ty, span),
@@ -349,6 +251,15 @@ impl LowerCtx<'_> {
         let args = b.func().params.clone();
         b.runtime_call(symbol, &args, Some(LocalId::RETURN_PLACE), span);
         b.ret(span);
+    }
+
+    /// `item<T>(value)` of a list.
+    fn encode_item(&mut self, b: &mut MirBuilder, ty: &Ty, span: Span) {
+        let [encoder, value] = [1, 2].map(LocalId::new);
+        b.runtime_call(RT_CODEC_ENC_LIST_ELEM, &[encoder], None, span);
+        let encoder_ty = Ty::well_known_opaque(WellKnown::Encoder, vec![]);
+        let args = vec![Operand::copy_local(value), Operand::copy_local(encoder)];
+        self.forward(b, ENCODE, ty, &[encoder_ty], args, span);
     }
 
     fn encode_field(&mut self, b: &mut MirBuilder, ty: &Ty, span: Span) {
@@ -384,6 +295,32 @@ impl LowerCtx<'_> {
         b.return_nested(ok, (optional, OPT_NONE_TAG), Vec::new(), span);
         b.switch_to_block(present);
         let value = self.decode_part(b, decoder, ty, &decoder_ty, result, span);
+        b.return_nested(ok, (optional, OPT_SOME_TAG), vec![value], span);
+    }
+
+    /// `next<T>()` of a list. The runtime has no value after the last item.
+    fn decode_next(&mut self, b: &mut MirBuilder, ty: &Ty, span: Span) {
+        let list = vec![Operand::copy_local(LocalId::new(1))];
+        let decoder_ty = Ty::well_known_opaque(WellKnown::Decoder, vec![]);
+        let decoder_ty = self.lower_ty(&decoder_ty);
+        let child = b.runtime_value(RT_CODEC_LIST_NEXT, list, decoder_ty, span);
+        let past = b.test(
+            BinaryOp::Eq,
+            Operand::copy_local(child),
+            Operand::NULL,
+            span,
+        );
+        let (past, present) = b.fork(past, span);
+        let optional = self.ensure_optional_enum(ty);
+        let result = self.ensure_result_enum(
+            &Ty::Optional(Box::new(ty.clone())),
+            &error_ty(WellKnown::DecodeError),
+        );
+        let ok = (result, RES_OK_TAG);
+        b.switch_to_block(past);
+        b.return_nested(ok, (optional, OPT_NONE_TAG), Vec::new(), span);
+        b.switch_to_block(present);
+        let value = self.decode_child(b, child, ty, result, span);
         b.return_nested(ok, (optional, OPT_SOME_TAG), vec![value], span);
     }
 

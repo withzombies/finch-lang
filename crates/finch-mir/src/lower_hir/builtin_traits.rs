@@ -57,10 +57,11 @@ fn strategy(conformance: WellKnown, ty: &Ty) -> Option<Strategy> {
         },
         WellKnown::Encode | WellKnown::Decode => match ty {
             Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => Synthesized,
-            Ty::Optional(_) | Ty::Array(_) => Synthesized,
+            Ty::Optional(_) | Ty::Array(_) | Ty::Set(_) => Synthesized,
             Ty::Dict(key, _) if **key == Ty::String => Synthesized,
             _ => return None,
         },
+        WellKnown::ListDecoder | WellKnown::RecordDecoder if *ty == Ty::Never => Synthesized,
         _ => return None,
     };
     Some(found)

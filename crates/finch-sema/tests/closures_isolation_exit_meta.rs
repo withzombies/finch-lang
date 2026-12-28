@@ -2320,10 +2320,14 @@ impl Encoder for Format {
     func beginRecord(_ name: String) -> Result<Void, EncodeError> { BEGIN return .ok(()) }
     func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> { WRITE return .ok(()) }
     func endRecord() -> Result<Void, EncodeError> { END return .ok(()) }
+    func beginList(count: Int) -> Result<Void, EncodeError> { .ok(()) }
+    func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> { .ok(()) }
+    func endList() -> Result<Void, EncodeError> { .ok(()) }
     func integer(_ value: Int) -> Result<Void, EncodeError> { .ok(()) }
 }
 impl Decoder for Format {
     func record(_ name: String) -> Result<Format, DecodeError> { RECORD return .ok(self) }
+    func list() -> Result<Never, DecodeError> { .err(.invalidValue("Array")) }
     func integer() -> Result<Int, DecodeError> { .ok(0) }
     func string() -> Result<String, DecodeError> { .ok("") }
     func optional<T: Decode>() -> Result<T?, DecodeError> { .ok(nil) }

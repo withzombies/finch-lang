@@ -3,7 +3,7 @@
 use finch_abi::symbols::*;
 
 use super::builtin::{
-    Owner, arg, bytes, declare, func, handle, io_result, named, scope, signature, stream,
+    Owner, arg, bytes, declare, func, handle, io_result, labeled, named, scope, signature, stream,
 };
 use super::prelude::Sharing;
 use crate::collect::SemaContext;
@@ -20,6 +20,7 @@ type PrivateSeed = fn(&mut SemaContext, ModuleId);
 const PRIVATE_SEEDS: &[(ModuleId, PrivateSeed)] = &[
     (ModuleId::STD_FS, SemaContext::seed_shared_file),
     (ModuleId::STD_JSON, SemaContext::seed_json_error_place),
+    (ModuleId::STD_CODEC, SemaContext::seed_decode_error_place),
     (ModuleId::STD_PROCESS, SemaContext::seed_signal_registration),
     (ModuleId::STD_TASKS, SemaContext::seed_scoped_slots),
     (ModuleId::STD_TESTING, SemaContext::seed_test_cleanup),
@@ -152,6 +153,20 @@ impl SemaContext {
         let error = Ty::well_known_enum(WellKnown::JsonError, vec![]);
         declare! { self, Owner::Private(module);
             JsonErrorPlace "errorPlace"(arg("error", error)) -> Ty::String;
+        }
+    }
+
+    /// The number that an error keeps on its way out of a decoder, or 0, and
+    /// the same error with another number. `codec.ErrorPaths` keeps a path
+    /// for each number that it hands out.
+    fn seed_decode_error_place(&mut self, module: ModuleId) {
+        let error = || Ty::well_known_enum(WellKnown::DecodeError, vec![]);
+        declare! { self, Owner::Private(module);
+            DecodeErrorPlace "placeOf"(arg("error", error())) -> Ty::Int(IntKind::UInt32);
+            DecodeErrorPlaced "placed"(
+                arg("error", error()),
+                labeled("at", "place", Ty::Int(IntKind::UInt32)),
+            ) -> error();
         }
     }
 

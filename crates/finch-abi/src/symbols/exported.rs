@@ -50,6 +50,7 @@ runtime_symbols! {
     RT_CODEC_DEC_FREE(Ptr) = "rt_codec_dec_free";
     RT_CODEC_DEC_INTEGER(Ptr, Slot(&I64), Slot(&Buffer)) -> I32 = "rt_codec_dec_integer", fails(Tag);
     RT_CODEC_DEC_IS_NULL(Ptr) -> Bool = "rt_codec_dec_is_null";
+    RT_CODEC_DEC_LIST(Ptr, Ptr, Slot(&Buffer)) -> I32 = "rt_codec_dec_list", fails(Tag);
     RT_CODEC_DEC_LIST_ELEM(Ptr, I64) -> Ptr = "rt_codec_dec_list_elem";
     RT_CODEC_DEC_LIST_LEN(Ptr, Slot(&I64), Slot(&Buffer)) -> I32 = "rt_codec_dec_list_len", fails(Tag);
     RT_CODEC_DEC_MAP_KEY(Ptr, I64) -> Buffer = "rt_codec_dec_map_key";
@@ -79,6 +80,7 @@ runtime_symbols! {
     RT_CODEC_ENC_UNSIGNED(Ptr, I64, Slot(&Buffer)) -> I32 = "rt_codec_enc_unsigned", fails(Tag);
     RT_CODEC_JSON_DUPLICATE_PATH(Buffer) -> Buffer = "rt_codec_json_duplicate_path";
     RT_CODEC_JSON_QUOTE(Buffer) -> Buffer = "rt_codec_json_quote";
+    RT_CODEC_LIST_NEXT(Ptr) -> Ptr = "rt_codec_list_next";
     RT_CODEC_PARSE_JSON(Buffer, I64, Ptr, Slot(&Buffer)) -> I32 = "rt_codec_parse_json", fails(Syntax);
     RT_CODEC_REC_FIELD_DECODER(Ptr, Buffer) -> Ptr = "rt_codec_rec_field_decoder";
     RT_CODEC_REC_KEYS(Ptr) -> Buffer = "rt_codec_rec_keys";

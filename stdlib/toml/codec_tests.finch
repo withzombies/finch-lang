@@ -37,6 +37,72 @@ func eachFieldIsReadFromItsType() {
     #expect(readNest(text) == .ok(nest))
 }
 
+struct Garden: Encode, Decode, Equatable, Debug {
+    let paths: [Int]
+    let nests: [Bird]
+    let counts: [String: Int]
+    let rows: [[Float64]]
+    let colors: Set<String> = #{}
+}
+
+@Test
+func aRecordKeepsItsLists() {
+    let garden = Garden(
+        paths: [3, 1], nests: [Bird(kind: "wren"), Bird(kind: "owl")], counts: ["a b": 1], rows: [[0.5], []],
+        colors: #{"red"})
+    let text = encode(garden).unwrapOr("")
+    #expect(text == "paths = [3, 1]\nrows = [[0.5], []]\ncolors = [\"red\"]\n\n[[nests]]\nkind = \"wren\"\n\n[[nests]]\nkind = \"owl\"\n\n[counts]\n\"a b\" = 1\n")
+    let read: Result<Garden, CodecError> = decode(text)
+    #expect(read == .ok(garden))
+}
+
+@Test(arguments: [
+    ("paths = 1", .invalidValue("Array")),
+    ("paths = [1, 'a']", .invalidValue("Int")),
+    ("paths = []\nnests = [{ kind = 'wren', age = 1 }]\ncounts = {}\nrows = []", .unknownKey("age")),
+    ("paths = []\nnests = [{}]", .missingKey("kind")),
+    ("paths = []\nnests = []\ncounts = [1]", .invalidValue("Dictionary")),
+    ("paths = []\nnests = []\ncounts = {}\nrows = []\ncolors = ['a', 'a']", .invalidValue("a set with each item once")),
+])
+func aListNamesWhatIsWrong(_ text: String, _ expected: CodecError) {
+    let read: Result<Garden, CodecError> = decode(text)
+    #expect(read == .err(expected))
+}
+
+struct Sparse: Encode {
+    let sizes: [Int?]
+}
+
+@Test
+func aListHasNoPlaceForNil() {
+    #expect(encode(Sparse(sizes: [.some(1)])) == .ok("sizes = [1]\n"))
+    #expect(encode(Sparse(sizes: [.some(1), nil])) == .err(.failed("TOML has no null inside a list")))
+    #expect(encode([1]) == .err(.invalidValue("TOML document root must be a table")))
+}
+
+struct Twigs: Encode, Decode {
+    let twigs: [Twigs]
+}
+
+func twigs(_ depth: Int) -> Twigs {
+    var all = Twigs(twigs: [])
+    for _ in 1..<depth { all = Twigs(twigs: [all]) }
+    return all
+}
+
+@Test
+func listsCountForTheLimitToo() {
+    // Each level is a table and a list.
+    let refused = "more than 6 tables and arrays inside each other"
+    #expect(encode(twigs(3), maxDepth: 6) == .ok("[[twigs]]\n\n[[twigs.twigs]]\ntwigs = []\n"))
+    #expect(encode(twigs(4), maxDepth: 6) == .err(.failed(refused)))
+    let text = "twigs = [{ twigs = [{ twigs = [] }] }]"
+    let fits: Result<Twigs, CodecError> = decode(text, maxDepth: 6)
+    #expect(fits.isOk)
+    let deep: Result<Twigs, CodecError> = decode(text, maxDepth: 5)
+    #expect(deep.err() == .some(.invalidValue("more than 5 tables and arrays inside each other")))
+}
+
 /// Calls the encoder in an order that no derived codec uses.
 struct Odd {
     let how: String
@@ -56,6 +122,12 @@ impl Encode for Odd {
             case "number" => { encoder.integer(1)? }
             case "no record" => { encoder.field("a", value: 1)? }
             case "no begin" => { encoder.endRecord()? }
+            case "no list" => { encoder.item(1)? }
+            case "no begin of a list" => { encoder.endList()? }
+            case "silent item" => {
+                encoder.beginList(count: 1)?
+                encoder.item(Silent())?
+            }
             case "silent" => {
                 encoder.beginRecord("Odd")?
                 encoder.field("a", value: Silent())?
@@ -83,6 +155,9 @@ impl Encode for Odd {
     ("number", .invalidValue("TOML document root must be a table")),
     ("no record", .failed("field `a` encoded outside record")),
     ("no begin", .failed("endRecord called without matching beginRecord")),
+    ("no list", .failed("a list item encoded outside a list")),
+    ("no begin of a list", .failed("endList called without matching beginList")),
+    ("silent item", .failed("a list item produced no TOML value")),
     ("silent", .failed("field `a` produced no TOML value")),
     ("twice", .failed("duplicate field `a` during TOML encoding")),
     ("name", .unsupportedName("x")),

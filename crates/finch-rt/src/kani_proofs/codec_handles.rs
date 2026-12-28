@@ -4,8 +4,8 @@
 use crate::codec::{
     CodecNode, Document, RtCodecHandle, Tree, cached_value, indexed, rt_codec_dec_boolean,
     rt_codec_dec_check_unknown, rt_codec_dec_free, rt_codec_dec_integer, rt_codec_dec_is_null,
-    rt_codec_dec_record, rt_codec_dec_string, rt_codec_parse_json, rt_codec_rec_field_decoder,
-    rt_codec_rec_keys,
+    rt_codec_dec_list, rt_codec_dec_record, rt_codec_dec_string, rt_codec_parse_json,
+    rt_codec_rec_field_decoder, rt_codec_rec_keys,
 };
 use core::ptr::null_mut;
 use finch_abi::{BufferHeader, EMPTY_BUFFER_HANDLE};
@@ -251,6 +251,7 @@ fn absent_handle(skip: bool) {
                 && record == untouched,
             "absent input must not open a record"
         );
+        assert!(rt_codec_dec_list(null_mut(), rec_out, null_mut()) == 3 && record == untouched);
         assert!(rt_codec_rec_field_decoder(null_mut(), EMPTY_BUFFER_HANDLE).is_null());
         assert!(rt_codec_rec_keys(null_mut()).is_null());
         assert_eq!(rt_codec_dec_check_unknown(null_mut(), null_mut()), -1);

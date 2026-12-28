@@ -67,6 +67,7 @@ exported_functions! {
     "rt_codec_dec_free", 1, finch_rt::codec::rt_codec_dec_free;
     "rt_codec_dec_integer", 3, finch_rt::codec::rt_codec_dec_integer;
     "rt_codec_dec_is_null", 1, finch_rt::codec::rt_codec_dec_is_null;
+    "rt_codec_dec_list", 3, finch_rt::codec::rt_codec_dec_list;
     "rt_codec_dec_list_elem", 2, finch_rt::codec::rt_codec_dec_list_elem;
     "rt_codec_dec_list_len", 3, finch_rt::codec::rt_codec_dec_list_len;
     "rt_codec_dec_map_key", 2, finch_rt::codec::rt_codec_dec_map_key;
@@ -96,6 +97,7 @@ exported_functions! {
     "rt_codec_enc_unsigned", 3, finch_rt::codec::rt_codec_enc_unsigned;
     "rt_codec_json_duplicate_path", 1, finch_rt::codec::rt_codec_json_duplicate_path;
     "rt_codec_json_quote", 1, finch_rt::codec::rt_codec_json_quote;
+    "rt_codec_list_next", 1, finch_rt::codec::rt_codec_list_next;
     "rt_codec_parse_json", 4, finch_rt::codec::rt_codec_parse_json;
     "rt_codec_rec_field_decoder", 2, finch_rt::codec::rt_codec_rec_field_decoder;
     "rt_codec_rec_keys", 1, finch_rt::codec::rt_codec_rec_keys;

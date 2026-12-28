@@ -3147,6 +3147,30 @@
     ]
   },
   {
+    "id": "codec-list-stands-still",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "*taken += 1;",
+    "after": "*taken += 0;",
+    "harness": "kani_proofs::codec_handles::outputs::proof_codec_list_position",
+    "expect": "each item is taken once and in order"
+  },
+  {
+    "id": "codec-list-publishes-its-value",
+    "path": "crates/finch-rt/src/codec.rs",
+    "before": "|| doc.with_arena(|arena| arena.open_list(&doc, node)),",
+    "after": "|| dec,",
+    "harness": "kani_proofs::codec_handles::outputs::proof_codec_opened_list",
+    "expect": "an array publishes the list that was opened"
+  },
+  {
+    "id": "codec-foreign-place-kept",
+    "path": "crates/finch-rt/src/codec/place.rs",
+    "before": "if (1..OTHER_READERS).contains(&known) {",
+    "after": "if known != 0 {",
+    "harness": "kani_proofs::codec_handles::error_place::proof_codec_error_place",
+    "expect": "only an error without a place gets the one of this value"
+  },
+  {
     "id": "codec-null-record-succeeds",
     "path": "crates/finch-rt/src/codec.rs",
     "before": "write_err_msg(out_err_msg, \"null decoder\") };\n        return DEC_ERR_INVALID_VALUE;",
@@ -3870,8 +3894,8 @@
   {
     "id": "codec-record-moves-pointer",
     "path": "crates/finch-rt/src/codec.rs",
-    "before": "write_out_slot(out_rec, rec_ptr)",
-    "after": "write_out_slot(out_rec, rec_ptr.wrapping_add(1))",
+    "before": "write_out_slot(out_opened, opened)",
+    "after": "write_out_slot(out_opened, opened.wrapping_add(1))",
     "harness": "kani_proofs::codec_handles::outputs::proof_codec_record_output",
     "expect": "a valid object publishes the exact borrowed record address"
   },

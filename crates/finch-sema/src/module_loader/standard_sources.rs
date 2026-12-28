@@ -135,7 +135,13 @@ standard_modules! {
         "core/traits",
         "core/traits_tests",
     ],
-    "codec" = 11 => STD_CODEC ["codec/codecs", "codec/codecs_tests", "codec/custom_tests", "codec/fields_tests"],
+    "codec" = 11 => STD_CODEC [
+        "codec/codecs",
+        "codec/codecs_tests",
+        "codec/custom_tests",
+        "codec/fields_tests",
+        "codec/shapes_tests",
+    ],
     "toml" = 12 => STD_TOML [
         "toml/toml",
         "toml/codec",

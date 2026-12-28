@@ -322,6 +322,8 @@ impl<'pkg> LowerCtx<'pkg> {
                     | WellKnown::DecodeVisitFieldsMethod
                     | WellKnown::FieldVisitorFieldMethod
                     | WellKnown::EncoderFieldMethod
+                    | WellKnown::EncoderItemMethod
+                    | WellKnown::ListDecoderNextMethod
                     | WellKnown::DecoderOptionalMethod
                     | WellKnown::RecordDecoderFieldMethod
                     | WellKnown::RecordDecoderRequiredMethod
@@ -375,16 +377,11 @@ impl<'pkg> LowerCtx<'pkg> {
 
         // Types of the prelude and the runtime have these implementations
         // without a declaration.
-        let built_in = match WellKnown::from_def_id(trait_def) {
-            Some(WellKnown::Encoder | WellKnown::Decoder | WellKnown::RecordDecoder) => {
-                matches!(concrete_self, Ty::Opaque { def, .. } if *def == trait_def)
-            }
+        let built_in = WellKnown::from_def_id(trait_def).is_some_and(|known| {
             // Callers write the code of the other strategies in place.
-            Some(known) => {
-                self.builtin_lowering(known, concrete_self) == Some(Strategy::Synthesized)
-            }
-            None => false,
-        };
+            (codec_methods::is_format(known) && concrete_self.is_well_known(known))
+                || self.builtin_lowering(known, concrete_self) == Some(Strategy::Synthesized)
+        });
         if built_in {
             return Some(self.request_synthesized_trait_method(
                 trait_def,

@@ -271,6 +271,8 @@ fn well_known_abi_discriminants_preserved_and_new_ids_above_200() {
         (188, WellKnown::EncoderBeginRecordMethod),
         (189, WellKnown::EncoderFieldMethod),
         (190, WellKnown::EncoderEndRecordMethod),
+        (538, WellKnown::ListDecoder),
+        (545, WellKnown::DecodeErrorPlaced),
     ];
     for &(raw, wk) in existing {
         assert_eq!(wk as u32, raw);
@@ -521,6 +523,9 @@ impl Encoder for MiniWriter {
         value.encode(to: self)
     }
     func endRecord() -> Result<Void, EncodeError> { .ok(()) }
+    func beginList(count: Int) -> Result<Void, EncodeError> { .ok(()) }
+    func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> { .ok(()) }
+    func endList() -> Result<Void, EncodeError> { .ok(()) }
     func integer(_ value: Int) -> Result<Void, EncodeError> { .ok(()) }
 }
 struct Port { let raw: Int }
@@ -547,6 +552,9 @@ impl Encoder for BadWriter {
     func beginRecord(_ name: String) -> Result<Void, EncodeError> { .ok(()) }
     func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> { .ok(()) }
     func endRecord() -> Result<Void, EncodeError> { .ok(()) }
+    func beginList(count: Int) -> Result<Void, EncodeError> { .ok(()) }
+    func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> { .ok(()) }
+    func endList() -> Result<Void, EncodeError> { .ok(()) }
 }
 "#,
         "missing required method `integer(_:)`",
@@ -577,11 +585,38 @@ impl RecordDecoder for Rec {
 class BadDec {}
 impl Decoder for BadDec {
     func record(_ name: String) -> Result<Rec, DecodeError> { .ok(Rec()) }
+    func list() -> Result<Never, DecodeError> { .err(.invalidValue("Array")) }
     func integer() -> Result<Int, DecodeError> { .ok(0) }
     func string() -> Result<String, DecodeError> { .ok("") }
 }
 "#,
         "missing required method `optional()`",
+    );
+
+    // Reject a format without lists. A default could only return an error.
+    assert_reject(
+        r#"
+class BadWriter {}
+impl Encoder for BadWriter {
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> { .ok(()) }
+    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> { .ok(()) }
+    func endRecord() -> Result<Void, EncodeError> { .ok(()) }
+    func integer(_ value: Int) -> Result<Void, EncodeError> { .ok(()) }
+}
+"#,
+        "missing required method `beginList(count:)`",
+    );
+    assert_reject(
+        r#"
+class BadDec {}
+impl Decoder for BadDec {
+    func record(_ name: String) -> Result<Never, DecodeError> { .err(.invalidValue(name)) }
+    func integer() -> Result<Int, DecodeError> { .ok(0) }
+    func string() -> Result<String, DecodeError> { .ok("") }
+    func optional<T: Decode>() -> Result<T?, DecodeError> { .ok(nil) }
+}
+"#,
+        "missing required method `list()`",
     );
 
     // No default could know the names in the source.
@@ -663,9 +698,10 @@ fn ambiguous_codec_calls_report_the_missing_type_at_the_call() {
         r#"record.field("note")"#,
         r#"record.required("id")"#,
         "decoder.optional()",
+        "list.next()",
     ] {
         let source = format!(
-            "func read<R: RecordDecoder, D: Decoder>(_ record: R, _ decoder: D) {{ let _ = {call} }}"
+            "func read<R: RecordDecoder, D: Decoder, L: ListDecoder>(_ record: R, _ decoder: D, _ list: L) {{ let _ = {call} }}"
         );
         let out = check_source("test.finch", source);
         let errors = out.diagnostics.diagnostics();
@@ -1667,4 +1703,39 @@ fn standard_module_numbers_stay_fixed() {
         assert_ne!(number, 5, "{name} takes the retired number");
         assert!(number < ModuleId::FIRST_USER, "{name}");
     }
+}
+
+/// The error is at the value that has no encoding, not in the format.
+#[test]
+fn an_item_without_a_codec_is_reported_where_it_is_given() {
+    let source = r#"
+struct Secret { let text: String }
+struct Bird: Encode { let names: [Secret] }
+func write<E: Encoder>(_ encoder: E, _ secret: Secret, _ all: [Secret]) {
+    let _ = encoder.item(secret)
+    let _ = encoder.field("all", value: all)
+    let _ = all.encode(to: encoder)
+}
+func read<L: ListDecoder>(_ list: L) -> Result<Void, DecodeError> {
+    let item: Secret? = list.next()?
+    return .ok(())
+}
+"#;
+    let out = check_source("test.finch", source);
+    let errors = out.diagnostics.diagnostics();
+    let places: Vec<_> = errors
+        .iter()
+        .filter_map(|d| d.primary_span().and_then(|s| out.source_map.snippet(s)))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            "let names: [Secret]",
+            "encoder.item(secret)",
+            "encoder.field(\"all\", value: all)",
+            "encode",
+            "list.next()"
+        ]
+    );
+    assert!(errors.iter().all(|d| d.message.contains("Secret")));
 }

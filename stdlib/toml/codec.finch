@@ -1,4 +1,4 @@
-// These adapters connect Finch's record codecs to TOML tables and report the path of
+// These adapters connect Finch's codecs to TOML tables and arrays and report the path of
 // a failed conversion.
 // ```finch
 // import toml
@@ -22,9 +22,11 @@
 /// join the results.
 pub class TomlEncoder {
     let maxDepth: Int
-    var frames: [TomlRecordFrame]
-    var lastValue: TomlValue?
-    var lastWasNull: Bool
+    // The records and the lists that are open.
+    var frames: [TomlRecordFrame] = []
+    var lists: [TomlListFrame] = []
+    var lastValue: TomlValue? = nil
+    var lastWasNull: Bool = false
 }
 
 /// Pure-Finch `RecordDecoder` backed by a parsed TOML table with strict consumed-key
@@ -33,11 +35,21 @@ pub class TomlEncoder {
 /// reads can be shared.
 pub class TomlRecordDecoder {
     let entries: [(String, TomlValue)]
-    // This record and those around it.
+    // This record and what is around it.
     let depth: Int
     var consumed: [String]
     // Where the last field was found, plus one. Most are read in the order of the table.
     var next: Int = 0
+    let tracker: TomlDecodeTracker
+}
+
+/// Pure-Finch `ListDecoder` backed by a parsed TOML array.
+/// Task-local, because it remembers which items it has read.
+pub class TomlListDecoder {
+    let items: [TomlValue]
+    // This list and what is around it.
+    let depth: Int
+    var taken: Int = 0
     let tracker: TomlDecodeTracker
 }
 
@@ -46,7 +58,7 @@ pub class TomlRecordDecoder {
 /// reads can be shared.
 pub class TomlDecoder {
     let value: TomlValue
-    // The records around this value.
+    // The records and lists around this value.
     let depth: Int
     let tracker: TomlDecodeTracker
 }
@@ -54,21 +66,18 @@ pub class TomlDecoder {
 impl Encoder for TomlEncoder {
     func beginRecord(_ name: String) -> Result<Void, EncodeError> {
         let _ = name
-        if self.frames.count >= self.maxDepth { return .err(.failed(tooDeep(self.maxDepth))) }
-        self.frames = self.frames.appending(TomlRecordFrame(entries: []))
-        self.lastValue = nil
-        self.lastWasNull = false
+        self.checkDepth()?
+        self.frames = self.frames.appending(TomlRecordFrame())
+        self.forget()
         return .ok(())
     }
 
     func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
-        self.lastValue = nil
-        self.lastWasNull = false
+        self.forget()
         value.encode(to: self)?
+        // TOML has no null. A field without a value is left out.
         if self.lastWasNull {
-            // Optional `nil` values are cleanly omitted in TOML.
-            self.lastWasNull = false
-            self.lastValue = nil
+            self.forget()
             return .ok(())
         }
         guard let encoded = self.lastValue else {
@@ -78,11 +87,10 @@ impl Encoder for TomlEncoder {
             return .err(.failed("field `" + name + "` encoded outside record"))
         }
         let top = self.frames[self.frames.count - 1]
-        for (key, _) in top.entries {
-            if key == name {
-                return .err(.failed("duplicate field `" + name + "` during TOML encoding"))
-            }
+        if top.names.contains(name) {
+            return .err(.failed("duplicate field `" + name + "` during TOML encoding"))
         }
+        top.names = top.names.inserting(name)
         top.entries = top.entries.appending((name, encoded))
         self.lastValue = nil
         return .ok(())
@@ -94,34 +102,40 @@ impl Encoder for TomlEncoder {
         }
         let top = self.frames[self.frames.count - 1]
         self.frames = self.frames.removingLast()
-        self.lastValue = .some(.table(top.entries))
-        self.lastWasNull = false
+        return self.wrote(.table(top.entries))
+    }
+
+    // TOML writes no count.
+    func beginList(count: Int) -> Result<Void, EncodeError> {
+        let _ = count
+        self.checkDepth()?
+        self.lists = self.lists.appending(TomlListFrame())
+        self.forget()
         return .ok(())
     }
 
-    func integer(_ value: Int) -> Result<Void, EncodeError> {
-        self.lastValue = .some(.integer(value))
-        self.lastWasNull = false
+    func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> {
+        self.forget()
+        value.encode(to: self)?
+        // Leaving the item out would move the ones after it.
+        if self.lastWasNull { return .err(.failed("TOML has no null inside a list")) }
+        guard let encoded = self.lastValue else { return .err(.failed("a list item produced no TOML value")) }
+        guard let top = self.lists.last else { return .err(.failed("a list item encoded outside a list")) }
+        top.items = top.items.appending(encoded)
+        self.lastValue = nil
         return .ok(())
     }
 
-    func string(_ value: String) -> Result<Void, EncodeError> {
-        self.lastValue = .some(.string(value))
-        self.lastWasNull = false
-        return .ok(())
+    func endList() -> Result<Void, EncodeError> {
+        guard let top = self.lists.last else { return .err(.failed("endList called without matching beginList")) }
+        self.lists = self.lists.removingLast()
+        return self.wrote(.array(top.items))
     }
 
-    func float(_ value: Float64) -> Result<Void, EncodeError> {
-        self.lastValue = .some(.float(value))
-        self.lastWasNull = false
-        return .ok(())
-    }
-
-    func boolean(_ value: Bool) -> Result<Void, EncodeError> {
-        self.lastValue = .some(.boolean(value))
-        self.lastWasNull = false
-        return .ok(())
-    }
+    func integer(_ value: Int) -> Result<Void, EncodeError> { self.wrote(.integer(value)) }
+    func string(_ value: String) -> Result<Void, EncodeError> { self.wrote(.string(value)) }
+    func float(_ value: Float64) -> Result<Void, EncodeError> { self.wrote(.float(value)) }
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> { self.wrote(.boolean(value)) }
 
     func null() -> Result<Void, EncodeError> {
         self.lastValue = nil
@@ -147,12 +161,28 @@ impl RecordDecoder for TomlRecordDecoder {
     func keys() -> [String] { self.entries.map { entry in entry.0 } }
 }
 
+impl ListDecoder for TomlListDecoder {
+    func next<T: Decode>() -> Result<T?, DecodeError> {
+        guard let item = self.items.get(self.taken) else { return .ok(nil) }
+        self.taken += 1
+        let child = TomlDecoder(value: item, depth: self.depth, tracker: self.tracker)
+        let decoded: T = T.decode(from: child)?
+        return .ok(.some(decoded))
+    }
+}
+
 impl Decoder for TomlDecoder {
     func record(_ name: String) -> Result<TomlRecordDecoder, DecodeError> {
         return match self.value {
             case let .table(entries) => self.openRecord(entries)
             case _ => .err(.invalidValue(name))
         }
+    }
+
+    func list() -> Result<TomlListDecoder, DecodeError> {
+        guard case let .array(items) = self.value else { return .err(.invalidValue("Array")) }
+        self.checkDepth()?
+        return .ok(TomlListDecoder(items: items, depth: self.depth + 1, tracker: self.tracker))
     }
 
     func integer() -> Result<Int, DecodeError> {
@@ -194,7 +224,7 @@ impl Decoder for TomlDecoder {
 
 // A codec calls itself once for each level. Without a limit a short text could use up
 // the stack of its task. `json` has the same default.
-func tooDeep(_ maxDepth: Int) -> String { f"more than {maxDepth} tables inside each other" }
+func tooDeep(_ maxDepth: Int) -> String { f"more than {maxDepth} tables and arrays inside each other" }
 
 func mapEncodeError(_ err: EncodeError) -> CodecError {
     return match err {
@@ -224,7 +254,30 @@ func mapTomlError(_ err: TomlError) -> CodecError {
 }
 
 class TomlRecordFrame {
-    var entries: [(String, TomlValue)]
+    var entries: [(String, TomlValue)] = []
+    var names: Set<String> = #{}
+}
+
+class TomlListFrame {
+    var items: [TomlValue] = []
+}
+
+impl TomlEncoder {
+    func checkDepth() -> Result<Void, EncodeError> {
+        let isFull = self.frames.count + self.lists.count >= self.maxDepth
+        return if isFull { .err(.failed(tooDeep(self.maxDepth))) } else { .ok(()) }
+    }
+
+    func forget() {
+        self.lastValue = nil
+        self.lastWasNull = false
+    }
+
+    func wrote(_ value: TomlValue) -> Result<Void, EncodeError> {
+        self.lastValue = .some(value)
+        self.lastWasNull = false
+        return .ok(())
+    }
 }
 
 class TomlDecodeTracker {
@@ -243,10 +296,13 @@ impl TomlRecordDecoder {
 }
 
 impl TomlDecoder {
+    func checkDepth() -> Result<Void, DecodeError> {
+        let isFull = self.depth >= self.tracker.maxDepth
+        return if isFull { .err(.invalidValue(tooDeep(self.tracker.maxDepth))) } else { .ok(()) }
+    }
+
     func openRecord(_ entries: [(String, TomlValue)]) -> Result<TomlRecordDecoder, DecodeError> {
-        if self.depth >= self.tracker.maxDepth {
-            return .err(.invalidValue(tooDeep(self.tracker.maxDepth)))
-        }
+        self.checkDepth()?
         let rec = TomlRecordDecoder(entries: entries, depth: self.depth + 1, consumed: [], tracker: self.tracker)
         self.tracker.records = self.tracker.records.appending(rec)
         return .ok(rec)

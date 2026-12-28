@@ -5,8 +5,9 @@ use finch_diagnostics::Span;
 use finch_sema::{DefId, Ty, WellKnown};
 
 use super::LowerCtx;
+use super::codec_methods::is_format;
 use super::monomorphize::MirParamDef;
-use crate::ir::{FuncId, LocalId, MirType, Operand, Place};
+use crate::ir::{FuncId, LocalId, MirType, Operand, Place, TerminatorKind};
 
 impl<'pkg> LowerCtx<'pkg> {
     /// The parameters and the result of a trait method that the compiler
@@ -51,7 +52,7 @@ impl<'pkg> LowerCtx<'pkg> {
     }
 
     /// Generates MIR body for compiler-synthesized `: Equatable`, `: Hashable`, `: Debug`, `: Encode`, `: Decode`,
-    /// and runtime `Encoder` / `Decoder` / `RecordDecoder` handle methods.
+    /// and the methods of the runtime's own encoder and decoder.
     pub(super) fn lower_synthesized_trait_method(
         &mut self,
         func_id: FuncId,
@@ -119,14 +120,17 @@ impl<'pkg> LowerCtx<'pkg> {
                 [format] => self.emit_synth_decode(&mut b, &target_ty, format, span),
                 _ => self.emit_internal_error("missing format for synthesized codec", span),
             },
-            Some(WellKnown::Encoder | WellKnown::Decoder | WellKnown::RecordDecoder) if !matches!(&target_ty, Ty::Opaque { def, .. } if *def == trait_def) =>
-            {
-                // Only the compiler's opaque handles may enter the runtime
-                // codec functions. A Finch type can inherit a prelude default.
-                self.emit_codec_default(&mut b, &target_ty, method_def, &type_args, span);
-            }
-            Some(WellKnown::Encoder | WellKnown::Decoder | WellKnown::RecordDecoder) => {
-                self.emit_runtime_codec_method(&mut b, method_def, &type_args, span);
+            // Only the compiler's opaque handles may enter the runtime codec
+            // functions. A Finch type can inherit a prelude default.
+            Some(format) if is_format(format) => {
+                if target_ty == Ty::Never {
+                    // No list and no record of this type exists.
+                    b.terminate(TerminatorKind::Unreachable, span);
+                } else if target_ty.is_well_known(format) {
+                    self.emit_runtime_codec_method(&mut b, method_def, &type_args, span);
+                } else {
+                    self.emit_codec_default(&mut b, &target_ty, method_def, &type_args, span);
+                }
             }
             _ => {
                 b.return_value(Operand::const_void(), span);

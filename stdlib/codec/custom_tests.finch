@@ -139,23 +139,50 @@ func customIntegerCodecsRejectUnrepresentableNumbers() {
 struct CodecItems: Encode {
     let title: String
     let items: [String]?
+    let sizes: [String: [Int]] = [:]
+    let share: Float64? = nil
 }
 
 @Test
 func unsupportedFieldsFailInsteadOfWritingPartialJson() {
     let packet = CodecItems(title: "letters", items: .some(["a", "b"]))
-    let failed = match encodeWithJsonWriter(packet) {
-        case let .err(.failed(reason)) => reason.contains("array")
+    let failed = match encodeWithJsonWriter(packet.copy(share: .some(0.5))) {
+        case let .err(.failed(reason)) => reason.contains("Float64")
         case _ => false
     }
     #expect(failed)
-    #expect(encodeWithJsonWriter([1, 2]).isErr)
-    #expect(encodeWithJsonWriter(["key": true]).isErr)
     #expect(encodeWithJsonWriter(2.5).isErr)
-    #expect(json.encode(packet) == .ok(#"{"title":"letters","items":["a","b"]}"#))
 
     // A missing optional payload only needs the encoder's null operation.
-    #expect(encodeWithJsonWriter(packet.copy(items: nil)) == .ok(#"{"title":"letters","items":null}"#))
+    #expect(encodeWithJsonWriter(packet.copy(items: nil))
+        == .ok(#"{"title":"letters","items":null,"sizes":{},"share":null}"#))
+}
+
+@Test
+func aHandwrittenWriterWritesTheListsOfJson() {
+    let packet = CodecItems(title: "letters", items: .some(["a", "b"]), sizes: ["x": [1, 2]])
+    let expected = #"{"title":"letters","items":["a","b"],"sizes":{"x":[1,2]},"share":null}"#
+    #expect(json.encode(packet) == .ok(expected))
+    #expect(encodeWithJsonWriter(packet) == .ok(expected))
+    let nested: [[Int]] = [[], [1], [2, 3], []]
+    #expect(encodeWithJsonWriter(nested) == .ok("[[],[1],[2,3],[]]"))
+    #expect(encodeWithTinyWriter(nested) == .ok("[[];[1;];[2;3;];[];]"))
+    #expect(encodeWithTinyWriter(["y": [4]]) == .ok("Dictionary{y=[4;];}"))
+    #expect(encodeWithTinyWriter(["no name": 4]) == .err(.unsupportedName("no name")))
+}
+
+@Test
+func theMemoryReaderReadsLists() {
+    let words: CodecValue = .list([.string("a"), .null])
+    let read: Result<[String?], DecodeError> = Array<String?>.decode(from: MemoryReader(value: words))
+    #expect(read == .ok([.some("a"), nil]))
+    let wrong: Result<[String], DecodeError> = Array<String>.decode(from: MemoryReader(value: words))
+    #expect(wrong == .err(.invalidValue("String")))
+    let both: Result<[String: [Int]], DecodeError> =
+        Dictionary<String, [Int]>.decode(from: MemoryReader(value: .record(["n": .list([.integer(3)])])))
+    #expect(both == .ok(["n": [3]]))
+    let none: Result<[Int], DecodeError> = Array<Int>.decode(from: MemoryReader(value: .integer(1)))
+    #expect(none == .err(.invalidValue("Array")))
 }
 
 // Call a method directly through a generic parameter as well as through
@@ -182,6 +209,8 @@ impl Decoder for NumberOnlyReader {
     func record(_ name: String) -> Result<MemoryRecordReader, DecodeError> {
         .err(.invalidValue(name))
     }
+
+    func list() -> Result<Never, DecodeError> { .err(.invalidValue("Array")) }
 
     func integer() -> Result<Int, DecodeError> { .ok(42) }
 

@@ -67,7 +67,13 @@ impl SemaContext {
         self.seed_trait(Decode, "Decode", &[], &[]);
         self.seed_trait(FieldVisitor, "FieldVisitor", &[], &[]);
         self.seed_trait(RecordDecoder, "RecordDecoder", &[], &[]);
-        self.seed_trait(Decoder, "Decoder", &[("Record", &[RecordDecoder])], &[]);
+        self.seed_trait(ListDecoder, "ListDecoder", &[], &[]);
+        self.seed_trait(
+            Decoder,
+            "Decoder",
+            &[("Record", &[RecordDecoder]), ("List", &[ListDecoder])],
+            &[],
+        );
         self.seed_trait(Debug, "Debug", &[], &[]);
         self.seed_trait(Display, "Display", &[], &[]);
         self.seed_trait(Equatable, "Equatable", &[], &[]);
@@ -111,6 +117,7 @@ impl SemaContext {
         let encoded = || Ty::result(Ty::Void, plain_enum(EncodeError));
         let encoder = self.type_parameter("E", &[Encoder]);
         let field = self.type_parameter("T", &[Encode]);
+        let item = self.type_parameter("T", &[Encode]);
         declare! { self, Owner::Requirement(Encode);
             EncodeMethod "encode"(labeled("to", "encoder", encoder.ty())) -> encoded(),
                 generic([encoder]);
@@ -120,6 +127,9 @@ impl SemaContext {
             EncoderFieldMethod "field"(arg("name", Ty::String), named("value", field.ty()))
                 -> encoded(), generic([field]);
             EncoderEndRecordMethod "endRecord"() -> encoded();
+            EncoderBeginListMethod "beginList"(named("count", Ty::int())) -> encoded();
+            EncoderItemMethod "item"(arg("value", item.ty())) -> encoded(), generic([item]);
+            EncoderEndListMethod "endList"() -> encoded();
             EncoderIntegerMethod "integer"(arg("value", Ty::int())) -> encoded();
         }
         declare! { self, Owner::DefaultMethod(Encoder);
@@ -133,10 +143,12 @@ impl SemaContext {
         let value = self.type_parameter("T", &[Decode]);
         let field = self.type_parameter("T", &[Decode]);
         let required = self.type_parameter("T", &[Decode]);
+        let item = self.type_parameter("T", &[Decode]);
         let decoder = self.type_parameter("D", &[Decoder]);
         declare! { self, Owner::Requirement(Decoder);
             DecoderRecordMethod "record"(arg("name", Ty::String))
                 -> decoded(associated(Decoder, "Record"));
+            DecoderListMethod "list"() -> decoded(associated(Decoder, "List"));
             DecoderIntegerMethod "integer"() -> decoded(Ty::int());
             DecoderStringMethod "string"() -> decoded(Ty::String);
         }
@@ -156,6 +168,9 @@ impl SemaContext {
         declare! { self, Owner::DefaultMethod(RecordDecoder);
             RecordDecoderRequiredMethod "required"(arg("name", Ty::String))
                 -> decoded(required.ty()), generic([required]);
+        }
+        declare! { self, Owner::Requirement(ListDecoder);
+            ListDecoderNextMethod "next"() -> decoded(Ty::optional(item.ty())), generic([item]);
         }
         declare! { self, Owner::StaticRequirement(Decode);
             DecodeMethod "decode"(labeled("from", "decoder", decoder.ty()))

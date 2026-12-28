@@ -18,6 +18,7 @@ pub(crate) mod closures;
 mod codec_errors;
 mod codec_methods;
 pub(crate) mod codecs;
+mod collection_codecs;
 mod conformances;
 mod cycles;
 mod derived;

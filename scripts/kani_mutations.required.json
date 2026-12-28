@@ -246,7 +246,8 @@
     "print-same-length"
   ],
   "kani_proofs::codec_handles::error_place::proof_codec_error_place": [
-    "codec-error-wrong-place"
+    "codec-error-wrong-place",
+    "codec-foreign-place-kept"
   ],
   "kani_proofs::codec_handles::outputs::proof_codec_boolean_output": [
     "codec-boolean-inverted"
@@ -256,6 +257,12 @@
   ],
   "kani_proofs::codec_handles::outputs::proof_codec_float_output": [
     "codec-float-narrow-input"
+  ],
+  "kani_proofs::codec_handles::outputs::proof_codec_list_position": [
+    "codec-list-stands-still"
+  ],
+  "kani_proofs::codec_handles::outputs::proof_codec_opened_list": [
+    "codec-list-publishes-its-value"
   ],
   "kani_proofs::codec_handles::outputs::proof_codec_record_output": [
     "codec-record-moves-pointer"

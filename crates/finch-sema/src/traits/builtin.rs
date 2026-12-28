@@ -193,10 +193,12 @@ pub fn satisfies_builtin_trait(
         | WellKnown::Zero => crate::operators::builtin(wk, ty),
         WellKnown::Encode | WellKnown::Decode => match ty {
             Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
-            Ty::Optional(_) | Ty::Array(_) => ty.all_children(part),
+            Ty::Optional(_) | Ty::Array(_) | Ty::Set(_) => ty.all_children(part),
             Ty::Dict(k, v) => *k.as_ref() == Ty::String && part(v),
             _ => false,
         },
+        // A decoder without lists or records returns `Result<Never, DecodeError>`.
+        WellKnown::ListDecoder | WellKnown::RecordDecoder => *ty == Ty::Never,
         WellKnown::Cursor => is_iter_projection(ty),
         WellKnown::Sequence => {
             (builtin_iterable_item(ty).is_some()

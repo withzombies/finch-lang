@@ -435,7 +435,7 @@ mod tests {
             );
             checked += 1;
         }
-        assert_eq!(checked, 57, "checked calls in the symbol table");
+        assert_eq!(checked, 58, "checked calls in the symbol table");
     }
 
     /// The runtime gets memory for what a callback takes and returns, and it
