@@ -230,3 +230,23 @@ func anErrorNeverRepeatsTheValue() {
         #expect(shown != "decoded" && !shown.contains("hunter2") && !debug.contains("hunter2"))
     }
 }
+
+@Test(arguments: ["true", "null", "1.5", "[]", "{}"])
+func aStepIsAKeyOrAPosition(_ text: String) {
+    let read: Result<PathStep, JsonError> = decode(text)
+    #expect(read == .err(.invalidValue("String")))
+}
+
+@Test(arguments: [
+    ("AZaz_09-", "AZaz_09-"),
+    ("A@", "[\"A@\"]"),
+    ("A[", "[\"A[\"]"),
+    ("a`", "[\"a`\"]"),
+    ("a{", "[\"a{\"]"),
+    ("a/", "[\"a/\"]"),
+    ("a:", "[\"a:\"]"),
+    ("0a", "[\"0a\"]"),
+])
+func onlyAPlainNameStandsWithoutQuotes(_ key: String, _ expected: String) {
+    #expect(f"{Path(steps: [.key(key)])}" == expected)
+}
