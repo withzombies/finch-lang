@@ -164,6 +164,7 @@ const LOWERED_INLINE: &str = "
     StringSortedByMethod StringSortedMethod SyncWithLocks10 SyncWithLocks2 SyncWithLocks3
     SyncWithLocks4 SyncWithLocks5 SyncWithLocks6 SyncWithLocks7 SyncWithLocks8
     SyncWithLocks9 TasksSleep TasksWithPoolHandle TasksWithPoolLimit TasksYieldNow
+    TestAfterwards
     UnicodeScalarFromIntMethod UnicodeScalarValueMethod Utf16ViewToArrayMethod
     Utf32ViewToArrayMethod Utf8ViewFirstIndexOfInMethod Utf8ViewFirstIndexOfMethod
     Utf8ViewFirstIndexWhereInMethod Utf8ViewFirstIndexWhereMethod
