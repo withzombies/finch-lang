@@ -18,10 +18,6 @@ fn error_ty(error: WellKnown) -> Ty {
     Ty::well_known_enum(error, vec![])
 }
 
-pub(super) fn is_handle(ty: &Ty, handle: WellKnown) -> bool {
-    matches!(ty, Ty::Opaque { def, .. } if *def == handle.def_id())
-}
-
 impl LowerCtx<'_> {
     /// Unwrap a success, or return the error as the function's own result.
     pub(super) fn ok_or_return(
@@ -113,7 +109,7 @@ impl LowerCtx<'_> {
         encoder_ty: &Ty,
         span: Span,
     ) {
-        let runtime = is_handle(encoder_ty, WellKnown::Encoder);
+        let runtime = encoder_ty.is_well_known(WellKnown::Encoder);
         let method = match ty {
             Ty::Int(kind) => return self.emit_integer_encode(b, *kind, encoder_ty, span),
             Ty::String => WellKnown::EncoderStringMethod,
@@ -218,7 +214,7 @@ impl LowerCtx<'_> {
         decoder_ty: &Ty,
         span: Span,
     ) {
-        let runtime = is_handle(decoder_ty, WellKnown::Decoder);
+        let runtime = decoder_ty.is_well_known(WellKnown::Decoder);
         let result = self.ensure_result_enum(ty, &error_ty(WellKnown::DecodeError));
         let mut type_args = Vec::new();
         let method = match ty {

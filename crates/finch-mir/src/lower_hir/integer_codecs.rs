@@ -11,7 +11,6 @@ use super::LowerCtx;
 use super::codec_methods::call;
 use super::numeric::checked_integer_bits;
 use super::types::RES_OK_TAG;
-use super::value_codecs::is_handle;
 use crate::builder::MirBuilder;
 use crate::ir::{EnumId, LocalId, MirCallee, MirType, Operand};
 
@@ -27,7 +26,7 @@ impl LowerCtx<'_> {
         format: &Ty,
         span: Span,
     ) -> Option<(IntKind, MirCallee)> {
-        if is_handle(format, handle) && !kind.is_signed() {
+        if format.is_well_known(handle) && !kind.is_signed() {
             return Some((IntKind::UInt, MirCallee::runtime(unsigned)));
         }
         let found = self.resolve_trait_method_func(handle.def_id(), method.def_id(), format, &[]);

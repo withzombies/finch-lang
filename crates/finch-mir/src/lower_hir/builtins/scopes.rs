@@ -194,7 +194,8 @@ impl FnLowerer<'_, '_> {
     ) -> Option<Operand> {
         let [pool, body] = args else { return None };
         let pool = self.eval(pool)?;
-        let handle = MirType::OpaqueHandle(self.ctx.ensure_pool_opaque());
+        let handle = self.ctx.ensure_opaque(WellKnown::Pool.def_id(), &[]);
+        let handle = MirType::OpaqueHandle(handle);
         let pool = if create {
             self.b
                 .runtime_value(RT_POOL_NEW, vec![pool], handle.clone(), span)

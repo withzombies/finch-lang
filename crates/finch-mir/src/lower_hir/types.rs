@@ -159,9 +159,7 @@ impl<'pkg> LowerCtx<'pkg> {
                 _ => {}
             }
         }
-        if name == "Record"
-            && matches!(base, Ty::Opaque { def, .. } if *def == WellKnown::Decoder.def_id())
-        {
+        if name == "Record" && base.is_well_known(WellKnown::Decoder) {
             return Some(Ty::well_known_opaque(WellKnown::RecordDecoder, vec![]));
         }
         None
@@ -478,16 +476,6 @@ impl<'pkg> LowerCtx<'pkg> {
             self.module
                 .add_opaque("StreamCursor".to_string(), true, false, false, false, false);
         self.stream_cursor_opaque = Some(oid);
-        oid
-    }
-
-    /// Ensures the ARC-managed `Pool` opaque handle definition.
-    pub fn ensure_pool_opaque(&mut self) -> OpaqueId {
-        if let Some(oid) = self.pool_opaque {
-            return oid;
-        }
-        let oid = self.ensure_opaque(WellKnown::Pool.def_id(), &[]);
-        self.pool_opaque = Some(oid);
         oid
     }
 

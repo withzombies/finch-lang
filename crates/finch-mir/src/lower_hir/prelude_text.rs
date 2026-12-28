@@ -119,7 +119,7 @@ impl LowerCtx<'_> {
             return;
         };
         let element = args.first().cloned().unwrap_or(Ty::int());
-        let closed = ty.nominal_def() == Some(WellKnown::ClosedRange.def_id());
+        let closed = ty.is_well_known(WellKnown::ClosedRange);
         let out = b.new_local(MirType::String, true, Some("text".into()), span);
         b.assign(out, Rvalue::Use(Operand::const_str("")), span);
         for (index, before) in [(0, ""), (1, if closed { "..." } else { "..<" })] {
