@@ -15,6 +15,7 @@ pub const TOOLCHAIN_VERSION: &str = match option_env!("FINCH_RELEASE_VERSION") {
 /// other text formats of the standard library use the same number.
 pub const CODEC_MAX_DEPTH: i64 = 1_000;
 
+pub mod arithmetic;
 pub mod builtins;
 pub mod changes;
 pub mod child;

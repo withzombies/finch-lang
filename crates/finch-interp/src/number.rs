@@ -1,8 +1,8 @@
-//! Integer bits are always interpreted at the declared Finch width. A wide
-//! intermediate lets the interpreter check overflow independently of the host
-//! build's overflow settings. Even UInt64 multiplication fits in 128 raw bits.
+//! Integer bits are always interpreted at the declared Finch width. The
+//! operators are those of the constant evaluator, `finch_abi::arithmetic`.
 use crate::value::Value;
 use crate::{Eval, invalid, trap};
+use finch_abi::arithmetic::Fault;
 use finch_abi::int_range::IntRange;
 use finch_abi::traps;
 use finch_mir::{BinaryOp, MirType, UnaryOp};
@@ -46,24 +46,12 @@ impl Integer {
         Ok(int)
     }
 
-    fn checked(self, value: i128) -> Eval<Value> {
-        let result = Self::cast(value, self.bits, self.signed)?;
-        if result.value != value {
-            return Err(trap(traps::message(traps::OVERFLOW)));
+    /// The result of an operator, or its trap.
+    fn checked(self, result: Result<i128, Fault>) -> Eval<Value> {
+        match result {
+            Ok(value) => Ok(Value::Int(Self { value, ..self })),
+            Err(fault) => Err(trap(traps::message(fault.trap()))),
         }
-        Ok(Value::Int(result))
-    }
-
-    fn overflows(self, value: Option<i128>) -> Eval<Value> {
-        let fits = match value {
-            Some(value) => Self::cast(value, self.bits, self.signed)?.value == value,
-            None => false,
-        };
-        Ok(Value::Bool(!fits))
-    }
-
-    fn wrapping(self, value: i128) -> Eval<Value> {
-        Ok(Value::Int(Self::cast(value, self.bits, self.signed)?))
     }
 
     fn binary(self, op: BinaryOp, rhs: Self) -> Eval<Value> {
@@ -72,37 +60,26 @@ impl Integer {
             return Err(invalid(format!("different integer types in {op:?}")));
         }
         let (a, b) = (self.value, rhs.value);
-        match op {
-            Add => self.checked(a + b),
-            Sub => self.checked(a - b),
-            Mul => self.checked(
-                a.checked_mul(b)
-                    .ok_or_else(|| trap(traps::message(traps::OVERFLOW)))?,
-            ),
-            Div | Rem => {
-                if b == 0 {
-                    return Err(trap(traps::message(traps::DIVISION_BY_ZERO)));
-                }
-                if range(self.bits, self.signed)?.division_overflows(a, b) {
-                    return Err(trap(traps::message(traps::OVERFLOW)));
-                }
-                self.checked(if op == Div { a / b } else { a % b })
-            }
-            WrapAdd => self.wrapping(a + b),
-            WrapSub => self.wrapping(a - b),
-            WrapMul => self.wrapping(a.wrapping_mul(b)),
-            AddOverflows => self.overflows(Some(a + b)),
-            SubOverflows => self.overflows(Some(a - b)),
-            MulOverflows => self.overflows(a.checked_mul(b)),
-            Shl | Shr => {
-                let shift = (b as u32) & u32::from(self.bits - 1);
-                self.wrapping(if op == Shl { a << shift } else { a >> shift })
-            }
-            BitAnd => self.wrapping(a & b),
-            BitOr => self.wrapping(a | b),
-            BitXor => self.wrapping(a ^ b),
-            _ => compare(op, a, b),
-        }
+        let range = range(self.bits, self.signed)?;
+        self.checked(match op {
+            Add => range.add(a, b),
+            Sub => range.subtract(a, b),
+            Mul => range.multiply(a, b),
+            Div => range.divide(a, b),
+            Rem => range.remainder(a, b),
+            WrapAdd => Ok(range.wrapping_add(a, b)),
+            WrapSub => Ok(range.wrapping_subtract(a, b)),
+            WrapMul => Ok(range.wrapping_multiply(a, b)),
+            Shl => Ok(range.shift_left(a, b)),
+            Shr => Ok(range.shift_right(a, b)),
+            BitAnd => Ok(a & b),
+            BitOr => Ok(a | b),
+            BitXor => Ok(a ^ b),
+            AddOverflows => return Ok(Value::Bool(range.add(a, b).is_err())),
+            SubOverflows => return Ok(Value::Bool(range.subtract(a, b).is_err())),
+            MulOverflows => return Ok(Value::Bool(range.multiply(a, b).is_err())),
+            _ => return compare(op, a, b),
+        })
     }
 }
 
@@ -123,10 +100,10 @@ pub(crate) fn unary(op: UnaryOp, value: Value) -> Eval<Value> {
     use UnaryOp::*;
     use Value::*;
     match (op, value) {
-        (Neg, Int(i)) => i.checked(-i.value),
+        (Neg, Int(i)) => i.checked(range(i.bits, i.signed)?.negate(i.value)),
         (Neg, Float(f)) => Ok(Float(-f)),
         (Not, Bool(b)) => Ok(Bool(!b)),
-        (BitNot, Int(i)) => i.wrapping(!i.value),
+        (BitNot, Int(i)) => i.checked(Ok(range(i.bits, i.signed)?.complement(i.value))),
         (IntCast { to_bits, to_signed }, v) => {
             Ok(Int(Integer::cast(v.discriminant()?, to_bits, to_signed)?))
         }
@@ -134,18 +111,12 @@ pub(crate) fn unary(op: UnaryOp, value: Value) -> Eval<Value> {
         (FloatToInt { to_signed }, Float(f)) => {
             // MIR converts to i64/u64 before narrowing. Source-level range
             // guards precede the cast when an exact conversion is required.
-            let n = f.trunc();
-            let width = 1_i128 << if to_signed { 63 } else { 64 };
-            let min = if to_signed { -width } else { 0 };
-            // The native conversion names NaN and a number out of range
-            // differently.
-            if n.is_nan() {
-                return Err(trap(traps::message(traps::CONVERSION)));
-            }
-            if n < min as f64 || n >= width as f64 {
-                return Err(trap(traps::message(traps::OVERFLOW)));
-            }
-            Ok(Int(Integer::cast(n as i128, 64, to_signed)?))
+            let word = Integer {
+                value: 0,
+                bits: 64,
+                signed: to_signed,
+            };
+            word.checked(range(64, to_signed)?.from_float(f))
         }
         (FloatToBits, Float(f)) => Ok(Int(Integer::cast(f.to_bits().into(), 64, false)?)),
         (BitsToFloat, Int(i)) if i.bits == 64 => Ok(Float(f64::from_bits(i.value as u64))),
