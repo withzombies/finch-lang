@@ -192,12 +192,19 @@ fn spread(main: &str, beside: usize) {
     println!("{threads:?}");
     let workers = std::thread::available_parallelism().unwrap().get();
     let limit = if beside == 0 {
-        assert_eq!(
-            threads.len(),
-            workers.min(CONNECTIONS / 2),
+        // One loop that accepts all clients is still running when it has started a
+        // task, so a free thread takes the client. On an idle host that happens
+        // each time, and the thread of the loop gets next to none.
+        let takers = if main == COUNTED {
+            (workers - 1).max(1)
+        } else {
+            workers
+        };
+        assert!(
+            threads.len() >= takers.min(CONNECTIONS / 2),
             "a thread has no clients"
         );
-        CONNECTIONS / workers + 3
+        CONNECTIONS / takers + 3
     } else {
         // The short requests keep the waiting tasks busy, and those count when a
         // thread is chosen. A thread with several of them may have no client here.
