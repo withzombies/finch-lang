@@ -69,6 +69,8 @@ func anOddNumberOfFieldsIsNoMap() {
     ("|1\r\n+a\r\n+b\r\n", .err(.closed)),
     (">1\r\n+a\r\n", .err(.closed)),
     ("$3\r\nhello\r\n", .err(.protocolError("bulk payload is not terminated by CRLF"))),
+    ("$3\r\nabcX\n+a\r\n", .err(.protocolError("bulk payload is not terminated by CRLF"))),
+    ("$3\r\nabc\rX+a\r\n", .err(.protocolError("bulk payload is not terminated by CRLF"))),
     ("$-2\r\n", .err(.protocolError("bulk length -2 out of range"))),
     ("$536870913\r\n", .err(.protocolError("bulk length 536870913 out of range"))),
     ("$9223372036854775808\r\n", .err(.protocolError("malformed bulk length"))),
@@ -257,6 +259,8 @@ func aSessionChecksTheLogin() {
     ], password: .some("pw")) == [
         denied, denied, wrong, wrong, wrongArgs("auth"), wrongArgs("auth"), wrong, denied, ok, .nullValue, wrong, .nullValue,
     ])
+    #expect(session([["HELLO", "3", "AUTH", "ann", "pw"], ["HELLO", "3", "SETNAME", "default", "pw"]], password: .some("pw"))
+            == [wrong, .serverError("NOAUTH HELLO must be called with the client already authenticated")])
     let open = session([["AUTH", "pw"], ["HELLO", "2", "AUTH", "default", "pw"]], password: nil)
     #expect(open == [.serverError("ERR AUTH <password> called without any password configured for the default user"), wrong])
     #expect(session([["HELLO", "3"]], password: .some("pw")) == [.serverError("NOAUTH HELLO must be called with the client already authenticated")])
@@ -331,4 +335,35 @@ func anErrorOfTheConnectionKeepsItsReason(_ error: IOError, _ expected: RedisErr
 ])
 func aCommandSaysWhatItLeavesBehind(_ args: [String], _ expected: ConnectionEffect) {
     #expect(effectOf(args) == expected)
+}
+
+// The limit is for lists inside lists. Any number of them can follow each other.
+@Test
+func listsNextToEachOtherAreNotDeep() {
+    let many = "*1000\r\n" + "*1\r\n:1\r\n".repeating(1000)
+    guard case let .complete(.array(items), _) = parseResp(wireOf(many), from: 0) else { return #expect(false) }
+    #expect(items.count == 1000 && items.last == .some(.array([.integer(1)])))
+}
+
+// https://redis.io/docs/latest/develop/using-commands/transactions/
+@Test(arguments: [
+    ([["WATCH", "k"]], "+OK\r\n", [["UNWATCH"]], .ok(nil)),
+    ([["MULTI"]], "+OK\r\n", [["DISCARD"]], .ok(.some("a transaction"))),
+    ([["WATCH", "k"], ["MULTI"]], "+OK\r\n", [["DISCARD"]], .ok(.some("a transaction"))),
+    // The server had refused MULTI.
+    ([["MULTI"]], "-ERR DISCARD without MULTI\r\n", [["DISCARD"]], .ok(nil)),
+    ([["MULTI"]], "", [["DISCARD"]], .err(.closed)),
+    ([["WATCH", "k"], ["MULTI"], ["EXEC"]], "", [], .ok(nil)),
+])
+func whatACommandLeftOpenIsUndone(_ commands: [[String]], _ answer: String, _ sent: [[String]], _ expected: Result<String?, RedisError>) {
+    let (client, server) = connections.WireStream.memoryPair()
+    #expect(server.writeText(answer).isOk && server.finish().isOk)
+    let left = LeftBehind()
+    left.record(commands.map(effectOf))
+    #expect(left.undo(client) == expected)
+    client.close()
+    let asked = sent.map { args in RespValue.array(args.map { text in .bulkString(text) }) }
+    for request in asked { #expect(readValue(from: server) == .ok(request)) }
+    #expect(readValue(from: server) == .err(.closed))
+    #expect(expected.isErr || left.undo(client) == .ok(nil))
 }
