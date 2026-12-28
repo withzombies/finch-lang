@@ -1568,7 +1568,8 @@ pub(super) fn proof_trap_addresses_of_a_start() {
     // SAFETY: The table, the linked records and the used list entry are live.
     // KANI: proof_trap_addresses_of_a_start
     let caller = unsafe { Caller::above(&rows, from, list) };
-    let caller = caller.expect("a function of the program is there");
+    assert!(caller.is_some(), "a function of the program is there");
+    let Some(caller) = caller else { return };
     assert_eq!(caller.found.pc, start + 4);
     let (mut seen, mut count) = ([0; 3], 0);
     let is_cut = caller.above.below(parent).addresses(|call| {
