@@ -1,0 +1,211 @@
+// Texts that are not a date or a time, with the exact error, and arithmetic at both ends of
+// the calendar and of `Int`.
+
+func kindOf<T>(_ result: Result<T, DateTimeError>) -> String {
+    match result {
+        case .ok(_) => "fine"
+        case .err(.outOfRange(_)) => "range"
+        case .err(.invalidFormat(_)) => "format"
+        case let .err(.invalidCalendarDate(y, m, d)) => f"date {y} {m} {d}"
+        case let .err(.invalidTime(h, m, s, n)) => f"time {h} {m} {s} {n}"
+        case let .err(other) => f"{other!r}"
+    }
+}
+
+func moment(_ text: String) -> Instant { requireValue(Instant.parseRfc3339(text)) }
+
+func day(_ text: String) -> CivilDate { requireValue(CivilDate.parseIso(text)) }
+
+@Test(arguments: [
+    ("2024-02-29", "fine"), ("+2024-02-29", "fine"), ("0000-01-01", "fine"), ("-9999-01-01", "fine"), ("2000-02-29", "fine"),
+    ("", "format"), ("-", "format"), ("2024-1-01", "format"), ("2024-01-1", "format"), ("20240101", "format"), ("12024-01-01", "format"), ("2024-01-01 ", "format"),
+    ("--2024-01-01", "format"), ("2024/01-01", "format"), ("2024-01/01", "format"), ("x024-01-01", "format"), ("202x-01-01", "format"), ("2024-x1-01", "format"), ("2024-0x-01", "format"),
+    ("2024-01-x1", "format"), ("2024-01-0:", "format"), ("2024-01-0/", "format"), ("20é4-01-1", "format"),
+    ("2024-00-01", "date 2024 0 1"), ("2024-13-01", "date 2024 13 1"), ("2024-01-00", "date 2024 1 0"), ("2024-01-32", "date 2024 1 32"), ("2024-04-31", "date 2024 4 31"),
+    ("2023-02-29", "date 2023 2 29"), ("1900-02-29", "date 1900 2 29"), ("-0001-02-29", "date -1 2 29"),
+])
+func aDateHasOneForm(_ text: String, _ kind: String) {
+    let parsed = CivilDate.parseIso(text)
+    #expect(kindOf(parsed) == kind)
+    if let date = parsed.ok() { #expect(f"{date}" == text.replacing("+", with: "")) }
+}
+
+@Test(arguments: [
+    ("23:59:59", "23:59:59"), ("00:00", "00:00:00"), ("01:02:03.000000004", "01:02:03.000000004"), ("01:02:03,5", "01:02:03.5"), ("01:02:03.120", "01:02:03.12"),
+    ("", "format"), ("1:00", "format"), ("01:0", "format"), ("01-00", "format"), ("x1:00", "format"), ("01:0x", "format"), ("01:00:", "format"), ("01:00:0", "format"), ("01:00-00", "format"),
+    ("01:00:0x", "format"), ("01:00:00Z", "format"), ("01:00:00 ", "format"), ("01:00:00.", "format"), ("01:00:00.x", "format"), ("01:00:00.5/", "format"), ("01:00:00.5:", "format"), ("01:00:00.0000000001", "format"),
+    ("24:00", "time 24 0 0 0"), ("23:60", "time 23 60 0 0"), ("23:59:60", "time 23 59 60 0"),
+])
+func aTimeHasFewForms(_ text: String, _ want: String) {
+    let parsed = CivilTime.parseIso(text)
+    #expect(parsed.map { time in f"{time}" }.ok() ?? kindOf(parsed) == want)
+}
+
+@Test(arguments: [
+    ("Z", "+00:00"), ("z", "+00:00"), ("+0130", "+01:30"), ("-01:30", "-01:30"), ("+013045", "+01:30:45"), ("-01:30:45", "-01:30:45"), ("+23:59:59", "+23:59:59"), ("-00:00", "+00:00"), ("-00:00:01", "-00:00:01"),
+    ("", "format"), ("ZZ", "format"), ("0100", "format"), ("01:00", "format"), ("+", "format"), ("+01", "format"), ("+1:00", "format"), ("+01:0000", "format"), ("+01:00:000", "format"),
+    ("+01-00", "format"), ("+01:00-00", "format"), ("+x1:00", "format"), ("+01:x0", "format"), ("+01:00:0x", "format"), ("+0100x0", "format"), ("+é1:0", "format"),
+    ("+24:00", "range"), ("-24:00", "range"), ("+00:60", "range"), ("+00:00:60", "range"),
+])
+func anOffsetHasFourForms(_ text: String, _ want: String) {
+    let parsed = UtcOffset.parse(text)
+    #expect(parsed.map { offset in f"{offset}" }.ok() ?? kindOf(parsed) == want)
+}
+
+@Test
+func anOffsetStaysWithinItsRange() {
+    for (hours, minutes, seconds) in [(23, 59, 86_340), (-23, -59, -86_340), (0, -30, -1800), (-1, 0, -3600), (5, 45, 20_700)] {
+        #expect(UtcOffset.fromHoursMinutes(hours: hours, minutes: minutes) == .ok(UtcOffset(totalSeconds: seconds)))
+    }
+    for (hours, minutes) in [(24, 0), (-24, 0), (0, 60), (0, -60), (1, -1), (-1, 1)] { #expect(kindOf(UtcOffset.fromHoursMinutes(hours: hours, minutes: minutes)) == "range") }
+    #expect([93_599, -93_599, 93_600, -93_600].map { seconds in kindOf(UtcOffset.fromSeconds(seconds)) } == ["fine", "fine", "range", "range"])
+}
+
+@Test(arguments: [
+    ("2024-01-01T00:00:00Z", "fine"), ("2024-01-01 00:00:00z", "fine"), ("2024-01-01t00:00:00.5+01:00", "fine"), ("9999-12-31T23:59:59-23:59", "fine"),
+    ("", "format"), ("2024-01-01T00:00Z", "format"), ("2024-01-01T00:00:00", "format"), ("2024-01-01T00:00:00.000", "format"), ("2024-01-01_00:00:00Z", "format"), ("2024-01-01T00:00+01:00", "format"),
+    ("2024-01-01T00:00:00Z ", "format"), ("2024-01-01T00:00:00ZZ", "format"), ("2024-01-01T00:00:00+01", "format"), ("20240101T000000+01:00", "format"), (" 2024-01-01T00:00:00Z", "format"), ("2024-01-01TT00:00:00Z", "format"),
+    ("2024-01-01T24:00:00Z", "time 24 0 0 0"), ("2024-02-30T00:00:00Z", "date 2024 2 30"), ("2024-01-01T00:00:00+24:00", "range"),
+])
+func aTimestampHasADateATimeAndAnOffset(_ text: String, _ kind: String) {
+    #expect(kindOf(Instant.parseRfc3339(text)) == kind)
+}
+
+@Test
+func aLocalTimestampHasASeparator() {
+    #expect(CivilDateTime.parseIso("2024-02-29 23:59") == CivilDateTime.of(year: 2024, month: 2, day: 29, hour: 23, minute: 59, second: 0))
+    for (text, kind) in [("2024-02-29", "format"), ("2024-02-29T", "format"), ("T23:59", "format"), ("2024-02-29T23:59T", "format"), ("2023-02-29T00:00", "date 2023 2 29"), ("2024-02-29T24:00", "time 24 0 0 0")] {
+        #expect(kindOf(CivilDateTime.parseIso(text)) == kind)
+    }
+    #expect(kindOf(CivilDateTime.of(year: 2024, month: 2, day: 30, hour: 0, minute: 0, second: 0)) == "date 2024 2 30")
+    #expect(kindOf(CivilDateTime.of(year: 2024, month: 2, day: 29, hour: 0, minute: 0, second: 0, nanosecond: NANOS_PER_SEC)) == "time 0 0 0 1000000000")
+    #expect(kindOf(CivilDate.of(year: 10_000, month: 1, day: 1)) == "range" && kindOf(CivilDate.of(year: -10_000, month: 1, day: 1)) == "range")
+}
+
+/// All values of one type in ascending order, compared with one another.
+func areInOrder<T: Comparable & Hashable>(_ values: [T]) -> Bool {
+    for i in 0..<values.count {
+        for j in 0..<values.count {
+            let want: Ordering = if i < j { .less } else if i > j { .greater } else { .equal }
+            if values[i].compare(to: values[j]) != want { return false }
+        }
+    }
+    return Set.from(values).count == values.count
+}
+
+@Test
+func everyKindOfTimeHasAnOrder() {
+    let dates = ["-0001-12-31", "0000-01-01", "2023-12-31", "2024-01-31", "2024-02-01", "2024-02-02"].map(day)
+    let times = ["00:00", "00:00:00.000000001", "00:00:01", "00:01", "01:00", "23:59:59.999999999"].map { text in requireValue(CivilTime.parseIso(text)) }
+    #expect(areInOrder(dates) && areInOrder(times))
+    #expect(areInOrder(dates.flatMap { date in times.map { time in date.atTime(time) } }))
+    #expect(areInOrder([Instant(epochSeconds: Int.min, nanosecond: 0), Instant(epochSeconds: -1, nanosecond: 999_999_999), Instant.unixEpoch(), Instant(epochSeconds: 0, nanosecond: 1), Instant(epochSeconds: 1, nanosecond: 0)]))
+    #expect(areInOrder([-93_599, -1, 0, 1, 93_599].map { seconds in UtcOffset(totalSeconds: seconds) }))
+}
+
+@Test
+func theDaysOfAWeekFollowOneAnother() {
+    // 2024-01-01 was a Monday.
+    let week = [0, 1, 2, 3, 4, 5, 6].map { n in requireValue(day("2024-01-01").addingDays(n)).weekday() }
+    #expect(week.map { weekday in f"{weekday}" }.join(" ") == "Monday Tuesday Wednesday Thursday Friday Saturday Sunday")
+    #expect(week.map { weekday in weekday.shortName() }.join(" ") == "Mon Tue Wed Thu Fri Sat Sun")
+    for i in 0..<7 {
+        #expect(week[i].isoNumber() == i + 1 && Weekday.fromIsoNumber(i + 1) == .ok(week[i]))
+        #expect(week[i].next() == week[(i + 1) % 7] && week[(i + 1) % 7].previous() == week[i])
+    }
+    #expect(Set.from(week).count == 7)
+}
+
+@Test
+func theCalendarEndsAtBothSides() {
+    let (first, last) = (day("-9999-01-01"), day("9999-12-31"))
+    for (date, step) in [(first, -1), (last, 1), (first, Int.min), (last, Int.max)] {
+        #expect(kindOf(date.addingDays(step)) == "range" && kindOf(date.addingMonths(step)) == "range" && kindOf(date.addingYears(step)) == "range")
+    }
+    #expect(first.addingDays(first.daysUntil(last)) == .ok(last) && last.addingYears(-19_998) == .ok(day("-9999-12-31")))
+    #expect(first.addingMonths(12 * 19_999 - 1) == .ok(day("9999-12-01")))
+    for years in [-1, 1] { #expect(day("2024-02-29").addingYears(years, overflow: .reject) == .err(.invalidCalendarDate(2024 + years, 2, 29))) }
+    #expect(day("2024-02-29").addingYears(1) == .ok(day("2025-02-28")) && day("2024-02-29").addingYears(4, overflow: .reject) == .ok(day("2028-02-29")))
+    #expect(day("2024-01-15").addingMonths(-1) == .ok(day("2023-12-15")) && day("2024-03-31").addingMonths(-1) == .ok(day("2024-02-29")))
+    let midnight = SECONDS_PER_DAY * NANOS_PER_SEC
+    #expect([-1, 0, midnight - 1, midnight].map { nanos in kindOf(CivilTime.fromNanosSinceMidnight(nanos)) } == ["range", "fine", "fine", "range"])
+    #expect(CivilTime.fromNanosSinceMidnight(midnight - 1).map { time in f"{time}" } == .ok("23:59:59.999999999"))
+}
+
+@Test
+func aSpanMovesALocalTime() {
+    let start = requireValue(CivilDateTime.parseIso("2024-01-31T00:00:00"))
+    for (span, want) in [
+        (Span.months(1), "2024-02-29T00:00:00"), (Span.years(1).withMonths(1), "2025-02-28T00:00:00"), (Span.months(1).withDays(1), "2024-03-01T00:00:00"),
+        (Span.nanoseconds(-1), "2024-01-30T23:59:59.999999999"), (Span.minutes(-1), "2024-01-30T23:59:00"), (Span.hours(49).withNanoseconds(NANOS_PER_SEC), "2024-02-02T01:00:01"),
+        (Span.days(1).withHours(-24), "2024-01-31T00:00:00"),
+    ] {
+        #expect(start.addingSpan(span).map { moved in f"{moved}" } == .ok(want))
+        #expect((#require(Zoned.of(start, in: TimeZone.utc()))).addingSpan(span).map { moved in f"{moved.civil}" } == .ok(want))
+    }
+    #expect(kindOf(start.addingSpan(Span.months(1), overflow: .reject)) == "date 2024 2 31")
+    let zoned = #require(Zoned.of(start, in: TimeZone.utc(), disambiguation: .reject))
+    #expect(kindOf(zoned.addingSpan(Span.months(1), overflow: .reject)) == "date 2024 2 31")
+    for huge in [
+        Span.hours(Int.max), Span.minutes(Int.min), Span.hours(Int.max / 3600).withMinutes(Int.max / 60), Span.hours(1).withSeconds(Int.max), Span.seconds(Int.max).withNanoseconds(NANOS_PER_SEC),
+        Span.seconds(Int.max), Span.days(Int.max), Span.months(Int.min), Span.years(Int.max),
+    ] { #expect(kindOf(start.addingSpan(huge)) == "range" && kindOf(zoned.addingSpan(huge)) == "range") }
+}
+
+@Test
+func anInstantEndsWithInt() {
+    let (first, last) = (Instant(epochSeconds: Int.min, nanosecond: 0), Instant(epochSeconds: Int.max, nanosecond: 999_999_999))
+    #expect(kindOf(last.addSeconds(1)) == "range" && kindOf(last.addNanos(1)) == "range" && kindOf(last.checkedAddDuration(Duration.milliseconds(1))) == "range" && kindOf(last.checkedAddDuration(Duration.seconds(1))) == "range")
+    #expect(kindOf(first.addSeconds(-1)) == "range" && kindOf(first.addNanos(-1)) == "range" && kindOf(first.checkedSubDuration(Duration.milliseconds(1))) == "range" && kindOf(first.checkedSubDuration(Duration.seconds(1))) == "range")
+    #expect(kindOf(Instant.fromEpochNanos(seconds: Int.max, nanos: NANOS_PER_SEC)) == "range" && kindOf(Instant.fromEpochNanos(seconds: Int.min, nanos: -1)) == "range")
+    #expect(kindOf(last.toEpochMillis()) == "range" && kindOf(first.toEpochMillis()) == "range")
+    #expect(kindOf(last.durationSince(first)) == "range" && kindOf(last.durationSince(Instant.unixEpoch())) == "range" && kindOf(first.durationSince(last)) == "range")
+    #expect(last.durationSince(last) == .ok(Duration.zero()))
+}
+
+@Test
+func aDurationCountsWholeMilliseconds() {
+    let early = moment("2024-01-01T00:00:00.900Z")
+    for (late, millis) in [("2024-01-01T00:00:01.200Z", 300), ("2024-01-01T00:00:01.900Z", 1000), ("2024-01-01T00:00:00.901999999Z", 1), ("2024-01-01T00:00:00.900999999Z", 0)] {
+        #expect(moment(late).durationSince(early) == .ok(Duration.milliseconds(millis)))
+    }
+    #expect(kindOf(early.durationSince(moment("2024-01-01T00:00:00.900000001Z"))) == "range")
+    #expect(early.checkedAddDuration(Duration.milliseconds(1100)) == .ok(moment("2024-01-01T00:00:02Z")))
+    #expect(early.checkedSubDuration(Duration.milliseconds(1901)) == .ok(moment("2023-12-31T23:59:58.999Z")))
+    #expect(early.addNanos(-900_000_001) == .ok(moment("2023-12-31T23:59:59.999999999Z")) && early.addNanos(100_000_000) == .ok(moment("2024-01-01T00:00:01Z")))
+}
+
+@Test
+func aFixedZoneHasOneOffset() {
+    let zone = TimeZone.fixed(requireValue(UtcOffset.parse("-03:30")))
+    let local = requireValue(CivilDateTime.parseIso("2024-01-01T00:00:00.5"))
+    for choice in [Disambiguation.compatible, .earlier, .later, .reject] {
+        let zoned = #require(Zoned.of(local, in: zone, disambiguation: choice))
+        #expect(f"{zoned}" == "2024-01-01T00:00:00.5-03:30[-03:30]" && zoned.instant == moment("2024-01-01T03:30:00.5Z"))
+        #expect(zoned.withZoneSameCivil(TimeZone.utc(), disambiguation: choice) == Zoned.of(local, in: TimeZone.utc()))
+    }
+    #expect(zone.resolveLocal(local).map { found in found.1 } == .ok(UtcOffset(totalSeconds: -12_600)))
+    #expect(f"{zone} {zone.abbreviationAt(Instant.unixEpoch())} {TimeZone.utc()} {TimeZone.utc().abbreviationAt(Instant.unixEpoch())}" == "-03:30 -03:30 UTC UTC")
+}
+
+@Test
+func aFixedClockMovesOnlyByHand() {
+    let clock = FixedClock.utc(Instant.unixEpoch())
+    #expect(clock.advancing(seconds: 90).map { next in f"{next.nowInstant()}" } == .ok("1970-01-01T00:01:30Z"))
+    #expect(clock.advancing(Duration.milliseconds(1500)).map { next in f"{next.nowZoned()}" } == .ok("1970-01-01T00:00:01.5+00:00[UTC]"))
+    #expect(kindOf(FixedClock.utc(Instant.fromEpochSeconds(Int.max)).advancing(seconds: 1)) == "range")
+}
+
+/// The names of zones that RFC 5322 still allows, and all months.
+// https://www.rfc-editor.org/rfc/rfc5322#section-4.3
+@Test
+func oldMailDatesNameTheirZone() {
+    for (zone, hour) in [("UT", 12), ("GMT", 12), ("EDT", 16), ("EST", 17), ("CDT", 17), ("CST", 18), ("MDT", 18), ("MST", 19), ("PDT", 19), ("PST", 20)] {
+        #expect(Instant.parseRfc5322(f"1 Jan 2024 12:00 {zone}") == .ok(moment(f"2024-01-01T{hour}:00:00Z")))
+    }
+    for month in 1...12 {
+        let t = moment(f"2024-{month:02d}-10T01:02:03Z")
+        #expect(Instant.parseHttpDate(t.toHttpDate()) == .ok(t) && Instant.parseRfc5322(t.toRfc5322()) == .ok(t))
+    }
+    #expect(Instant.parseHttpDate("Wed Jan 10 01:02:03 2024") == .ok(moment("2024-01-10T01:02:03Z")))
+}

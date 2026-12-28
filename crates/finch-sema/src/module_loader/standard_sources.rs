@@ -243,6 +243,7 @@ standard_modules! {
         "datetime/instant_tests",
         "datetime/zone_tests",
         "datetime/tzif_tests",
+        "datetime/limits_tests",
     ],
     "log" = 20 => STD_LOG [
         "log/log",
