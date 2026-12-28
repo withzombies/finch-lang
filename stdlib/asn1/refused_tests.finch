@@ -40,17 +40,25 @@ func shown(_ result: Result<Asn1Value, Asn1Error>) -> String {
     // Lengths. Go and OpenSSL refuse the same ones.
     ("", "cut 0", ""), ("04", "cut 1", ""), ("0401", "cut 2", ""), ("0402aa", "cut 2", ""), ("0481", "cut 2", ""), ("04820001", "long length", "cut 4"), ("048101aa", "long length", "octetString(0xAA)"), ("04817faa", "long length", "cut 3"),
     ("048180", "cut 3", ""), ("04820080", "long length", "cut 4"), ("0480", "indefinite", ""), ("04ff", "reserved ASN.1 length byte 0xFF", ""), ("04880000000000000001", "ASN.1 length exceeds supported size", ""), ("0487ffffffffffffff", "cut 9", ""),
-    ("30800201010000", "indefinite", "sequence([integer(0x01)])"), ("3080020101", "indefinite", "cut 5"), ("308002010100", "indefinite", "cut 5"), ("30030201", "cut 2", ""), ("300202010a", "cut 4", ""),
+    ("30800201010000", "indefinite", "sequence([integer(0x01)])"), ("3080020101", "indefinite", "cut 5"), ("308002010100", "indefinite", "cut 5"), ("308005000000", "indefinite", "sequence([nullValue])"), ("3103020105", "set([integer(0x05)])", ""), ("30030201", "cut 2", ""), ("300202010a", "cut 4", ""),
     ("30803080000002010000 00", "indefinite", "sequence([sequence([]), integer(0x00)])"), ("30073080020101000004", "indefinite", "rest 1"),
     ("050000", "rest 1", ""), ("30000500", "rest 2", ""),
     // Tags.
     ("1f", "cut 1", ""), ("1f00", "long length", "cut 2"), ("1f1e00", "long length", "rawTlv(Asn1Tag(tagClass: TagClass.universal, constructed: false, number: 30), 0x)"), ("1f1f00", "rawTlv(Asn1Tag(tagClass: TagClass.universal, constructed: false, number: 31), 0x)", ""),
     ("df8001", "long length", "cut 3"), ("df8180", "cut 3", ""), ("df810000", "rawTlv(Asn1Tag(tagClass: TagClass.privateClass, constructed: false, number: 128), 0x)", ""), ("5fffffffffffffffff7f00", "rawTlv(Asn1Tag(tagClass: TagClass.application, constructed: false, number: 9223372036854775807), 0x)", ""),
     ("5f81ffffffffffffffff7f00", "high-tag number overflow", ""), ("8000", "rawTlv(Asn1Tag(tagClass: TagClass.contextSpecific, constructed: false, number: 0), 0x)", ""), ("a1030101ff", "explicitContext[1]([boolean(true)])", ""), ("a10101", "cut 3", ""),
+    // Tag 16 of an application is not a sequence.
+    ("70020500", "rawTlv(Asn1Tag(tagClass: TagClass.application, constructed: true, number: 16), 0x0500)", ""),
 ])
 func bytesAreAValueOrAnError(_ hex: String, _ der: String, _ ber: String) {
     #expect(shown(parseDer(wireOf(hex))) == der)
     #expect(shown(parseBer(wireOf(hex))) == if ber.isEmpty { der } else { ber })
+}
+
+/// X.690 section 8.1.2.4.2: the number 128 has two bytes, and no zero before them.
+@Test
+func aTagHasNoLeadingZero() {
+    #expect(shown(parseDer(wireOf("df80810000"))) == "long length" && parseDer(wireOf("df810000")).isOk)
 }
 
 /// X.690 section 11.6 sorts a SET OF by its bytes, and section 10.3 a SET by its tags. The
@@ -66,6 +74,8 @@ func bytesAreAValueOrAnError(_ hex: String, _ der: String, _ ber: String) {
     // Tags of several bytes.
     ("31099e009f1f009f810000", true), ("31099e009f8100009f1f00", false), ("3106bf1f009f2000", true), ("31069f2000bf1f00", true), ("31069f1f009f1f00", true), ("3106bf1f009f1f00", false),
     ("31089f8100009f810100", true), ("31089f8101009f810000", false), ("3108bf8100009f810100", true), ("31089f810100bf810000", true), ("3108bf8101009f810000", false), ("31089f8100009f810000", true), ("31043000a000", true), ("3104a0003000", false),
+    // Tag 31 is behind tag 1, whatever follows. Two members of one tag are a SET OF, which has only the order of bytes.
+    ("31359f1f008130" + "00".repeating(48), false), ("3107a0008100810100", false), ("31078100810100a000", true),
     // Inside other values, and a set of sets.
     ("30083106020106020105", false), ("a0083106020106020105", false), ("310a31030201063103020105", false), ("310a31030201053103020106", true), ("3006020106020105", true), ("a006020106020105", true),
 ])
@@ -169,6 +179,28 @@ func aRecordHasPairs() {
     #expect(set == .err(.invalidValue("Note")))
     let bad: Result<Note, CodecError> = decodeRecordDer(wireOf("010101"))
     #expect(bad == .err(.invalidValue("DER BOOLEAN must be 0x00 or 0xFF")))
+}
+
+/// Types that write themselves can do it wrong.
+struct Wrong { let what: String }
+
+impl Encode for Wrong {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        if self.what == "nothing" { return .ok(()) }
+        if self.what == "outside" { return encoder.field("a", value: 1) }
+        if self.what == "end" { return encoder.endRecord() }
+        encoder.beginRecord("Wrong")?
+        encoder.field("a", value: 1)?
+        if self.what == "twice" { encoder.field("a", value: 2)? } else { encoder.field("b", value: Wrong(what: "nothing"))? }
+        return encoder.endRecord()
+    }
+}
+
+@Test(arguments: [
+    ("twice", "duplicate field `a` during ASN.1 encoding"), ("silent", "field `b` produced no ASN.1 value"), ("outside", "field `a` encoded outside record"), ("end", "endRecord called without matching beginRecord"),
+])
+func aRecordThatIsWrittenWrongIsAnError(_ what: String, _ why: String) {
+    #expect(encodeRecordDer(Wrong(what: what)) == .err(.failed(why)))
 }
 
 @Test
