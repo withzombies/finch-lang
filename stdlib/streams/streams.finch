@@ -227,6 +227,7 @@ func streamsTakeStreamAndDropStream() {
     #require(dropped.count == 3)
     #expect(dropped[0] == 30 && dropped[2] == 50)
     #expect(dropStream(streams.chain([1], [2]), count: 10).isEmpty)
+    #expect(dropStream(streams.chain([1], [2]), count: -1) == [1, 2])
 }
 
 @Test

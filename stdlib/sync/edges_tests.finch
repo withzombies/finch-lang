@@ -84,3 +84,9 @@ func anOldEntryOfACacheEndsWithItsTime() {
     let real: Cache<String, Int, String> = Cache.new(atMost: 3, lasting: time.Duration.minutes(5))
     #expect(real.get("a") { .ok(1) } == .ok(1) && real.get("a") { .ok(2) } == .ok(1))
 }
+
+@Test
+func insertAllCountsOnlyWhatIsNew() {
+    let set: ConcurrentSet<Int> = concurrentSetFrom([1, 2])
+    #expect(set.insertAll([2, 3, 4, 3, 5]) == 3 && set.count() == 5 && set.insertAll([1, 5]) == 0)
+}

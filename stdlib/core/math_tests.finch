@@ -360,3 +360,18 @@ func aPowerIsExactOrAnError(_ base: Int, _ exponent: Int, _ power: Result<Int, M
     (MathError.divisionByZero, "division by zero"), (.negativeExponent(-2), "negative exponent -2"), (.invalidRange, "lower bound exceeds the upper bound"), (.overflow, "arithmetic overflow"),
 ])
 func aMathErrorSaysWhatIsWrong(_ error: MathError, _ text: String) { #expect(error.description() == text) }
+
+/// Every pair from -8 to 8 against `modFloor`, and the largest modulus, where a plain sum overflows.
+@Test
+func everySumAndDifferenceStaysBelowTheModulus() {
+    for m in [1, 2, 7] {
+        let ring = #require(Modulus.of(m))
+        for a in -8...8 {
+            for b in -8...8 {
+                #expect(modFloor(a + b, by: m) == .ok(ring.add(a, b)) && modFloor(a - b, by: m) == .ok(ring.subtract(a, b)))
+            }
+        }
+    }
+    let most = #require(Modulus.of(Int.max))
+    #expect(most.add(Int.max - 1, 1) == 0 && most.add(Int.max - 1, Int.max - 1) == Int.max - 2 && most.subtract(0, Int.max - 1) == 1)
+}
