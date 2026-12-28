@@ -127,6 +127,9 @@ func authCode(_ payload: [UInt8]) -> Int? {
     return .some(Int(bytes.ByteReader.fromBytes(payload).readI32BE().unwrapOr(-1)))
 }
 
+// RFC 5802, section 5.1: whoever does not know a mandatory extension must end the login.
+let pgScramExtension: String = "the SCRAM login needs an extension that this driver does not have"
+
 // The kind and text of the next SASL message.
 func readSasl(_ stream: connections.WireStream, _ expected: String) -> Result<(Int, String), sql.SqlError> {
     let (tag, payload) = readBackendMessage(stream, limit: PG_LOGIN_LIMIT)?
@@ -151,6 +154,7 @@ func performSaslScram(_ stream: connections.WireStream, _ config: PostgresConfig
         return .err(.protocolError(f"expected SASLContinue (11), got {step}"))
     }
     let attrs = parseScramAttrs(serverFirst)
+    if attrs.containsKey("m") { return .err(.auth(pgScramExtension)) }
     guard let combinedNonce = attrs["r"] else {
         return .err(.protocolError("SCRAM server-first-message missing nonce"))
     }
@@ -180,6 +184,7 @@ func performSaslScram(_ stream: connections.WireStream, _ config: PostgresConfig
         return .err(.auth(f"SCRAM authentication rejected (code {outcome})"))
     }
     let finalAttrs = parseScramAttrs(serverFinal)
+    if finalAttrs.containsKey("m") { return .err(.auth(pgScramExtension)) }
     if let errVal = finalAttrs["e"] {
         return .err(.auth(f"SCRAM error: {strings.escapeControls(errVal)}"))
     }

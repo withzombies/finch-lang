@@ -93,6 +93,26 @@ func pgScramRefusesABadFirstAnswer() {
     }
 }
 
+/// RFC 5802, section 5.1: whoever does not know a mandatory extension must end the login.
+// https://www.rfc-editor.org/rfc/rfc5802#section-5.1
+@Test
+func pgScramRefusesAnUnknownExtension() {
+    let proved: Atomic<Int> = Atomic(0)
+    let early = pgLoginWith { s in
+        pgSendAuthInt(s, 10, extra: pgScramOnly.utf8.toArray())
+        pgSendAuthInt(s, 11, extra: f"m=ext,r={pgClientNonce(s)}x,s=abcd,i=1".utf8.toArray())
+        if readBackendMessage(s).isOk { _ = proved.add(1) }
+    }
+    let late = pgLoginWith { s in
+        pgSendAuthInt(s, 10, extra: pgScramOnly.utf8.toArray())
+        pgSendAuthInt(s, 11, extra: f"r={pgClientNonce(s)}x,s=abcd,i=1".utf8.toArray())
+        _ = readBackendMessage(s)
+        pgSendAuthInt(s, 12, extra: "m=ext,v=abcd".utf8.toArray())
+    }
+    let error = sql.SqlError.auth("the SCRAM login needs an extension that this driver does not have")
+    #expect(early == .err(error) && late == .err(error) && proved.read() == 0)
+}
+
 /// The last answer must have the signature that only a server with the password can make.
 // https://github.com/brianc/node-postgres/blob/2a5850fb0db18f5e40a642bbb4a4743de412ab54/packages/pg/test/unit/client/sasl-scram-tests.js#L385
 @Test
