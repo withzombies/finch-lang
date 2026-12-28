@@ -619,7 +619,8 @@ func main() -> Result<Void, toml.CodecError> {
 An ASN.1 value has a tag, a length and some content. For example,
 `[0x02, 0x01, 0x2A]` is an integer with one byte of content, the number
 42. Use `parseDer` to read one value and `encodeDer` to write it.
-`parseBer` also accepts some alternative encodings. All three operations
+`parseBer` also accepts some alternative encodings. DER sorts the members
+of a set, so `parseDer` refuses a set in another order. All three operations
 return a `Result`, so you can use `?` to return an `Asn1Error` to the caller.
 
 ```finch

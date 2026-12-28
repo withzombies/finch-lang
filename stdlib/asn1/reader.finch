@@ -130,11 +130,12 @@ impl DerCursor {
                     self.end = frame.outerEnd
                     open = frame.parent
                     guard let parent = open else { return .ok(value) }
-                    parent.items = parent.items.appending(value)
+                    self.add(value, from: frame.start, to: parent)?
                     continue
                 }
             }
 
+            let start = self.pos
             let tag = self.readTag()?
             let length = self.readLength()?
             if isContainer(tag) {
@@ -143,13 +144,55 @@ impl DerCursor {
                     if size > self.remaining() { return .err(.truncated(self.pos)) }
                     self.end = self.pos + size
                 }
-                open = .some(ReadContainer(tag: tag, length: length, outerEnd: outerEnd, parent: open))
+                open = .some(ReadContainer(tag: tag, start: start, length: length, outerEnd: outerEnd, parent: open))
                 continue
             }
             let value = self.readLeaf(tag, length: length)?
             guard let parent = open else { return .ok(value) }
-            parent.items = parent.items.appending(value)
+            self.add(value, from: start, to: parent)?
         }
+    }
+
+    // `value` ends where the cursor is. In DER the members of a set are in order.
+    func add(_ value: Asn1Value, from start: Int, to parent: ReadContainer) -> Result<Void, Asn1Error> {
+        if self.strictDer && parent.tag == Asn1Tag.set {
+            if let last = parent.last {
+                if parent.byBytes { parent.byBytes = !self.bytesDescend(last, start) }
+                if parent.byTag { parent.byTag = self.tagsAscend(last, start) }
+                if !parent.byBytes && !parent.byTag {
+                    return .err(.codec(.invalidValue("DER SET is not sorted")))
+                }
+            }
+            parent.last = .some(start)
+        }
+        parent.items = parent.items.appending(value)
+        return .ok(())
+    }
+
+    // Compare the member that begins at `left` with its neighbour at `right`. A value knows
+    // its own length, so none is the beginning of another one.
+    func bytesDescend(_ left: Int, _ right: Int) -> Bool {
+        var i = 0
+        while left + i < right && right + i < self.pos {
+            if self.bytes[left + i] != self.bytes[right + i] {
+                return self.bytes[left + i] > self.bytes[right + i]
+            }
+            i += 1
+        }
+        return false
+    }
+
+    // The order of tags is that of their bytes without the bit for a constructed value.
+    func tagsAscend(_ left: Int, _ right: Int) -> Bool {
+        let first = self.bytes[left] & 0xDF
+        let second = self.bytes[right] & 0xDF
+        if first != second || first & 31 != 31 { return first < second }
+        var i = 1
+        while self.bytes[left + i] == self.bytes[right + i] {
+            if self.bytes[left + i] < 128 { return false }
+            i += 1
+        }
+        return self.bytes[left + i] < self.bytes[right + i]
     }
 
     func finished(_ frame: ReadContainer) -> Result<Bool, Asn1Error> {
@@ -272,10 +315,16 @@ func isContainer(_ tag: Asn1Tag) -> Bool {
 // only. A truncated input can discard the whole chain through ARC.
 class ReadContainer {
     let tag: Asn1Tag
+    let start: Int
     let length: DecodedLength
     let outerEnd: Int
     let parent: ReadContainer?
     var items: [Asn1Value] = []
+    // Where the last member of a set began, and which of its two orders still hold. A SET OF
+    // is sorted by its bytes and a SET by its tags, and the bytes do not tell which one it is.
+    var last: Int? = nil
+    var byBytes: Bool = true
+    var byTag: Bool = true
 }
 
 impl ReadContainer {

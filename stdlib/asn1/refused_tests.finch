@@ -53,6 +53,30 @@ func bytesAreAValueOrAnError(_ hex: String, _ der: String, _ ber: String) {
     #expect(shown(parseBer(wireOf(hex))) == if ber.isEmpty { der } else { ber })
 }
 
+/// X.690 section 11.6 sorts a SET OF by its bytes, and section 10.3 a SET by its tags. The
+/// bytes do not say which one it is, so either order is right.
+@Test(arguments: [
+    ("3100", true), ("3103020105", true), ("3106020105020106", true), ("3106020105020105", true), ("3106020106020105", false), ("31060201ff020105", false),
+    // The length comes before the content, and an empty value before a longer one.
+    ("310702010702020100", true), ("310702020100020107", false), ("31050c000c0141", true), ("31050c01410c00", false),
+    // By tags 16, then 19. By bytes 0x13, then 0x30. One change of direction breaks both.
+    ("31053000130141", true), ("31051301413000", true), ("310730003000130141", false), ("31083000130141130142", false), ("31081301411301423000", true), ("31080201053000130141", true),
+    // Universal, application, context, private.
+    ("3108050040008000c000", true), ("310805004000c0008000", false), ("31048000a100", true), ("3104a0008100", true), ("31048100a000", true), ("31048000a000", true), ("3104a0008000", false),
+    // Tags of several bytes.
+    ("31099e009f1f009f810000", true), ("31099e009f8100009f1f00", false), ("3106bf1f009f2000", true), ("31069f2000bf1f00", true), ("31069f1f009f1f00", true), ("3106bf1f009f1f00", false),
+    // Inside other values, and a set of sets.
+    ("30083106020106020105", false), ("a0083106020106020105", false), ("310a31030201063103020105", false), ("310a31030201053103020106", true), ("3006020106020105", true), ("a006020106020105", true),
+])
+func aSetIsSortedInDer(_ hex: String, _ sorted: Bool) -> Result<Void, Asn1Error> {
+    let data = wireOf(hex)
+    let value = parseDer(data)
+    #expect(if sorted { value == parseBer(data) } else { shown(value) == "DER SET is not sorted" })
+    // What the encoder writes is always in order.
+    #expect(parseDer(encodeDer(parseBer(data)?)?).isOk)
+    return .ok(())
+}
+
 // A certificate request in small: every kind of value, one inside another.
 func everyKind() -> Asn1Value {
     .sequence([
