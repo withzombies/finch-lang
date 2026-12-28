@@ -107,6 +107,10 @@ webpki-roots = "1"
 rcgen = "0.14"
 
 # The tests run the debug compiler hundreds of times, and it spends much of its
-# time in Cranelift. Our own crates stay unoptimized with all their checks.
-[profile.dev.package."*"]
+# time in these two. Our own crates stay unoptimized with all their checks, and so
+# does what the runtime uses: Kani cannot compile some of it when it is optimized.
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+
+[profile.dev.package.regalloc2]
 opt-level = 2
