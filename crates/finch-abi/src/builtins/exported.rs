@@ -30,6 +30,7 @@ macro_rules! with_exported {
             rt_codec_abandon ["hash", "compress", "zip"] (Int) -> Int, Cleanup;
             rt_compress ["compress"] (Int, Int, Bytes) -> Bytes, Allocate;
             rt_copied_items ["testing"] () -> Int, Pure;
+            rt_copies_are_of_source ["testing"] () -> Bool, Pure;
             rt_crypto_aead_open ["crypto"] (Int, Bytes, Bytes, Bytes, Bytes) -> Bytes, Allocate;
             rt_crypto_aead_seal ["crypto"] (Int, Bytes, Bytes, Bytes, Bytes) -> Bytes, Allocate;
             rt_crypto_argon2id_hash ["crypto"] (Bytes, Bytes, Int, Int, Int) -> Bytes, Allocate;

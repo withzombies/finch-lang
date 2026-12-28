@@ -27,13 +27,16 @@
 /// as with `map`. Text does not count. Start no tasks in `body`: what they
 /// copy counts only if they happen to run on the stack of this one.
 ///
+/// `finch mutate` runs the tests in a program that can copy more, so it never
+/// fails there.
+///
 /// Declare the variable that you update inside `body`. A variable from outside
 /// belongs to `body` and its function together, and Finch may copy it.
 pub func expectInPlace(_ body: () -> Void) {
     let before: Int = rt_copied_items()
     body()
     let items = rt_copied_items() - before
-    if items > 0 {
+    if items > 0 && rt_copies_are_of_source() {
         let what = if items == 1 { "item was" } else { "items were" }
         fail(f"{items} {what} copied, because the old collection has another owner")
     }

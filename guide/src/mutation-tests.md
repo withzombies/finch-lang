@@ -71,6 +71,11 @@ func theLargerOfTwo() {
 }
 ```
 
+The first run of a test tells which changes could make a difference to it, and
+the test runs again only for those. That is right for a test that sees the same
+values each time. A test that waits for a file watcher or a server can see
+others in the next run, so an entry can come and go.
+
 All tests have to pass without a change. If one fails, the command shows it and stops.
 
 ## Choose what to change

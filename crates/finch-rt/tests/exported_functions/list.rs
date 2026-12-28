@@ -102,6 +102,7 @@ exported_functions! {
     "rt_compress", 3, finch_rt::batteries::compress_rt::rt_compress;
     "rt_constant_keep", 2, finch_rt::arc::constant::rt_constant_keep;
     "rt_copied_items", 0, finch_rt::collections::copies::rt_copied_items;
+    "rt_copies_are_of_source", 0, finch_rt::collections::copies::rt_copies_are_of_source;
     "rt_crypto_aead_open", 5, finch_rt::batteries::crypto::rt_crypto_aead_open;
     "rt_crypto_aead_seal", 5, finch_rt::batteries::crypto::rt_crypto_aead_seal;
     "rt_crypto_argon2id_hash", 5, finch_rt::batteries::crypto::rt_crypto_argon2id_hash;
