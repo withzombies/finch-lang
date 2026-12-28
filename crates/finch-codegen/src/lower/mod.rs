@@ -43,7 +43,7 @@ use finch_mir::{
     TerminatorKind,
 };
 
-use self::entry::{PackedList, RuntimeStart, emit_entry};
+use self::entry::{EntryFunction, PackedList, RuntimeStart, emit_entry};
 use crate::abi::{EntryMode, FuncAbi, compute_func_abi};
 use crate::descriptors::{DescriptorTable, Emitter};
 use crate::error::CodegenError;
@@ -399,9 +399,6 @@ impl<'a> ModuleCodegen<'a> {
         if options.entry_mode != EntryMode::Library
             && let Some(entry_fid) = self.resolve_entry_func()
         {
-            let entry_clif_id = self.func_ids[&entry_fid];
-            let entry_abi = self.func_abis[&entry_fid].clone();
-            let entry_ret_ty = self.mir.functions[entry_fid.index()].return_ty.clone();
             let runtime = if options.entry_mode == EntryMode::RuntimeMain {
                 Some(RuntimeStart {
                     main: self.ensure_known_runtime_import(symbols::RT_RUNTIME_MAIN)?,
@@ -411,12 +408,15 @@ impl<'a> ModuleCodegen<'a> {
                 None
             };
             let packed = self.packed_list()?;
+            let entry = EntryFunction {
+                id: self.func_ids[&entry_fid],
+                abi: &self.func_abis[&entry_fid],
+                return_ty: &self.mir.functions[entry_fid.index()].return_ty,
+            };
             emit_entry(
                 &mut self.object_module,
                 self.target,
-                entry_clif_id,
-                &entry_abi,
-                &entry_ret_ty,
+                entry,
                 packed,
                 runtime,
                 output,

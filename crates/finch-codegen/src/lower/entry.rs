@@ -15,6 +15,14 @@ use crate::lower::emit::{
     ClifOutput, alloc_temp_slot, build, build_local, call, data_addr, init_outcome, load, signature,
 };
 
+/// The Finch function where the program begins.
+#[derive(Clone, Copy)]
+pub(crate) struct EntryFunction<'a> {
+    pub id: ClifFuncId,
+    pub abi: &'a FuncAbi,
+    pub return_ty: &'a MirType,
+}
+
 /// How `main` starts the runtime.
 #[derive(Clone, Copy)]
 pub(crate) struct RuntimeStart {
@@ -35,15 +43,13 @@ pub(crate) struct PackedList {
 }
 
 /// Emits the C process entry point `main(argc: i32, argv: *const *const u8) -> i32`
-/// and internal `__finch_entry_trampoline() -> i32` calling `entry_func_id`.
+/// and internal `__finch_entry_trampoline() -> i32` calling `entry`.
 /// The runtime function starts the scheduler. Without it, `main` calls the
 /// trampoline itself.
 pub(crate) fn emit_entry(
     object_module: &mut CodeModule<'_>,
     target: SupportedTarget,
-    entry_func_id: ClifFuncId,
-    entry_abi: &FuncAbi,
-    entry_ret_ty: &MirType,
+    entry: EntryFunction<'_>,
     packed: Option<PackedList>,
     runtime: Option<RuntimeStart>,
     output: &mut ClifOutput<'_>,
@@ -52,16 +58,17 @@ pub(crate) fn emit_entry(
     let sig = signature(conv, &[], &[types::I32]);
     let name = "__finch_entry_trampoline";
     let trampoline = build_local(object_module, name, sig, output, |module, fb, _| {
-        let code = match entry_abi.mode {
+        let code = match entry.abi.mode {
             FuncAbiMode::Direct => {
-                let buffer = entry_abi
+                let buffer = entry
+                    .abi
                     .has_sret
-                    .then(|| alloc_temp_slot(fb, entry_abi.ret_size.max(8), 8).1);
+                    .then(|| alloc_temp_slot(fb, entry.abi.ret_size.max(8), 8).1);
                 let args: Vec<_> = buffer.into_iter().collect();
-                let inst = call(module, fb, entry_func_id, &args);
+                let inst = call(module, fb, entry.id, &args);
                 // If entry returns Void (standard `func main()`), exit 0.
                 // If entry returns an integer in a test fixture, return it as exit code.
-                match entry_ret_ty {
+                match entry.return_ty {
                     MirType::Int { bits: 32, .. } => fb.inst_results(inst)[0],
                     MirType::Int { bits: 64, .. } => {
                         let code = fb.inst_results(inst)[0];
@@ -71,13 +78,13 @@ pub(crate) fn emit_entry(
                 }
             }
             FuncAbiMode::ThreeExit => {
-                let size = entry_abi.outcome_total_size.max(OUTCOME_HEADER_SIZE);
+                let size = entry.abi.outcome_total_size.max(OUTCOME_HEADER_SIZE);
                 let (_, outcome) = alloc_temp_slot(fb, size, OUTCOME_ALIGN);
-                init_outcome(fb, outcome, entry_abi.outcome_payload_size);
-                let inst = call(module, fb, entry_func_id, &[outcome]);
+                init_outcome(fb, outcome, entry.abi.outcome_payload_size);
+                let inst = call(module, fb, entry.id, &[outcome]);
                 let status = fb.inst_results(inst)[0];
                 let code = fb.ins().uextend(types::I32, status);
-                if matches!(entry_ret_ty, MirType::Int { bits: 32 | 64, .. }) {
+                if matches!(entry.return_ty, MirType::Int { bits: 32 | 64, .. }) {
                     // After success, the integer is the exit code.
                     let (ok, other) = (fb.create_block(), fb.create_block());
                     fb.ins().brif(status, other, &[], ok, &[]);
@@ -109,14 +116,14 @@ pub(crate) fn emit_entry(
             }
             let inst = match runtime {
                 Some(start) => {
-                    let entry = module.declare_func_in_func(trampoline, fb.func);
-                    let entry = fb.ins().func_addr(PTR_CLIF_TYPE, entry);
+                    let start_at = module.declare_func_in_func(trampoline, fb.func);
+                    let start_at = fb.ins().func_addr(PTR_CLIF_TYPE, start_at);
                     let has_seed = fb
                         .ins()
                         .iconst(types::I8, i64::from(start.hash_seed.is_some()));
                     let seed = start.hash_seed.unwrap_or(0).cast_signed();
                     let seed = fb.ins().iconst(types::I64, seed);
-                    let args = [args[0], args[1], entry, has_seed, seed];
+                    let args = [args[0], args[1], start_at, has_seed, seed];
                     call(module, fb, start.main, &args)
                 }
                 None => call(module, fb, trampoline, &[]),

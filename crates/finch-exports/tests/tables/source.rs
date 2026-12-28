@@ -81,7 +81,7 @@ impl Target {
 /// What a function says about one argument.
 pub enum Argument {
     /// A parameter of an ordinary function.
-    Type(Type),
+    Type(Box<Type>),
     /// A parameter of `buffer_export!`, such as `text`.
     Kind(Ident),
 }
@@ -590,7 +590,7 @@ fn signature(
         let syn::Pat::Ident(argument) = &*input.pat else {
             return Err("an argument of an exported function needs a name".into());
         };
-        let ty = Argument::Type((*input.ty).clone());
+        let ty = Argument::Type(input.ty.clone());
         arguments.push((argument.ident.to_string(), ty));
     }
     Ok(Export {
