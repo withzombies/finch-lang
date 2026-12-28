@@ -157,24 +157,11 @@ pub fn check_package_for(
     config: SemaConfig,
     graph: ImportGraph,
 ) -> SemaOutput {
-    let mut bag = DiagnosticBag::new();
-    let target_env = target_env_for(config.target);
-    let loaded = module_loader::load_package_for(input, target_env, graph, &mut bag);
-    let package = analyze_loaded_package(&loaded, &mut bag).into_typed_package();
-    bag.sort_deterministic();
-    if bag.has_errors()
-        && input.modules.len() == 1
-        && input.external_modules.is_empty()
-        && let Some(problem) = module_loader::copied_stdlib_diagnostic(&loaded, &bag)
-    {
-        bag = DiagnosticBag::new();
-        bag.emit(problem);
-    }
-
+    let (loaded, package, diagnostics) = check_loaded_package_for(input, config, graph);
     SemaOutput {
         package,
         source_map: loaded.source_map,
-        diagnostics: bag,
+        diagnostics,
     }
 }
 
