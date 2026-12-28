@@ -1,0 +1,226 @@
+// Servers that refuse, hang or speak another protocol, and the channels in memory.
+
+@Test import testing
+
+// A `FeedServer` whose connections can go wrong. Each number is how many of the next ones do.
+class Moody {
+    let server: FeedServer
+    let refusing: Atomic<Int> = Atomic(0)
+    let hanging: Atomic<Int> = Atomic(0)
+    let lost: Atomic<Int> = Atomic(0)
+    let opened: Atomic<Int> = Atomic(0)
+}
+
+func takes(_ count: Atomic<Int>) -> Bool {
+    if count.read() == 0 { return false }
+    _ = count.add(-1)
+    return true
+}
+
+struct MoodyServer { let moody: Moody }
+
+impl ChannelServer for MoodyServer {
+    func openForMessages() -> Result<connections.WireStream, PubSubError> {
+        _ = self.moody.opened.add(1)
+        if takes(self.moody.lost) { return .err(.connection("no route")) }
+        if takes(self.moody.refusing) { return .err(.refused("wrong password")) }
+        if takes(self.moody.hanging) { tasks.sleep(time.Duration.hours(1)) }
+        return self.moody.server.openForMessages()
+    }
+
+    func problem(withChannel channel: String) -> PubSubError? { self.moody.server.problem(withChannel: channel) }
+    func listenRequest(_ channel: String) -> [UInt8] { self.moody.server.listenRequest(channel) }
+    func stopRequest(_ channel: String) -> [UInt8] { self.moody.server.stopRequest(channel) }
+    func signRequest() -> [UInt8] { self.moody.server.signRequest() }
+
+    // A line with `#` at its start is a notice.
+    func messageParser() -> ([UInt8], Int) -> Arrived {
+        let parse = self.moody.server.messageParser()
+        return { bytes, start in
+            let found = parse(bytes, start)
+            if case let .invalid(line) = found, line.hasPrefix("#") { return .other(start + line.utf8.count + 1) }
+            return found
+        }
+    }
+}
+
+impl Channels {
+    func listening<T>(_ moody: Moody, within limit: time.Duration, _ body: (Messages<PubSubError>) -> Result<T, PubSubError>) -> Result<T, PubSubError> {
+        self.listen(to: "birds", MoodyServer(moody: moody), within: limit, mapError: { e in e }, body)
+    }
+}
+
+@Test
+func aRefusedLoginEndsTheSubscriptionAtOnce() {
+    withFeed { feed, channels in
+        let moody = Moody(server: FeedServer(feed: feed))
+        _ = moody.refusing.add(1)
+        #expect(channels.listening(moody, within: time.Duration.hours(1)) { _ in .ok(1) } == .err(.refused("wrong password")))
+        #expect(moody.opened.read() == 1)
+        // The next one begins again.
+        #expect(channels.listening(moody, within: time.Duration.seconds(30)) { events in
+            for event in events { return event }
+            return .err(.closed)
+        } == .ok(.refresh(.started)))
+    }
+}
+
+/// After a loss that lasts, the loop first gets what had arrived, and then the reason.
+@Test
+func aLoginThatIsRefusedLaterEndsTheLoopWithThatError() {
+    withFeed { feed, channels in
+        let moody = Moody(server: FeedServer(feed: feed))
+        let seen: Mutex<[Event]> = Mutex([])
+        let result = channels.listening(moody, within: time.Duration.seconds(30)) { events in
+            for event in events {
+                let event = event?
+                seen.withLock { all in (all.appending(event), ()) }
+                if event == .refresh(.started) {
+                    // Three tries without a route, and then a server that answers with a refusal.
+                    _ = moody.lost.add(3)
+                    _ = moody.refusing.add(1)
+                    feed.publish("birds", "wren")
+                    feed.cut()
+                }
+            }
+            return .ok(())
+        }
+        #expect(result == .err(.refused("wrong password")) && moody.opened.read() == 5)
+        #expect(seen.read().first == .some(.refresh(.started)) && seen.read().dropFirst(1).filter { event in event != .message("wren") }.isEmpty)
+    }
+}
+
+@Test
+func aServerThatNeverFinishesIsNamedInTheError() {
+    withFeed { feed, channels in
+        let moody = Moody(server: FeedServer(feed: feed))
+        _ = moody.hanging.add(1)
+        let result = channels.listening(moody, within: time.Duration.milliseconds(60)) { _ in .ok(1) }
+        guard case let .err(.connection(text)) = result else { testing.fail(f"{result!r}") }
+        #expect(text.hasPrefix("the server did not finish opening a connection within ") && text.hasSuffix(" ms"))
+    }
+}
+
+@Test
+func whoeverLeavesDoesNotWaitForAServerThatHangs() {
+    withFeed { feed, channels in
+        let moody = Moody(server: FeedServer(feed: feed))
+        let began = time.elapsed()
+        let result = channels.listening(moody, within: time.Duration.hours(1)) { events in
+            for event in events {
+                _ = event?
+                _ = moody.hanging.add(1)
+                feed.cut()
+                #require(testing.eventually { moody.opened.read() == 2 })
+                break
+            }
+            return .ok("left")
+        }
+        #expect(result == .ok("left") && time.elapsed().subtractingClamped(began) < time.Duration.minutes(1))
+    }
+}
+
+/// The connection is given up, and what came whole before the mistake still counts.
+@Test
+func bytesThatAreNotTheProtocolLeadToANewConnection() {
+    withFeed { feed, channels in
+        let moody = Moody(server: FeedServer(feed: feed))
+        let result = channels.listening(moody, within: time.Duration.seconds(30)) { events in
+            var seen: [String] = []
+            for event in events {
+                match event? {
+                    case .refresh(.started) => { for client in feed.clients.read() { _ = client.send("# a notice\nbirds:wren\n# more\nno such thing\nbirds:lost") } }
+                    case .refresh(.reconnected) => {
+                        feed.publish("birds", "finch")
+                        seen = seen.appending("again")
+                    }
+                    case let .message(text) => {
+                        seen = seen.appending(text)
+                        if text == "finch" { return .ok(seen) }
+                    }
+                    case _ => {}
+                }
+            }
+            return .ok(seen)
+        }
+        #expect(result == .ok(["wren", "again", "finch"]) && feed.opened.read() == 2)
+    }
+}
+
+/// Every place where the bytes can be cut, and what is left for the next look.
+@Test
+func onlyWholeMessagesAreTakenFromTheBytes() {
+    let parse = MoodyServer(moody: Moody(server: FeedServer(feed: Feed()))).messageParser()
+    let bytes = "xxok\nbirds:a\n#n\nno\nbirds:".utf8.toArray()
+    let ends = [(5, Arrived.answer(nil, 5)), (13, .message(channel: "birds", text: .some("a"), 13)), (19, .answer(.some(.refused("not yours")), 19))]
+    for cut in 2...bytes.count {
+        let (size, found, problem) = allArrived(bytes.prefix(cut), 2, parse)
+        let whole = ends.filter { end in end.0 <= cut }
+        let want = if cut >= 19 {
+            17
+        } else if cut >= 16 {
+            14
+        } else if cut >= 13 {
+            11
+        } else if cut >= 5 {
+            3
+        } else {
+            0
+        }
+        #expect(size == want && found == whole.map { end in end.1 } && problem == nil)
+    }
+    let (size, found, problem) = allArrived("ok\nbad\nok\n".utf8.toArray(), 0, parse)
+    #expect(size == 3 && found == [.answer(nil, 3)] && problem == .some("bad"))
+}
+
+@Test
+func channelsInMemorySendToEveryListenerOfThatNameOnly() {
+    let channels = InMemoryChannels()
+    channels.publish("birds", "nobody hears this")
+    let heard = channels.withMessages(from: "birds") { first in
+        channels.withMessages(from: "birds") { second in
+            channels.withMessages(from: "Birds") { other in
+                #expect(channels.subscriberCount(of: "birds") == 2 && channels.subscriberCount(of: "Birds") == 1 && channels.subscriberCount(of: "") == 0)
+                channels.publish("birds", "wren")
+                channels.publish("birds", bytes: [0xc3, 0xa9])
+                channels.publish("birds", bytes: [0xff])
+                channels.interrupt()
+                channels.interrupt()
+                channels.publish("birds", "last")
+                for events in [first, second] {
+                    var seen: [Event] = []
+                    for event in events {
+                        seen = seen.appending(event?)
+                        if seen.last == .some(.message("last")) { break }
+                    }
+                    // Loads that follow each other are one.
+                    #expect(seen == [.refresh(.started), .message("wren"), .message("é"), .refresh(.notText), .message("last")])
+                }
+                for event in other { #expect(event == .ok(.refresh(.started))); break }
+                return .ok(())
+            }?
+            #expect(channels.subscriberCount(of: "Birds") == 0)
+            return .ok(channels.subscriberCount(of: "birds"))
+        }
+    }
+    #expect(heard == .ok(2) && channels.subscriberCount(of: "birds") == 0 && channels.subscribers.read().isEmpty)
+}
+
+@Test
+func aCancelledListenerInMemoryIsNotCounted() {
+    let channels = InMemoryChannels()
+    let ended = tasks.withTimeout(time.Duration.milliseconds(20)) {
+        channels.withMessages(from: "birds") { events in
+            for _ in events {}
+            return .ok(())
+        }
+    }
+    #expect(ended == .err(.expired) && channels.subscriberCount(of: "birds") == 0)
+    let failed: Result<Void, String> = channels.withMessages(from: "birds", mapError: { e in f"{e}" }) { _ in .err("mine") }
+    #expect(failed == .err("mine") && channels.subscribers.read().isEmpty)
+}
+
+@Test(arguments: [
+    (PubSubError.connection("a"), "cannot listen, no connection: a"), (.refused("a"), "cannot listen, refused: a"), (.unsupported("a"), "cannot listen here: a"), (.closed, "cannot listen: the pool was closed"),
+])
+func aListeningErrorSaysWhy(_ error: PubSubError, _ text: String) { #expect(error.description() == text) }

@@ -513,6 +513,7 @@ standard_modules! {
         "pubsub/feed_tests",
         "pubsub/channels_tests",
         "pubsub/churn_tests",
+        "pubsub/broken_tests",
     ],
     "sql" = 33 => STD_SQL [
         "sql/sql",
