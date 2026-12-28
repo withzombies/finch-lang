@@ -156,6 +156,7 @@ func doBelow(_ root: Root, _ what: String, _ name: String) -> String {
         case "atomicWriteBytes" => nameOf(root.atomicWriteBytes(name, [87]))
         case "atomicWriteBytes with parents" => nameOf(root.atomicWriteBytes(name, [87], createParents: true))
         case "removeFile" => nameOf(root.removeFile(name))
+        case "stageDirectory" => nameOf(root.stageDirectory(name).andThen { stage in stage.use { inside in inside.createNewBytes("w", [87]) } })
         case "stageFile" => nameOf(root.stageFile(name).andThen { file in file.use { file in file.write([87]) } })
         case "stageFile with parents" => nameOf(root.stageFile(name, createParents: true).andThen { file in file.use { file in file.write([87]) } })
         case _ => nameOf(root.stageFile(name, replace: true).andThen { file in file.use { file in file.write([87]) } })
@@ -173,13 +174,138 @@ func below<F: FileSystem & RootOpener>(_ files: F, _ folder: String, _ what: Str
 
 @Test(arguments: [
     "readBytes", "readChunks", "readDir", "metadata", "fileToken", "createDirAll", "createNewBytes", "createNewBytes with parents", "atomicWriteBytes",
-    "atomicWriteBytes with parents", "removeFile", "stageFile", "stageFile with parents", "stageFile to replace",
+    "atomicWriteBytes with parents", "removeFile", "stageFile", "stageFile with parents", "stageFile to replace", "stageDirectory",
 ])
 func diskAndMemoryDoTheSameBelowARoot(_ what: String) {
     let done = onDisk { folder in
         for name in paths + ["m/k/x", ".", "d/", "/f"] {
             let wanted = below(OsFs(), f"{folder}/r", what, name)?
             #expect(below(MemFs.empty(), "/r", what, name) == .ok(wanted))
+        }
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+/// The check of a name comes before the disk and before the memory, so comparing them does not reach it.
+@Test(arguments: [
+    ("createDirAll", ".", "ok"), ("createDirAll", "d/", "ok"), ("stageDirectory", "z/", "invalidInput"), ("stageDirectory", ".", "invalidInput"), ("stageDirectory", "z", "ok"),
+    ("stageDirectory", "d", "alreadyExists"), ("stageFile", "z/", "invalidInput"), ("stageFile", "f", "alreadyExists"), ("stageFile", "f/x/y", "notDirectory"),
+])
+func aNameBelowARootHasOneForm(_ what: String, _ name: String, _ result: String) {
+    #expect(below(MemFs.empty(), "/r", what, name).map { found in found.0 } == .ok(result))
+    #expect(onDisk { folder in below(OsFs(), f"{folder}/r", what, name) }.map { found in found.0 } == .ok(result))
+}
+
+/// Two states of the memory never have the same time, or an old token could name a new file.
+@Test
+func everyChangeInMemoryTakesATimeOfItsOwn() -> Result<Void, FsError> {
+    let files = MemFs.empty()
+    var last = files.state.read().clock
+    let later = { (what: String, changed: String) in
+        let now = files.state.read().clock
+        #expect((what, now > last) == (what, true))
+        // What was made or written is newer than everything before.
+        if !changed.isEmpty { #expect((what, files.metadata(changed).ok()?.modifiedEpochSeconds.map { at in at > last }) == (what, .some(true))) }
+        last = now
+    }
+    files.createDir("/a")?
+    later("createDir", "/a")
+    files.writeString("/a/x", "x")?
+    later("writeString", "/a/x")
+    files.rename(from: "/a/x", to: "/a/y")?
+    later("rename of a file", "")
+    files.rename(from: "/a", to: "/b")?
+    later("rename of a directory", "")
+    files.copyFile(from: "/b/y", to: "/b/z")?
+    later("copyFile", "/b/z")
+    files.copyTree(from: "/b", to: "/c")?
+    later("copyTree", "/c")
+    files.setPermissions("/c", mode: 0o700)?
+    later("setPermissions", "")
+    files.removeFile("/b/y")?
+    later("removeFile", "")
+    files.removeDirAll("/b")?
+    later("removeDirAll", "")
+    let root = files.openRoot("/")?
+    root.createNewBytes("n/w", [1], createParents: true)?
+    later("createNewBytes", "/n/w")
+    let first = root.stageFile("one")?
+    later("stageFile", "")
+    let second = root.stageFile("two")?
+    #expect(first.fileToken()? != second.fileToken()?)
+    let stage = root.stageDirectory("s")?
+    stage.root().createNewBytes("p/q", [1], createParents: true)?
+    stage.finish()?
+    later("a staged directory", "")
+    // Each entry of a copied or published tree is a thing of its own.
+    for (folder, names) in [("/c", ["", "/y", "/z"]), ("/s", ["", "/p", "/p/q"])] {
+        let times = names.compactMap { name in files.metadata(folder + name).ok()?.modifiedEpochSeconds }
+        #expect(Set.from(times).count == 3)
+    }
+    return .ok(())
+}
+
+/// A file that is put in the place of another one belongs to its owner alone.
+@Test
+func aReplacedFileIsPrivate() {
+    let memory = MemFs.empty()
+    #expect(memory.atomicWriteString("/new", "x").isOk && memory.metadata("/new").ok()?.permissions == .some(0o600))
+    #expect(onDisk { folder in
+        OsFs().atomicWriteString(f"{folder}/new", "x")?
+        return OsFs().metadata(f"{folder}/new").map { info in info.permissions & 0o777 }
+    } == .ok(0o600))
+    #expect(memory.writeString("/plain", "x").isOk && memory.metadata("/plain").ok()?.permissions == .some(0o644))
+}
+
+/// A copied program can still be run, and nobody else gets more than before.
+func copiedModes<F: FileSystem>(_ files: F, _ root: String, _ setMode: (String, Int) -> Result<Void, FsError>) -> Result<[Int], FsError> {
+    let modes = [0o755, 0o644, 0o444, 0o500]
+    files.createDir(f"{root}/from")?
+    for mode in modes {
+        files.writeString(f"{root}/from/{mode}", "")?
+        setMode(f"{root}/from/{mode}", mode)?
+    }
+    files.copyTree(from: f"{root}/from", to: f"{root}/to")?
+    return .ok(modes.compactMap { mode in files.metadata(f"{root}/to/{mode}").ok() }.map { info in info.permissions & 0o777 })
+}
+
+@Test
+func aCopyOfATreeKeepsWhatCanRun() {
+    let wanted = [0o700, 0o600, 0o600, 0o700]
+    let memory = MemFs.empty()
+    #expect(copiedModes(memory, "/") { name, mode in memory.setPermissions(name, mode: mode) } == .ok(wanted))
+    #expect(onDisk { folder in copiedModes(OsFs(), folder) { name, mode in setPermissions(name, mode: mode) } } == .ok(wanted))
+}
+
+/// Nothing exists behind a file, and asking for it is no error.
+@Test
+func nothingExistsBehindAFile() {
+    let done = onDisk { folder in
+        let (disk, memory) = (OsFs(), MemFs.withFiles([(f"{folder}/f", "")])?)
+        disk.writeString(f"{folder}/f", "")?
+        for name in [f"{folder}/f/x", f"{folder}/none"] {
+            #expect(!disk.exists(name) && !disk.isFile(name) && !disk.isDir(name))
+            #expect(!memory.exists(name) && !memory.isFile(name) && !memory.isDir(name))
+        }
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+@Test
+func aClosedStageRunsNoBlock() {
+    let done = onDisk { folder in
+        for root in [MemFs.empty().openRoot("/")?, openRoot(folder)?] {
+            var ran = 0
+            let (directory, file) = (root.stageDirectory("a")?, root.stageFile("b")?)
+            directory.abandon()
+            file.abandon()
+            #expect(directory.isClosed() && file.isClosed() && file.write([1]).isErr && file.finish().isErr)
+            #expect(directory.use { _ in ran += 1; return .ok(()) }.isErr && file.use { _ in ran += 1; return .ok(()) }.isErr && ran == 0)
+            directory.abandon()
+            file.abandon()
+            #expect(file.discard().isOk && directory.discard().isOk && !root.exists("a") && !root.exists("b"))
         }
         return .ok(())
     }
@@ -199,8 +325,10 @@ func aFinishedOutputTakesNothingMore() {
             root.createNewBytes("b", [3])?
             #expect(second.write([4]).isOk && nameOf(second.finish()) == "alreadyExists" && root.readBytes("b") == .ok([3]))
             let third = root.stageFile("a", replace: true)?
-            #expect(third.write([5]).isOk && third.discard().isOk && root.readBytes("a") == .ok([1]))
+            #expect(third.write([5]).isOk && third.discard().isOk && third.isClosed() && third.write([6]) == .err(closed) && root.readBytes("a") == .ok([1]))
             #expect(root.readDir(".").map { all in all.count } == .ok(2))
+            // A taken name is refused at once, not only at the end.
+            #expect(nameOf(root.stageFile("a")) == "alreadyExists")
             #expect(root.readChunks("a", matching: .some("")) { _ in .ok(()) } == .err(.invalidInput("empty file token")))
         }
         return .ok(())
@@ -217,6 +345,15 @@ func aFinishedOutputTakesNothingMore() {
 func anErrorOfTheRuntimeKeepsItsKind(_ wire: [UInt8], _ error: FsError, _ text: String) {
     #expect(decodeWireError(wire) == error && error.description() == text)
     #expect(unwrapWirePayload(wire) == .err(error) && decodeMetadataWire(wire) == .err(error) && decodeCopyCountWire(wire) == .err(error) && decodeListDirWire(wire, baseDir: "") == .err(error))
+}
+
+/// After a copy to another volume, the caller has to know that both places hold the files.
+@Test
+func aMoveThatLeftItsSourceSaysSo() {
+    #expect(decodeMoveWire([0, 10, 97], from: "x", to: "y") == .err(.sourceCleanupFailed("x", "y", "a")))
+    #expect(decodeMoveWire([0, 10, 255], from: "x", to: "y") == .err(.sourceCleanupFailed("x", "y", "source cleanup failed")))
+    #expect(decodeMoveWire([0, 8, 97], from: "x", to: "y") == .err(.crossDevice("a")))
+    #expect(decodeMoveWire([1, 10], from: "x", to: "y") == .ok(()) && decodeMoveWire([1], from: "x", to: "y") == .ok(()))
 }
 
 @Test

@@ -71,6 +71,17 @@ func aKeyHasThirtyTwoBytes(_ count: Int) {
     #expect(Ed25519SigningKey.fromSeed(bytes).err() == .some(refused))
 }
 
+@Test
+func twoKeysAreEqualByAllTheirBytes() {
+    let key = #require(SymmetricKey.fromBytes(someBytes(32)))
+    #expect(key == #require(SymmetricKey.fromBytes(someBytes(32))))
+    for index in 0..<32 {
+        var other = someBytes(32)
+        other[index] ^= 128
+        #expect(key != #require(SymmetricKey.fromBytes(other)))
+    }
+}
+
 // The points of low order from https://cr.yp.to/ecdh.html. Each gives a secret that
 // everybody knows.
 @Test(arguments: [
@@ -136,7 +147,7 @@ func aHashOfAnotherProgramIsRead() {
 ])
 func aHashNeedsUsableCosts(_ params: Argon2Params) {
     let refused = match hashPassword("a", params: params) {
-        case .err(.passwordHashError(_)) => true
+        case let .err(.passwordHashError(reason)) => !reason.isEmpty
         case _ => false
     }
     #expect(refused)

@@ -142,7 +142,7 @@ func operatorsAgreeWithTheCheckedCalls() {
     // The operators take a short way for small numbers of one scale.
     let samples = ["0", "0.00", "1", "-1", "19.99", "-19.99", "0.01", "42949672.95", "42949672.96", "-42949672.96",
         "0.0725", "4294967295", "4294967296", "184467440737095516.15", "-184467440737095516.16",
-        "9999999999999999999999999.99", "0.0000000000000000000000000001", "0.1000000000000000000000000000"]
+        "-85899345.92", "9999999999999999999999999.99", "0.0000000000000000000000000001", "0.1000000000000000000000000000"]
     for a in samples {
         for b in samples {
             let x = dec(a)
@@ -210,6 +210,7 @@ func wholeNumbersAtTheEndsOfInt() {
 func zerosGoOnlyAsFarAsNeeded() {
     // 28 digits hold the sum with 20 places, not with the 28 of the left side.
     #expect(f"{dec("-0.0300000000000000000000000000") + dec("39297414.39")}" == "39297414.36000000000000000000")
+    #expect(f"{dec("39297414.39") + dec("-0.0300000000000000000000000000")}" == "39297414.36000000000000000000")
     #expect(f"{dec("0.0000000000000000000000000000") - dec("71279875432")}" == "-71279875432.00000000000000000")
     #expect(dec("0.0000000000000000000000000001").checkedAdd(dec("39297414.39")) == nil)
     // A quotient or a rounded product has the places asked for, or there is none.
@@ -218,7 +219,12 @@ func zerosGoOnlyAsFarAsNeeded() {
     #expect(dec("913276.1288").checkedDiv(by: Decimal(8), scale: 4, rounding: .down) == .some(dec("114159.5161")))
     #expect(Decimal.nearest(to: 1e25, scale: 2) == .some(dec("10000000000000000000000000.00")))
     #expect(Decimal.nearest(to: 1e25, scale: 5) == nil)
-    #expect(Decimal.fromBig(dec("12.50").toBig()) == .some(dec("12.5")))
+    // Zeros stay if all of them fit. A number of `bignum` can have more places, or fewer than none.
+    for (text, expected) in [("12.50", "12.50"), ("1.5e3", "1500"), ("0.50000000000000000000000000000", "0.5"),
+        ("1e-29", ""), ("1e28", ""), ("-7e27", "-7000000000000000000000000000")] {
+        let big = #require(bignum.BigDecimal.parse(text))
+        #expect((Decimal.fromBig(big).map { found in f"{found}" } ?? "") == expected)
+    }
 }
 
 @Test
@@ -255,7 +261,8 @@ func numbersAtTheEndOfTheRange() {
     #expect(most.compare(to: least) == .greater && least.compare(to: most) == .less && (-most).compare(to: least) == .less && dec("9.0").compare(to: dec("9.0000000000000000000000000")) == .equal)
     #expect(least.checkedAdd(most) == nil && least.checkedMultiply(most) == .some(dec("0.9999999999999999999999999999")) && most.checkedMultiply(most) == nil)
     #expect(most.checkedMultiply(dec("0.1")) == .some(dec("999999999999999999999999999.9")) && dec("5000000000000000000000000000").checkedMultiply(dec("0.2")) == .some(dec("1000000000000000000000000000")))
-    #expect(dec("5000000000000000000000000000").checkedAdd(dec("5000000000000000000000000000")) == nil)
+    #expect(dec("5000000000000000000000000000").checkedAdd(dec("5000000000000000000000000000")) == nil && dec("5000000000000000000000000000").checkedMultiply(Decimal(2)) == nil)
+    #expect(dec("999999999999999999999999999.9").checkedAdd(dec("0.2")) == nil && dec("-1.5").abs() == dec("1.5") && dec("1.5").abs() == dec("1.5"))
     #expect(dec("500000000000000000000000000.0").checkedAdd(dec("9500000000000000000000000000")) == nil && dec("999999999999999999999999999.9").checkedAdd(dec("0.1")) == .some(dec("1000000000000000000000000000")))
     #expect(most.round(scale: 0, mode: .halfUp) == most && dec("9.999999999999999999999999999").round(scale: 0, mode: .halfUp) == Decimal(10) && least.round(scale: 0, mode: .ceiling) == Decimal(1) && (-least).round(scale: 27, mode: .floor) == dec("-0.000000000000000000000000001"))
     #expect(Decimal(10).checkedPow(27, scale: 0, rounding: .down) == .some(dec("1000000000000000000000000000")) && Decimal(10).checkedPow(28, scale: 0, rounding: .down) == nil && most.checkedPow(35_000, scale: 0, rounding: .down) == nil)

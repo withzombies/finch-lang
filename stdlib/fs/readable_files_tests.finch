@@ -44,6 +44,25 @@ func threeMethodsAreEnoughForAReadOnlyStore() {
     #expect(texts(shelf, "none", "") == .err(.notFound("none")))
 }
 
+// A store with links, which only says so.
+struct Links { let shelf: Shelf }
+
+impl ReadableFiles for Links {
+    func readBytes(_ path: String) -> Result<[UInt8], FsError> { self.shelf.readBytes(path) }
+    func readDir(_ path: String) -> Result<[DirEntry], FsError> { self.shelf.readDir(path) }
+    func metadata(_ path: String) -> Result<Metadata, FsError> { self.shelf.metadata(path) }
+    func symlinkMetadata(_ path: String) -> Result<Metadata, FsError> {
+        self.shelf.metadata(path).map { info in info.copy(kind: .symlink) }
+    }
+}
+
+@Test
+func aWalkOfAStoreWithLinksStopsAtOne() {
+    let links = Links(shelf: Shelf(files: ["shelf/wren.txt": "trill"]))
+    #expect(links.readDir("shelf").isOk)
+    #expect(texts(links, "shelf", "") == .err(.invalidInput("walk cannot follow a symbolic link")))
+}
+
 func kindOf<T>(_ result: Result<T, FsError>) -> String {
     match result {
         case .ok(_) => "ok"

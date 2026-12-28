@@ -172,12 +172,7 @@ impl FileSystem for OsFs {
     }
 
     func move(from: String, to: String, acrossVolumes: AcrossVolumes = .fail) -> Result<Void, FsError> {
-        let wire = rt_fs_move(from, to, acrossVolumes == .copyThenRemove)
-        if wire.count >= 2 && wire[0] == UInt8(0) && wire[1] == UInt8(10) {
-            let detail = String.fromUtf8(wire.slice(2..<wire.count)) ?? "source cleanup failed"
-            return .err(.sourceCleanupFailed(from, to, detail))
-        }
-        return unwrapWireVoid(wire)
+        decodeMoveWire(rt_fs_move(from, to, acrossVolumes == .copyThenRemove), from: from, to: to)
     }
 
     func rename(from: String, to: String) -> Result<Void, FsError> {
@@ -223,6 +218,15 @@ func unwrapWirePayload(_ wire: [UInt8]) -> Result<[UInt8], FsError> {
 func unwrapWireVoid(_ wire: [UInt8]) -> Result<Void, FsError> {
     let _ = unwrapWirePayload(wire)?
     return .ok(())
+}
+
+// Code 10 has its own case, because the files are in both places then.
+func decodeMoveWire(_ wire: [UInt8], from: String, to: String) -> Result<Void, FsError> {
+    if wire.count >= 2 && wire[0] == UInt8(0) && wire[1] == UInt8(10) {
+        let detail = String.fromUtf8(wire.slice(2..<wire.count)) ?? "source cleanup failed"
+        return .err(.sourceCleanupFailed(from, to, detail))
+    }
+    return unwrapWireVoid(wire)
 }
 
 func unwrapWireString(_ wire: [UInt8]) -> Result<String, FsError> {

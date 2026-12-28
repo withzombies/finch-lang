@@ -198,6 +198,8 @@ fn too_many_digits_and_two_currencies_stop_the_program() {
     let overflow = "import decimal\nfunc main() -> Result<Void, DecimalError> {\n    \
         let most = Decimal.parse(\"9999999999999999999999999999\")?\n    \
         print(f\"{most + Decimal(1)}\")\n    return .ok(())\n}\n";
+    let zeros = "import decimal\nfunc main() {\n    \
+        print(f\"{Decimal(12).round(scale: 27, mode: .down)}\")\n}\n";
     let currencies = "import decimal\nimport money\nfunc main() {\n    \
         let euros = money.Money(Decimal(1), money.Currency.eur)\n    \
         print(f\"{euros + money.Money(Decimal(1), money.Currency.usd)}\")\n}\n";
@@ -206,6 +208,7 @@ fn too_many_digits_and_two_currencies_stop_the_program() {
         print(euros < money.Money(Decimal(2), money.Currency.usd))\n}\n";
     for (source, place) in [
         (overflow, "stdlib/decimal/arithmetic.finch"),
+        (zeros, "stdlib/decimal/arithmetic.finch"),
         (currencies, "stdlib/money/money.finch"),
         (order, "stdlib/money/money.finch"),
     ] {
