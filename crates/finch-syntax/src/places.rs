@@ -77,6 +77,9 @@ pub struct Place {
     pub text: String,
     /// The place around it. Nothing comes here before it comes there.
     pub parent: Option<u32>,
+    /// The place whose source holds this one. It differs from `parent` where a
+    /// right side has to run first: `if a && b` is not in the source of `b`.
+    pub around: Option<u32>,
     /// What decides whether something comes here. All branches of one decision
     /// have the same number, and no other place has it.
     pub decision: u32,

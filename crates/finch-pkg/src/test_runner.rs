@@ -56,6 +56,9 @@ pub fn run_workspace_tests(
             println!();
         }
         print!("{}", coverage::list(&packages, coverage, total.failed()));
+        if let Some(path) = &coverage.lcov {
+            coverage::write_lcov(&packages, ws, &coverage.cwd.join(path))?;
+        }
         is_ok &= !coverage.deny_untested || coverage::is_complete(&packages);
     }
     Ok(is_ok)

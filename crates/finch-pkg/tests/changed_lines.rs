@@ -205,7 +205,11 @@ fn a_comparison_that_is_not_possible_is_an_error_before_the_tests_run() {
 #[test]
 fn an_option_without_coverage_names_what_is_missing() {
     let app = package(&[("src/lib.finch", OLD)]);
-    for option in [&["--changed", "main"][..], &["--deny-untested"]] {
+    for option in [
+        &["--changed", "main"][..],
+        &["--deny-untested"],
+        &["--lcov", "a.info"],
+    ] {
         let ran = finch(app.path(), "test", option);
         assert_ne!(ran.code, Some(0));
         let expected = format!("`{}` needs `--coverage`", option[0]);

@@ -617,7 +617,7 @@ while nobody checks its result.
   each file.
 - `finch test --coverage --changed main --deny-untested` looks only at lines that differ from a
   branch, committed or not, and fails if a test is missing there. `finch mutate --changed main`
-  compares in the same way.
+  compares in the same way. `--lcov target/coverage.info` also writes a file for editors.
 - For code that is not worth a test, write `// finch-coverage: allow(untested)` with a reason
   above the line.
 

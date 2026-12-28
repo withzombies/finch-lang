@@ -550,3 +550,69 @@ func anySize(draw: testing.Draw) { #expect(size(draw.int(in: 0...99)) > 0) }
     let all = "app: tests reach all of 3 places\n";
     assert_eq!(list(&ran), all, "{}{}", ran.out, ran.err);
 }
+
+#[test]
+fn an_lcov_file_has_the_tests_of_each_line_function_and_branch() {
+    let code = "pub func size(_ a: Int) -> Int {
+    if a > 9 && a < 99 {
+        return 1
+    }
+    let b = a
+    return b
+}
+
+pub func size(of a: Int) -> Int {
+    return if a > 1 { 2 } else { 3 }
+}
+
+@Test
+func one() { #expect(size(1) == 1) }
+
+@Test
+func two() { #expect(size(100) == 100) }
+"
+    .replace("size(1) == 1", "size(1) == 1 && size(1) == 1");
+    let app = package(&[("src/lib.finch", &code)]);
+    let ran = finch(app.path(), &["--coverage", "--lcov", "out/app.info"]);
+    assert_eq!(ran.code, Some(0), "{}{}", ran.out, ran.err);
+    let written = app.path().join("out/app.info");
+    assert_eq!(
+        std::fs::read_to_string(&written).unwrap(),
+        "TN:
+SF:src/lib.finch
+FN:1,func size
+FN:9,func size in line 9
+FNDA:2,func size
+FNDA:0,func size in line 9
+FNF:2
+FNH:1
+BRDA:2,2,0,1
+BRDA:2,3,0,0
+BRDA:2,3,1,2
+BRDA:10,5,0,-
+BRDA:10,5,1,-
+BRF:5
+BRH:2
+DA:1,2
+DA:2,2
+DA:3,0
+DA:5,2
+DA:6,2
+DA:9,0
+DA:10,0
+LF:7
+LH:4
+end_of_record
+"
+    );
+    // The program itself, where a machine has it.
+    let mut lcov = std::process::Command::new("lcov");
+    if let Ok(read) = lcov.arg("--summary").arg(&written).output() {
+        let text = String::from_utf8_lossy(&read.stdout).into_owned();
+        let error = String::from_utf8_lossy(&read.stderr);
+        assert!(read.status.success(), "{text}{error}");
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains("(4 of 7 lines)"), "{text}");
+        assert!(text.contains("(1 of 2 functions)"), "{text}");
+    }
+}

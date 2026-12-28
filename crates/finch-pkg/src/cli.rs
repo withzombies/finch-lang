@@ -122,6 +122,8 @@ pub struct TestArgs {
     pub changed: Option<String>,
     /// Fail if there is such code.
     pub deny_untested: bool,
+    /// Also write an LCOV file.
+    pub lcov: Option<PathBuf>,
 }
 
 /// `finch fmt [--check] [-p <pkg>] [--workspace] [--manifest-path <path>] [paths...]`
@@ -318,7 +320,7 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("check") => "Usage: finch check [-p <pkg>] [--workspace] [--release] [--target <name>] [--offline] [--manifest-path <path>]\n\nType-check Finch packages and workspace members without linking.\n".to_string(),
         Some("build") => "Usage: finch build [-p <pkg>] [--workspace] [--bin <name>] [--bins] [--lib] [--release] [--target <name>] [--offline] [--manifest-path <path>] [-v|--verbose]\n\nCompile shared Finch libraries (`deps/lib<pkg>.a` + `.meta`) and executables (`target/{debug,release}/<bin>`).\n".to_string(),
         Some("run") => "Usage: finch run [-p <pkg>] [--bin <name>] [--release] [--target <name>] [--offline] [--manifest-path <path>] [-- <args...>]\n\nBuild and execute a Finch binary target.\n".to_string(),
-        Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--target <name>] [--lib] [--test <name>] [--jobs <count>] [--repeat <count>] [--tries <count>] [--seed <number>] [--deny-skips] [--coverage [--changed <branch>] [--deny-untested]] [--release] [--offline] [--manifest-path <path>] [-v|--verbose] [names...]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites. Give parts of names, such as `parses` or `rows[2]`, to run only those tests. A suite that did not change since the last run is not compiled again, and -v names it.\n\nEach test case runs in a process of its own, with a temporary folder of its own and a limit of 60 seconds unless it names another one. Up to one case for each core runs at a time, or as many as --jobs says. With --repeat each case runs that often and fails if one run does. A test that takes a `testing.Draw` runs 1,000 times with other values. They are the same in each run, unless --seed names another number, and --tries makes more or fewer tries. A test that skips itself with `testing.skip` counts as a success unless you pass --deny-skips.\n\n  --coverage       After the tests, list the code of the package that none of them came to. Write `// finch-coverage: allow(untested)` above code that needs no test. With -v each file shows its share\n  --changed        Only lines that differ from this branch, committed or not\n  --deny-untested  Exit 1 if the list has an entry\n".to_string(),
+        Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--target <name>] [--lib] [--test <name>] [--jobs <count>] [--repeat <count>] [--tries <count>] [--seed <number>] [--deny-skips] [--coverage [--changed <branch>] [--deny-untested] [--lcov <path>]] [--release] [--offline] [--manifest-path <path>] [-v|--verbose] [names...]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites. Give parts of names, such as `parses` or `rows[2]`, to run only those tests. A suite that did not change since the last run is not compiled again, and -v names it.\n\nEach test case runs in a process of its own, with a temporary folder of its own and a limit of 60 seconds unless it names another one. Up to one case for each core runs at a time, or as many as --jobs says. With --repeat each case runs that often and fails if one run does. A test that takes a `testing.Draw` runs 1,000 times with other values. They are the same in each run, unless --seed names another number, and --tries makes more or fewer tries. A test that skips itself with `testing.skip` counts as a success unless you pass --deny-skips.\n\n  --coverage       After the tests, list the code of the package that none of them came to. Write `// finch-coverage: allow(untested)` above code that needs no test. With -v each file shows its share\n  --changed        Only lines that differ from this branch, committed or not\n  --deny-untested  Exit 1 if the list has an entry\n  --lcov           Also write an LCOV file for an editor or a website\n".to_string(),
         Some("mutate") => mutate::args::help(),
         Some("interpret") => finchc::interpret::help("finch"),
         Some("doctest") => finchc::doctest::command::help("finch"),
@@ -514,6 +516,7 @@ fn parse_test(args: &[String]) -> Parsed<TestArgs> {
             "-v" | "--verbose" => out.verbose = true,
             _ if args.test_run(&mut out.run)? => {}
             _ if let Some(v) = args.value(&["-p", "--package"])? => out.package = Some(v),
+            _ if let Some(v) = args.value(&["--lcov"])? => out.lcov = Some(v.into()),
             _ if let Some(v) = args.value(&["--changed"])? => out.changed = Some(v),
             _ if let Some(v) = args.value(&["--test"])? => out.test = Some(v),
             _ if let Some(v) = args.value(&["--filter"])? => out.filters.push(v),
@@ -530,6 +533,9 @@ fn parse_test(args: &[String]) -> Parsed<TestArgs> {
         // Without the list these would do nothing, and nobody would see that.
         if out.changed.is_some() {
             return Err(ArgError::Conflict("`--changed` needs `--coverage`"));
+        }
+        if out.lcov.is_some() {
+            return Err(ArgError::Conflict("`--lcov` needs `--coverage`"));
         }
         if out.deny_untested {
             return Err(ArgError::Conflict("`--deny-untested` needs `--coverage`"));

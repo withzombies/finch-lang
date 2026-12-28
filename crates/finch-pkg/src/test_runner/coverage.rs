@@ -3,9 +3,11 @@
 //! The test programs note each place once in every process. Here is one number for
 //! each place: how many tests came to it.
 
+mod lcov;
 mod list;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use finch_diagnostics::lines::FileLines;
@@ -13,6 +15,7 @@ use finch_diagnostics::{DiagnosticBag, SourceMap};
 use finch_sema::target_env_for;
 use finch_syntax::parse_with_target;
 use finch_syntax::places::{self, FilePlaces, Place, PlaceKind};
+use finchc::DriverError;
 use finchc::live::ScopedDir;
 use finchc::testing::Tally;
 
@@ -29,6 +32,8 @@ pub struct CoverageOptions {
     /// Only the lines that differ from this branch.
     pub changed: Option<String>,
     pub deny_untested: bool,
+    /// Also write an LCOV file.
+    pub lcov: Option<PathBuf>,
     /// Also show the share of each file.
     pub shares: bool,
 }
@@ -177,6 +182,24 @@ pub(super) fn is_complete(packages: &[PackageCoverage]) -> bool {
 pub fn list(packages: &[PackageCoverage], options: &CoverageOptions, failed: usize) -> String {
     let paths = Paths::new(&options.cwd);
     list::text(packages, &paths, options.shares, failed)
+}
+
+/// Write the LCOV file for `packages`. A single package has paths from its own
+/// folder on, and several have them from the folder of the workspace.
+pub(super) fn write_lcov(
+    packages: &[PackageCoverage],
+    ws: &Workspace,
+    path: &Path,
+) -> Result<(), BuildError> {
+    let root = match packages {
+        [only] => &ws.package(&only.name)?.manifest_dir,
+        _ => &ws.root_dir,
+    };
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder).map_err(DriverError::io("create the folder of", path))?;
+    }
+    fs::write(path, lcov::text(packages, root)).map_err(DriverError::io("write", path))?;
+    Ok(())
 }
 
 /// Run the tests of a folder without a manifest, such as a module of the library.

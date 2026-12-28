@@ -22,7 +22,6 @@ pub(super) fn walk(
         source,
         is_allowed,
         places: Vec::new(),
-        around: Vec::new(),
         rights: HashMap::new(),
         lines: Vec::new(),
         anchors: Vec::new(),
@@ -51,8 +50,6 @@ struct Walker<'a> {
     source: &'a Source,
     is_allowed: &'a dyn Fn(Span) -> bool,
     places: Vec<Place>,
-    /// The place whose source holds that of each place.
-    around: Vec<Option<u32>>,
     /// The lines with code of each place.
     lines: Vec<BTreeSet<u32>>,
     /// The place of the right side of each operator that may skip it.
@@ -194,6 +191,7 @@ impl Walker<'_> {
             kind,
             text: self.text(decision.text),
             parent: decision.after.or(parent),
+            around: parent,
             decision: decision.number,
             decided: match kind {
                 PlaceKind::Closure | PlaceKind::Rest => (start, start),
@@ -204,7 +202,6 @@ impl Walker<'_> {
             lines: Vec::new(),
             is_allowed: (self.is_allowed)(decision.span),
         });
-        self.around.push(parent);
         self.lines.push(BTreeSet::new());
         number
     }
@@ -414,7 +411,7 @@ impl Walker<'_> {
             {
                 (place.first, place.last) = (*first, *last);
             }
-            if let Some(parent) = self.around[number] {
+            if let Some(parent) = place.around {
                 whole[parent as usize].extend(lines);
             }
         }

@@ -129,7 +129,19 @@ repository without a commit, an unknown name and a branch without a common
 commit each have an error of their own, before the first test runs. In a job
 that clones with `--depth 1`, fetch the branch first and enough of its history.
 
-`--changed` and `--deny-untested` need `--coverage` and say so.
+`--changed`, `--deny-untested` and `--lcov` need `--coverage` and say so.
+
+## In an editor or on a website
+
+```sh
+finch test --coverage --lcov target/coverage.info
+```
+
+LCOV is the format that most editors and services read. The file has each line,
+function and branch of the package. In the field for how often a line ran it has
+the number of tests that came there, because Finch does not count runs. The paths begin at
+the folder of the package. For several packages they begin at the folder of the workspace.
+`--changed` does not make the file smaller.
 
 ## What is counted
 
