@@ -1065,16 +1065,14 @@ pub fn proof_type_facts_send_enum_conjunction_of_cases() {
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_type_facts_conditional_send_substitution_sound() {
     let arg_is_send = any_bool();
-    let other_field_send = any_bool();
-    let condition = if other_field_send {
-        SendCondition::if_arguments(vec![0])
-    } else {
-        SendCondition::Never
-    };
     // `Ty` drops itself recursively, which the proof does not need to follow.
     let args = std::mem::ManuallyDrop::new([Ty::Bool]);
-    let concrete_send = condition.holds_for(&*args, |_| arg_is_send);
-    kani_assert(concrete_send == (other_field_send && arg_is_send));
+    // Two values, not one that is chosen by a symbolic flag: the list of the
+    // second would then have a symbolic length and address.
+    let stores_argument = std::mem::ManuallyDrop::new(SendCondition::if_arguments(vec![0]));
+    kani_assert(stores_argument.holds_for(&*args, |_| arg_is_send) == arg_is_send);
+    // Another field is private, whatever the argument is.
+    kani_assert(!SendCondition::Never.holds_for(&*args, |_| arg_is_send));
 }
 
 // ============================================================================
