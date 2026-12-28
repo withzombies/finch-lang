@@ -350,3 +350,13 @@ func deadlineUsesEarliestTimeAndSkipsExpiredWork() {
     #expect(result == .ok(1))
     #expect(remainingTime() == nil)
 }
+
+// A sleep takes at least its time. The upper bound is wide, for a computer with much
+// to do, and still far from a mistake in the unit.
+@Test
+func elapsedCountsMilliseconds() {
+    let first = time.elapsed()
+    tasks.sleep(time.Duration.milliseconds(30))
+    let took = time.elapsed().subtractingClamped(first).asMilliseconds()
+    #expect(took >= 29 && took < 30_000)
+}
