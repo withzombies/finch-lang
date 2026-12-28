@@ -201,6 +201,35 @@ func myParameterWithoutADescription() {
     }
 }
 
+/// Without DEPRECATE_EOF a packet of its own ends the definitions. If a row were taken for it, the
+/// program would miss that row and not know it.
+// https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_com_query_response_text_resultset.html
+@Test
+func myDefinitionsEndWithAnEofPacket() {
+    let eof = { (seq: Int) -> [UInt8] in myPacket(seq, [254, 0, 0, 2, 0]) }
+    let row = { (seq: Int, n: Int) -> [UInt8] in myPacket(seq, writtenCell(f"{n}".utf8.toArray())) }
+    let binary = { (seq: Int, n: Int) -> [UInt8] in myPacket(seq, [0, 0, UInt8(n), 0, 0, 0, 0, 0, 0, 0]) }
+    let head = myPacket(1, [1]).appending(contentsOf: myPacket(2, myBuildColDef("n", colType: MYSQL_TYPE_LONGLONG)))
+    let error = sql.SqlError.protocolError("mysql column definitions without an end")
+    let query = { (reply: [UInt8]) -> (Result<[[sql.SqlValue]], sql.SqlError>, Bool) in
+        onReplies([reply], deprecateEof: false) { db in
+            (db.query("SELECT n", params: []).map { result in result.rows.map { row in row.values } }, db.isClosed())
+        }.0
+    }
+    #expect(query(myJoined([head, eof(3), row(4, 7), row(5, 8), eof(6)])) == (.ok([[.int(7)], [.int(8)]]), false))
+    #expect(query(myJoined([head, row(3, 7), row(4, 8), eof(5)])) == (.err(error), true))
+
+    let count = myPacket(1, [0, 9, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+    let column = myPacket(2, myBuildColDef("n", colType: MYSQL_TYPE_LONGLONG))
+    let ask = { (prepared: [UInt8], reply: [UInt8]) -> (Result<[Int], sql.SqlError>, Bool) in
+        onReplies([prepared, reply, []], deprecateEof: false) { db in (db.withRows("SELECT n", params: []) { rows in myNumbers(rows) }, db.isClosed()) }.0
+    }
+    let good = myJoined([count, column, eof(3)])
+    #expect(ask(good, myJoined([head, eof(3), binary(4, 7), binary(5, 8), eof(6)])) == (.ok([7, 8]), false))
+    #expect(ask(good, myJoined([head, binary(3, 7), binary(4, 8), eof(5)])) == (.err(error), true))
+    #expect(ask(myJoined([count, column, myPacket(3, myBuildColDef("m", colType: MYSQL_TYPE_LONGLONG))]), []) == (.err(error), true))
+}
+
 @Test
 func myServerCountsOtherParameters() {
     let two = myPacket(1, [0, 9, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0])

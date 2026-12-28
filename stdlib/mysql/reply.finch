@@ -57,10 +57,15 @@ impl MySqlWire {
         if count == 0 || count > MYSQL_COLUMN_LIMIT { return .err(.protocolError(f"mysql result has {count} columns")) }
         var definitions: [MySqlColDef] = []
         for _ in 0..<count { definitions = definitions.appending(parseColumnDef41(self.readResultPacket()?)?) }
-        if !self.deprecateEof {
-            _ = self.readResultPacket()?
-        }
+        if !self.deprecateEof { self.readDefinitionsEnd()? }
         return .ok(.answer(.columns(definitions)))
+    }
+
+    // The packet that ends the definitions for a server without DEPRECATE_EOF. A server that leaves
+    // it out sends the first row here, and nobody would see that the row is missing.
+    func readDefinitionsEnd() -> Result<Void, sql.SqlError> {
+        if isEofPacket(self.readResultPacket()?, okLayout: false) { return .ok(()) }
+        return .err(.protocolError("mysql column definitions without an end"))
     }
 
     func readQueryResult(

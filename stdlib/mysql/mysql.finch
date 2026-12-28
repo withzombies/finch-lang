@@ -258,7 +258,7 @@ impl MySqlWire {
             // A definition starts with 3. Some servers count more of them than they send.
             var seen = 0
             while seen < count && !isEofPacket(self.readResultPacket()?, okLayout: false) { seen += 1 }
-            if seen == count && !self.deprecateEof { _ = self.readResultPacket()? }
+            if seen == count && !self.deprecateEof { self.readDefinitionsEnd()? }
         }
         // The server would read a wrong count of values as garbage.
         if numParams == boundParams.count { return .ok(.answer(stmtId)) }
