@@ -236,3 +236,24 @@ func powersAreRoundedOnce() {
     #expect(dec("-1").pow(34999, scale: 0, rounding: .down) == Decimal(-1))
     #expect(f"{dec("1.000000000000000000000000001").pow(35000, scale: 27, rounding: .halfEven)}" == "1.000000000000000000000035000")
 }
+
+@Test
+func eachErrorOfADecimalHasItsText() {
+    let errors: [DecimalError] = [.invalidSyntax("1\n"), .tooManyDigits("12")]
+    #expect(errors.map { error in f"{error}" } == ["invalid decimal number \"1\\n\"", "\"12\" has more than 28 digits"])
+    #expect(Decimal.one() == Decimal(1) && dec("0.00").isZero() && !dec("0.01").isZero() && !dec("4294967296").isZero() && !dec("18446744073709551616").isZero())
+}
+
+/// 28 digits need 94 bits, so a sum or a product can leave that range on the way.
+@Test
+func numbersAtTheEndOfTheRange() {
+    let (most, least) = (dec("9999999999999999999999999999"), dec("0.0000000000000000000000000001"))
+    #expect(most.compare(to: least) == .greater && least.compare(to: most) == .less && (-most).compare(to: least) == .less && dec("9.0").compare(to: dec("9.0000000000000000000000000")) == .equal)
+    #expect(least.checkedAdd(most) == nil && least.checkedMultiply(most) == .some(dec("0.9999999999999999999999999999")) && most.checkedMultiply(most) == nil)
+    #expect(most.checkedMultiply(dec("0.1")) == .some(dec("999999999999999999999999999.9")) && dec("5000000000000000000000000000").checkedMultiply(dec("0.2")) == .some(dec("1000000000000000000000000000")))
+    #expect(dec("5000000000000000000000000000").checkedAdd(dec("5000000000000000000000000000")) == nil)
+    #expect(dec("500000000000000000000000000.0").checkedAdd(dec("9500000000000000000000000000")) == nil && dec("999999999999999999999999999.9").checkedAdd(dec("0.1")) == .some(dec("1000000000000000000000000000")))
+    #expect(most.round(scale: 0, mode: .halfUp) == most && dec("9.999999999999999999999999999").round(scale: 0, mode: .halfUp) == Decimal(10) && least.round(scale: 0, mode: .ceiling) == Decimal(1) && (-least).round(scale: 27, mode: .floor) == dec("-0.000000000000000000000000001"))
+    #expect(Decimal(10).checkedPow(27, scale: 0, rounding: .down) == .some(dec("1000000000000000000000000000")) && Decimal(10).checkedPow(28, scale: 0, rounding: .down) == nil && most.checkedPow(35_000, scale: 0, rounding: .down) == nil)
+    #expect(dec("0.5").checkedPow(35_000, scale: 28, rounding: .ceiling) == .some(least) && dec("1.000000000000000000000000001").checkedPow(35_000, scale: 27, rounding: .halfEven) == .some(dec("1.000000000000000000000035000")))
+}

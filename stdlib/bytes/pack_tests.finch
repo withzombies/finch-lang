@@ -278,3 +278,36 @@ func formatDiagnosticsPointToTheOffendingByte() {
     #expect(pack("9223372036854775807Bx", []) == .err(.invalidFormat("size overflow", 20)))
     #expect(unpack("9223372036854775807B0s", []) == .err(.invalidFormat("value count overflow", 21)))
 }
+
+/// A short or negative request changes nothing, so the reader can be used again.
+@Test
+func aRequestPastTheEndLeavesTheReader() {
+    let reader = ByteReader.fromBytes([1, 2, 3])
+    #expect(reader.skip(1).isOk && reader.count() == 3 && reader.remaining() == 2)
+    #expect(reader.skip(-1) == .err(.invalidSeek(0)) && reader.skip(3) == .err(.unexpectedEof(3, 2)) && reader.skip(Int.max) == .err(.unexpectedEof(Int.max, 2)) && reader.skip(Int.min) == .err(.invalidSeek(Int.min + 1)))
+    #expect(reader.readExact(-1) == .err(.invalidSeek(-1)) && reader.readExact(3) == .err(.unexpectedEof(3, 2)) && reader.seek(4) == .err(.invalidSeek(4)) && reader.seek(-1) == .err(.invalidSeek(-1)))
+    #expect(reader.readU32BE() == .err(.unexpectedEof(4, 2)) && reader.readI32LE() == .err(.unexpectedEof(4, 2)) && reader.readU64BE() == .err(.unexpectedEof(8, 2)) && reader.readF64LE().isErr)
+    #expect(reader.position() == 1 && reader.readU16BE() == .ok(0x0203) && reader.readU8() == .err(.unexpectedEof(1, 0)) && reader.readU16LE() == .err(.unexpectedEof(2, 0)) && reader.readI8().isErr && reader.isAtEnd())
+}
+
+/// The example of https://www.rfc-editor.org/rfc/rfc6455#section-5.7
+@Test
+func aKeyIsRepeated() {
+    #expect(xor([0x48, 0x65, 0x6c, 0x6c, 0x6f], repeating: [0x37, 0xfa, 0x21, 0x3d]) == [0x7f, 0x9f, 0x4d, 0x51, 0x58])
+    #expect(xor([1, 2], repeating: []) == [1, 2] && xor([], repeating: [1]) == [] && xor([1, 2], repeating: [1, 2, 3]) == [0, 0])
+}
+
+@Test
+func aWriterFillsUpToAMultiple() {
+    let writer = ByteWriter.empty()
+    writer.padTo(4)
+    writer.writeF32BE(endian.Float32.fromFloat64(1.5))
+    writer.writeF32LE(endian.Float32.fromFloat64(1.5))
+    writer.writeF32(endian.Float32.fromFloat64(-2.0), endian: .big)
+    #expect(writer.toBytes() == [0x3f, 0xc0, 0, 0, 0, 0, 0xc0, 0x3f, 0xc0, 0, 0, 0])
+    writer.padTo(5, with: 7)
+    writer.padTo(5, with: 8)
+    for none in [1, 0, -4, Int.min] { writer.padTo(none) }
+    #expect(writer.toBytes().dropFirst(12) == [7, 7, 7])
+    #expect(pack("??", [.bool(true), .bool(false)]) == .ok([1, 0]) && unpack("??", [2, 0]) == .ok([.bool(true), .bool(false)]))
+}

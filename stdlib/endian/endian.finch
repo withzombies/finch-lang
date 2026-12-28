@@ -283,3 +283,33 @@ func boundsApplyToTheWholeWord(_ at: Int, _ fits: Bool) {
     }
     #expect(frame[1] == UInt8(1))
 }
+
+/// Each width in both orders, with the bytes that `struct.pack` of CPython writes.
+@Test
+func everyWidthHasItsBytes() {
+    let front: [UInt8] = [9]
+    let u16s: [(Endian, [UInt8])] = [(.big, [1, 2]), (.little, [2, 1])]
+    for (order, bytes) in u16s {
+        #expect(encodeU16(0x0102, order: order) == bytes && appendU16(0x0102, to: front, order: order) == front + bytes && readU16(bytes, at: 0, order: order) == .some(0x0102))
+        #expect(encodeI16(0x0102, order: order) == bytes && appendI16(-2, to: front, order: order) == front + encodeU16(0xfffe, order: order) && readI16(encodeI16(-2, order: order), at: 0, order: order) == .some(-2))
+    }
+    let u32s: [(Endian, [UInt8])] = [(.big, [1, 2, 3, 0xfe]), (.little, [0xfe, 3, 2, 1])]
+    for (order, bytes) in u32s {
+        #expect(encodeU32(0x010203fe, order: order) == bytes && appendU32(0x010203fe, to: front, order: order) == front + bytes && encodeI32(0x010203fe, order: order) == bytes)
+        #expect(appendI32(Int32.min, to: front, order: order) == front + encodeU32(0x80000000, order: order))
+        let half = Float32.fromBits(0x010203fe)
+        #expect(appendF32(half, to: front, order: order) == front + bytes && writeF32(half, into: front + [0, 0, 0, 0], at: 1, order: order) == .some(front + bytes) && writeF32(half, into: bytes, at: 1, order: order) == nil)
+    }
+    let u64s: [(Endian, [UInt8])] = [(.big, [0x3f, 0xf8, 0, 0, 0, 0, 0, 1]), (.little, [1, 0, 0, 0, 0, 0, 0xf8, 0x3f])]
+    let value = Float64.fromBits(0x3ff8000000000001)
+    for (order, bytes) in u64s {
+        #expect(encodeU64(0x3ff8000000000001, order: order) == bytes && appendU64(0x3ff8000000000001, to: front, order: order) == front + bytes && encodeI64(0x3ff8000000000001, order: order) == bytes)
+        #expect(appendI64(-1, to: front, order: order) == front + encodeU64(UInt64.max, order: order))
+        #expect(encodeF64(value, order: order) == bytes && appendF64(value, to: front, order: order) == front + bytes && readF64(front + bytes, at: 1, order: order) == .some(value))
+        #expect(writeF64(value, into: [0, 0, 0, 0, 0, 0, 0, 0], at: 0, order: order) == .some(bytes) && writeF64(value, into: bytes, at: 1, order: order) == nil)
+    }
+    for at in [-1, 1, Int.max, Int.min] {
+        #expect(readU16([1, 2], at: at, order: .big) == nil && readI16([1, 2], at: at, order: .big) == nil && readI32([1, 2, 3, 4], at: at, order: .big) == nil && readI64([1, 2, 3, 4, 5, 6, 7, 8], at: at, order: .big) == nil)
+        #expect(readF32([1, 2, 3, 4], at: at, order: .big) == nil && readF64([1, 2, 3, 4, 5, 6, 7, 8], at: at, order: .big) == nil)
+    }
+}

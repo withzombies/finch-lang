@@ -510,3 +510,25 @@ func equalValuesAndMissingFieldsKeepTheirOwnKeys() {
     let absent: Result<CodecSettings, JsonError> = json.decode(#"{"port":1,"label":null,"other":true}"#)
     #expect(absent == .err(.unknownKey("other")))
 }
+
+struct AllKinds: Encode, Decode, Equatable, Debug {
+    let isOn: Bool
+    let text: String
+    let count: Int
+    let note: String?
+}
+
+/// Each kind of value is refused where another one belongs.
+@Test
+func aValueOfAnotherKindIsRefused() {
+    let good: [String: CodecValue] = ["isOn": .boolean(false), "text": .string("a"), "count": .integer(1), "note": .null]
+    let read = { (key: String, value: CodecValue) -> Result<AllKinds, DecodeError> in
+        AllKinds.decode(from: MemoryReader(value: .record(good.inserting(value, forKey: key))))
+    }
+    #expect(read("note", .string("b")) == .ok(AllKinds(isOn: false, text: "a", count: 1, note: .some("b"))) && read("note", .null) == .ok(AllKinds(isOn: false, text: "a", count: 1, note: nil)))
+    #expect(read("isOn", .integer(1)) == .err(.invalidValue("Bool")) && read("text", .null) == .err(.invalidValue("String")) && read("count", .string("1")) == .err(.invalidValue("Int")) && read("note", .integer(1)) == .err(.invalidValue("String")))
+    #expect(AllKinds.decode(from: MemoryReader(value: .null)) == .err(.invalidValue("AllKinds")) && AllKinds.decode(from: MemoryReader(value: .record([:]))) == .err(.missingKey("isOn")))
+    #expect(MemoryRecordReader(fields: good).keys().sorted() == ["count", "isOn", "note", "text"])
+    #expect(encodeWithJsonWriter(AllKinds(isOn: true, text: "\"", count: -1, note: nil)) == .ok(#"{"isOn":true,"text":"\"","count":-1,"note":null}"#))
+    #expect(encodeWithTinyWriter(AllKinds(isOn: true, text: "", count: 1, note: nil)).isErr)
+}
