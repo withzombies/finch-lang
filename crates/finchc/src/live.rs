@@ -294,20 +294,36 @@ pub(crate) fn keep_first(received: &AtomicI32, signal: i32) {
     let _ = received.compare_exchange(0, signal, Ordering::Relaxed, Ordering::Relaxed);
 }
 
+/// What a signal does to this program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Note,
+    Ignore,
+    Default,
+}
+
 /// Note `signal` from now on, unless this program was started to ignore it, as
 /// `nohup` does. A program that this one starts gets the default action back.
-fn handle(signal: Signal) -> io::Result<()> {
-    let action = |handler| SigAction::new(handler, SaFlags::SA_RESTART, SigSet::empty());
-    // SAFETY: `note` only stores one atomic number, which is safe at any time.
-    // The second call puts back the action that the system returned.
-    // KANI: proof_a_signal_is_noted_once
-    unsafe {
-        let before = sigaction(signal, &action(SigHandler::Handler(note)))?;
-        if matches!(before.handler(), SigHandler::SigIgn) {
-            sigaction(signal, &before)?;
-        }
+pub(crate) fn handle(signal: Signal) -> nix::Result<()> {
+    if answer(signal, Answer::Note)? {
+        answer(signal, Answer::Ignore)?;
     }
     Ok(())
+}
+
+/// Set what `signal` does, and say whether it was ignored before.
+pub(crate) fn answer(signal: Signal, answer: Answer) -> nix::Result<bool> {
+    let handler = match answer {
+        Answer::Note => SigHandler::Handler(note),
+        Answer::Ignore => SigHandler::SigIgn,
+        Answer::Default => SigHandler::SigDfl,
+    };
+    let action = SigAction::new(handler, SaFlags::SA_RESTART, SigSet::empty());
+    // SAFETY: `note` only stores one atomic number, which is safe at any time.
+    // The other two answers run no code of this program.
+    // KANI: proof_an_ignored_signal_stays_ignored
+    let before = unsafe { sigaction(signal, &action) }?;
+    Ok(matches!(before.handler(), SigHandler::SigIgn))
 }
 
 fn watch_over() {
@@ -343,10 +359,7 @@ fn end_by(mut live: MutexGuard<'static, Live>, signal: Signal) -> ! {
     for folder in &live.folders {
         remove(folder);
     }
-    let action = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
-    // SAFETY: The default action runs no code of this program.
-    // KANI: proof_a_signal_is_noted_once
-    if unsafe { sigaction(signal, &action) }.is_ok() {
+    if answer(signal, Answer::Default).is_ok() {
         let _ = raise(signal);
     }
     std::process::exit(128 + signal as i32)

@@ -430,6 +430,67 @@ fn proof_a_signal_is_noted_once() {
     kani::cover!(first == 0 && second > 0, "the only signal");
 }
 
+/// Only under Kani: a test would change what a signal does to the tests.
+#[cfg(kani)]
+mod signals {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal};
+
+    use crate::live::{Answer, answer, handle};
+
+    /// What the system does with the signal.
+    static ACTION: AtomicU8 = AtomicU8::new(DEFAULT);
+    const DEFAULT: u8 = 0;
+    const IGNORED: u8 = 1;
+    const HANDLED: u8 = 2;
+
+    fn no_signals() -> SigSet {
+        // SAFETY: A set of signals is plain bits. No bit set means no signal.
+        unsafe { std::mem::zeroed() }
+    }
+
+    extern "C" fn other(_: i32) {}
+
+    /// Keeps the new action and returns the one before, as the system does.
+    unsafe fn system(_: Signal, new: &SigAction) -> nix::Result<SigAction> {
+        let new = match new.handler() {
+            SigHandler::SigDfl => DEFAULT,
+            SigHandler::SigIgn => IGNORED,
+            _ => HANDLED,
+        };
+        let before = match ACTION.swap(new, Ordering::Relaxed) {
+            DEFAULT => SigHandler::SigDfl,
+            IGNORED => SigHandler::SigIgn,
+            _ => SigHandler::Handler(other),
+        };
+        Ok(SigAction::new(before, SaFlags::empty(), no_signals()))
+    }
+
+    #[kani::proof]
+    #[kani::stub(nix::sys::signal::sigaction, system)]
+    #[kani::stub(nix::sys::signal::SigSet::empty, no_signals)]
+    fn proof_an_ignored_signal_stays_ignored() {
+        let before: u8 = kani::any();
+        kani::assume(before <= HANDLED);
+        ACTION.store(before, Ordering::Relaxed);
+        assert!(handle(Signal::SIGHUP).is_ok());
+        let wanted = if before == IGNORED { IGNORED } else { HANDLED };
+        assert!(
+            ACTION.load(Ordering::Relaxed) == wanted,
+            "a signal stays ignored, and any other is noted"
+        );
+        kani::cover!(before == IGNORED, "started with nohup");
+        kani::cover!(before == DEFAULT, "started as usual");
+        // The end of the program, where the signal has to do its work.
+        assert!(answer(Signal::SIGHUP, Answer::Default) == Ok(before == IGNORED));
+        assert!(
+            ACTION.load(Ordering::Relaxed) == DEFAULT,
+            "the signal ends the program"
+        );
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::panic)]
 mod tests {

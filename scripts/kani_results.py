@@ -11,6 +11,7 @@ REQUIRED = {
         "doctest::fence::proof_fence_pair": 3,
         "doctest::fence::proof_fence_end": 5,
         "kani_proofs::proof_a_signal_is_noted_once": 2,
+        "kani_proofs::signals::proof_an_ignored_signal_stays_ignored": 2,
     },
     "finch-diagnostics": {
         "kani_proofs::proof_span_new_len_and_merge_invariants": 4,

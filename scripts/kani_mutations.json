@@ -5141,5 +5141,13 @@
     "after": "received.swap(signal, Ordering::Relaxed)",
     "harness": "kani_proofs::proof_a_signal_is_noted_once",
     "expect": "the first signal decides how the runner ends"
+  },
+  {
+    "id": "test-run-notes-an-ignored-signal",
+    "path": "crates/finchc/src/live.rs",
+    "before": "        answer(signal, Answer::Ignore)?;",
+    "after": "        answer(signal, Answer::Note)?;",
+    "harness": "kani_proofs::signals::proof_an_ignored_signal_stays_ignored",
+    "expect": "a signal stays ignored, and any other is noted"
   }
 ]
