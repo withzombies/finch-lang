@@ -28,6 +28,7 @@ mod noncopyable;
 pub mod operators;
 mod ownership;
 pub use ownership::OwnershipSummary;
+mod packed_files;
 pub mod presentation;
 mod process_text;
 pub mod ranges;

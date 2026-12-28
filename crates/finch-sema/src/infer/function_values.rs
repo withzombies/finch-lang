@@ -117,7 +117,7 @@ impl FnChecker<'_> {
             .into_iter()
             .filter(|def| {
                 let sig = &self.ctx.funcs[def];
-                sig.module_id == self.module_id || sig.vis.is_pub()
+                self.ctx.can_see(sig.vis, sig.module_id, self.module_id)
             })
             .collect();
         let diagnostic = if let Some(form) = self.closest_form(&visible, labels, expected) {

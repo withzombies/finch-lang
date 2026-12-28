@@ -49,17 +49,15 @@ pub struct PackedModule {
 }
 
 impl PackedModule {
-    /// Only [`load_package_with_imports`] passes this text to the checker. The two
-    /// functions of `fs` are private, and it allows them to no other module.
+    /// The declaration of `root()`. Its body needs what `fs` keeps private, so no
+    /// source can say it: [`crate::packed_files::root_body`] makes it.
     fn source(&self) -> ModuleInput {
-        let text = format!(
-            "import fs\n/// The files that this program carries.\npub func root() -> fs.Root {{ fs.packedRoot(fs.rt_fs_packed_table({:?})) }}\n",
-            self.symbol
-        );
+        let text =
+            "import fs\n/// The files that this program carries.\npub func root() -> fs.Root {}\n";
         ModuleInput {
             name: self.name.clone(),
             package_name: Some(self.package_name.clone()),
-            files: vec![(self.manifest.clone(), text)],
+            files: vec![(self.manifest.clone(), text.to_owned())],
         }
     }
 }
@@ -130,8 +128,8 @@ pub struct LoadedModule {
     /// Set only for embedded toolchain files or a standalone module whose
     /// sources belong to one directory in the toolchain manifest.
     pub trusted_toolchain: Vec<ModuleId>,
-    /// The compiler wrote it, for a [`PackedModule`].
-    pub packed_files: bool,
+    /// The [`PackedModule::symbol`] if the compiler wrote it for such a module.
+    pub packed_files: Option<String>,
     pub id: ModuleId,
     pub package_id: PackageId,
     pub package_name: String,
@@ -159,7 +157,7 @@ impl LoadedModule {
     fn new(id: ModuleId, package_id: PackageId, package_name: String, name: String) -> Self {
         Self {
             trusted_toolchain: Vec::new(),
-            packed_files: false,
+            packed_files: None,
             id,
             package_id,
             package_name,
@@ -334,9 +332,15 @@ fn load_package_input(
     // Parse all Finch source modules.
     let mut root_module = ModuleId::new(next_mod);
     let mut user_module_names: HashSet<String> = HashSet::new();
-    let packed: Vec<ModuleInput> = input.packed_modules.iter().map(|m| m.source()).collect();
-    let written = input.modules.iter().map(|module| (module, false));
-    for (mod_in, packed_files) in written.chain(packed.iter().map(|module| (module, true))) {
+    let packed = input.packed_modules.iter();
+    let packed: Vec<_> = packed
+        .map(|m| (m.source(), Some(m.symbol.clone())))
+        .collect();
+    let written = input.modules.iter().map(|module| (module, None));
+    let packed = packed
+        .iter()
+        .map(|(module, symbol)| (module, symbol.clone()));
+    for (mod_in, packed_files) in written.chain(packed) {
         let mid = ModuleId::new(next_mod);
         next_mod += 1;
         if mod_in.name == input.root_module_name {
@@ -410,7 +414,7 @@ fn load_package_input(
         {
             let mut diag = Diagnostic::error(format!("duplicate module `{}`", mod_in.name))
                 .with_code(codes::E0201);
-            if packed_files {
+            if packed_files.is_some() {
                 diag = diag.with_help(format!(
                     "`[files]` in {} makes this module. Rename that entry or the folder of the other module",
                     mod_in.files[0].0
@@ -452,7 +456,7 @@ fn load_package_input(
             .map(|edge| (edge, true));
         for ((imp_name, span), test_only) in ordinary.chain(tests) {
             // A package can have an `fs` of its own. The files need the real one.
-            let mut target = if loaded.packed_files {
+            let mut target = if loaded.packed_files.is_some() {
                 stdlib_module_id(imp_name)
             } else {
                 module_by_name.get(imp_name).copied()

@@ -25,8 +25,8 @@ pub struct ModuleScope {
     pub id: ModuleId,
     /// Canonical module identity supplied by the loader for toolchain sources.
     pub trusted_toolchain: Vec<ModuleId>,
-    /// See [`crate::PackedModule`].
-    pub packed_files: bool,
+    /// As in [`crate::module_loader::LoadedModule::packed_files`].
+    pub packed_files: Option<String>,
     /// For diagnostics only. Never seed declarations from an incomplete manifest.
     pub(crate) unlisted_source: Option<(finch_diagnostics::FileId, HashSet<&'static str>)>,
     /// One E0205 stands for every private function that the file disables.
@@ -249,17 +249,9 @@ impl SemaContext {
     }
 
     /// Whether code in `from` may use a declaration of `owner` with `vis`:
-    /// any `pub` one and all of its own module. The module of packed files
-    /// also sees what `fs` keeps private, which is how it opens them.
-    /// Decision 196 removes this exception and is not built: a `pub`
-    /// `fs.packedRoot(_ table: Int)` would let any program hand the runtime
-    /// a forged table address. It needs a result type that only `fs` can
-    /// make, or a runtime that validates the table.
+    /// any `pub` one and all of its own module.
     pub(crate) fn can_see(&self, vis: Vis, owner: ModuleId, from: ModuleId) -> bool {
-        vis.is_pub()
-            || owner == from
-            || (owner == ModuleId::STD_FS
-                && self.modules.get(&from).is_some_and(|m| m.packed_files))
+        vis.is_pub() || owner == from
     }
 
     /// Credit an import only after name resolution has selected its module.

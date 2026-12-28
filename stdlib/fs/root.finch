@@ -219,8 +219,9 @@ enum RootStorage {
     case packed(Int)
 }
 
-// Only the module that the compiler writes for an entry of `[files]` calls this,
-// with a number from `rt_fs_packed_table`.
+// The `root()` that the compiler makes for an entry of `[files]` calls this, with a
+// number from `rt_fs_packed_table`. No program can: a number would open the files of
+// any library.
 func packedRoot(_ table: Int) -> Root { Root(storage: .packed(table)) }
 
 func packedIsReadOnly() -> FsError { .unsupported("the files in a program cannot change") }

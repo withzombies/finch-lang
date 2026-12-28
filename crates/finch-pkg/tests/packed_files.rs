@@ -432,20 +432,45 @@ fn a_folder_that_cannot_be_packed_is_an_error() {
     refused("Rename that entry");
 }
 
+/// The index of a folder is a number that opens it, so no program can make one: not
+/// for its own files and not for those of a library that keeps them to itself.
 #[test]
-fn only_the_module_of_the_files_may_open_them() {
+fn a_program_can_neither_forge_an_index_nor_ask_for_one() {
     let tmp = birds();
     let root = tmp.path();
-    for call in [
+    write(
+        root,
+        "wren/finch.toml",
+        "[package]\nname = \"wren\"\nversion = \"0.1.0\"\n\n[files]\nsecret = \"kept\"\n",
+    );
+    write(root, "wren/kept/a", "a");
+    write(root, "wren/src/lib.finch", "pub func one() -> Int { 1 }\n");
+    write(
+        root,
+        "finch.toml",
+        format!("{MANIFEST}[dependencies]\nwren = {{ path = \"wren\" }}\n"),
+    );
+    for value in [
+        // A forged index.
         "fs.packedRoot(1)",
+        // The index of its own files, and of those of a library.
         "fs.rt_fs_packed_table(\"finch_files_5_birds_pages\")",
+        "fs.rt_fs_packed_table(\"finch_files_4_wren_secret\")",
+        "fs.packedRoot(fs.rt_fs_packed_table(\"finch_files_4_wren_secret\"))",
     ] {
         write(
             root,
             "src/main.finch",
-            format!("import fs\n\nfunc main() {{ _ = {call} }}\n"),
+            format!("import fs\n\nfunc main() {{\n    _ = {value}\n}}\n"),
         );
         let (ok, text) = finch(root, &["check"]);
-        assert!(!ok && text.contains("E0234"), "{text}");
+        assert!(!ok, "{value}: {text}");
+        for part in [
+            "error[E0234]",
+            "src/main.finch:4:9",
+            "private function cannot be called here",
+        ] {
+            assert!(text.contains(part), "{value} lacks {part}: {text}");
+        }
     }
 }

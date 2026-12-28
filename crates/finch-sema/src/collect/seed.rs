@@ -124,7 +124,7 @@ impl SemaContext {
 
             if let Some(scope) = ctx.modules.get_mut(&mid) {
                 scope.trusted_toolchain.clone_from(&lm.trusted_toolchain);
-                scope.packed_files = lm.packed_files;
+                scope.packed_files.clone_from(&lm.packed_files);
                 if mid == loaded.root_module {
                     scope.unlisted_source =
                         crate::module_loader::unlisted_toolchain_source(lm, &loaded.source_map);

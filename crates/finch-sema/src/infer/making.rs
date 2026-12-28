@@ -3,7 +3,6 @@
 //! its name.
 
 use super::*;
-use crate::hir::Vis;
 use crate::language_forms::Form;
 use crate::ty::TypeNames;
 
@@ -14,10 +13,9 @@ pub(super) fn required_arguments(
     module: ModuleId,
     def: DefId,
 ) -> Option<Vec<Option<&str>>> {
-    let is_visible = |home: ModuleId, vis: Vis| home == module || vis.is_pub();
     if let Some(inits) = ctx.explicit_inits.get(&def).filter(|i| !i.is_empty()) {
         let inits = inits.iter().filter_map(|id| ctx.funcs.get(id));
-        let inits = inits.filter(|sig| is_visible(sig.module_id, sig.vis));
+        let inits = inits.filter(|sig| ctx.can_see(sig.vis, sig.module_id, module));
         let needed = inits.map(|sig| {
             let params = sig.params.iter();
             let params = params.filter(|p| !p.has_default() && !p.is_variadic);
@@ -27,7 +25,7 @@ pub(super) fn required_arguments(
     }
     let record = ctx.record(def)?;
     let vis = record.memberwise.as_ref()?.vis;
-    is_visible(record.module_id, vis).then(|| {
+    ctx.can_see(vis, record.module_id, module).then(|| {
         let needed = record.fields.iter().filter(|f| !f.has_default());
         needed.map(|f| Some(f.name.as_str())).collect()
     })

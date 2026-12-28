@@ -329,7 +329,7 @@ fn check_callable(
 
     // Check body if present.
     let mut written = None;
-    let body = bodies.get(sig.def_id).map(|blk| {
+    let mut body = bodies.get(sig.def_id).map(|blk| {
         let expected_ret = if sig.kind == FuncKind::Init || sig.ret_ty == Ty::Void {
             checker.discards = true;
             None
@@ -353,6 +353,16 @@ fn check_callable(
         });
         checked
     });
+    let packed = checker.ctx.modules.get(&sig.module_id);
+    if let Some(symbol) = packed.and_then(|module| module.packed_files.as_deref()) {
+        body = crate::packed_files::root_body(checker.ctx, &sig, symbol);
+        if body.is_none() {
+            checker.bag.emit(
+                Diagnostic::error("the module `fs` cannot open the files of `[files]`")
+                    .with_primary_label(sig.span, "this needs a private function of `fs`"),
+            );
+        }
+    }
 
     let mut hf = HirFunction {
         def_id: sig.def_id,
