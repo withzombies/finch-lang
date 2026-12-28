@@ -211,6 +211,47 @@ pub func pause(_ long: Bool) {
     );
 }
 
+/// `finch test` runs one file after the other, so tests of two files need no
+/// common name for something that both use.
+#[test]
+fn tests_of_two_files_never_meet() {
+    let source = "pub func isLow(_ n: Int) -> Bool { n < 9 && n != 5 }\n";
+    let app = package(&[("src/lib.finch", source)]);
+    let place = app.path().join("in_use");
+    fs::create_dir(app.path().join("tests")).unwrap();
+    for (file, number) in [("first", 1), ("second", 2)] {
+        let test = format!(
+            "import app
+import fs
+import tasks
+import time
+
+@Test(sharing: \"{file}\")
+func {file}() {{
+    #require(fs.createDir(\"{}\"))
+    tasks.sleep(time.Duration.milliseconds(50))
+    #require(fs.removeDir(\"{}\"))
+    #expect(app.isLow({number}))
+}}
+",
+            place.display(),
+            place.display()
+        );
+        fs::write(app.path().join(format!("tests/{file}.finch")), test).unwrap();
+    }
+    let ran = mutate(
+        app.path(),
+        &["--all", "--only", "border,equal,logic", "--jobs=8"],
+    );
+    assert_eq!(
+        ran.report().lines().last(),
+        Some("3 changes: 1 noticed, 2 not"),
+        "{}{}",
+        ran.out,
+        ran.err
+    );
+}
+
 #[test]
 fn a_test_that_already_fails_stops_the_command() {
     let source = "pub func one() -> Bool { 1 < 2 }

@@ -141,10 +141,8 @@ struct Turns<'a> {
 }
 
 impl<'a> Turns<'a> {
-    fn new(tests: &'a [Test<'a>]) -> Self {
-        let names = tests
-            .iter()
-            .filter_map(|test| test.case.options.sharing.as_deref());
+    fn new(tests: impl Iterator<Item = &'a TestCase>) -> Self {
+        let names = tests.filter_map(|case| case.options.sharing.as_deref());
         Self {
             alone: RwLock::new(()),
             shared: names.map(|name| (name, Mutex::new(()))).collect(),
@@ -164,28 +162,101 @@ impl<'a> Turns<'a> {
     }
 }
 
+/// How far [`notice`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Progress {
+    /// So many of all tests have run without a change.
+    Tests(usize, usize),
+    /// So many of all changes have been tried. A change counts once for each
+    /// program that holds it.
+    Changes(usize, usize),
+}
+
 /// Run the tests of all `programs` and tell what they notice of `count` changes.
 /// `Err` holds the tests that already fail without a change.
+///
+/// The programs run one after the other, as in `finch test`. So tests of two
+/// files never meet, for example at a table of a database.
 pub fn notice(
     programs: &[ChangedProgram<'_>],
     count: usize,
     folder: &ScopedDir,
     jobs: Option<usize>,
     check: Check,
+    mut tell: impl FnMut(Progress),
 ) -> io::Result<Result<Vec<Fate>, Vec<Unready>>> {
     let jobs = jobs.unwrap_or_else(cores);
     let folder = folder.path();
-    let tests: Vec<_> = programs
-        .iter()
-        .flat_map(|program| {
-            let test = |case| Test {
+    let all_tests = programs.iter().map(|program| program.tests.len()).sum();
+    let mut ran = 0;
+    let mut ready = Vec::new();
+    let mut unready = Vec::new();
+    for program in programs {
+        let tests = program.tests.iter();
+        let tests: Vec<_> = tests
+            .map(|case| Test {
                 program,
                 case,
                 folder,
-            };
-            program.tests.iter().map(test)
-        })
-        .collect();
+            })
+            .collect();
+        let firsts = first_runs(&tests, folder, jobs, || {
+            ran += 1;
+            tell(Progress::Tests(ran, all_tests));
+        })?;
+        let mut passed = Vec::new();
+        for (test, first) in tests.into_iter().zip(firsts) {
+            match first.outcome {
+                Outcome::Passed => passed.push((test, first)),
+                // It says nothing about the program.
+                Outcome::Skipped(_) => {}
+                Outcome::Failed(reasons) => unready.push(Unready {
+                    test: test.case.name.clone(),
+                    reasons,
+                    output: first.output,
+                }),
+            }
+        }
+        // A short test that notices a change saves all longer ones.
+        passed.sort_by_key(|(test, first)| {
+            let options = &test.case.options;
+            (options.alone, options.sharing.is_some(), first.time)
+        });
+        ready.push((program, passed));
+    }
+    if !unready.is_empty() {
+        return Ok(Err(unready));
+    }
+
+    let all_changes = programs.iter().map(|program| program.changes.len()).sum();
+    let mut tried = 0;
+    let mut fates = vec![Fate::default(); count];
+    for (program, tests) in &ready {
+        let turns = Turns::new(tests.iter().map(|(test, _)| test.case));
+        let before = fates.clone();
+        let judge = |change: usize, _: &_| {
+            let mut fate = before[change].clone();
+            judge(change, &mut fate, tests, &turns, check);
+            fate
+        };
+        let changes = program.changes.iter().map(|change| (*change, None));
+        run_beside(folder, Queue::new(changes), jobs, judge, |change, fate| {
+            fates[change] = fate;
+            tried += 1;
+            tell(Progress::Changes(tried, all_changes));
+            Ok(())
+        })?;
+    }
+    Ok(Ok(fates))
+}
+
+/// Run each test once with no change in use.
+fn first_runs(
+    tests: &[Test<'_>],
+    folder: &Path,
+    jobs: usize,
+    mut ended: impl FnMut(),
+) -> io::Result<Vec<First>> {
     let mut firsts: Vec<_> = tests.iter().map(|_| None).collect();
     for (alone, jobs) in [(false, jobs), (true, 1)] {
         let runs = tests.iter().enumerate();
@@ -194,60 +265,36 @@ pub fn notice(
         let run = |index: usize, _: &_| tests[index].first();
         run_beside(folder, Queue::new(runs), jobs, run, |index, first| {
             firsts[index] = Some(first);
+            ended();
             Ok(())
         })?;
     }
+    Ok(firsts.into_iter().flatten().collect())
+}
 
-    let mut ready = Vec::new();
-    let mut unready = Vec::new();
-    for (test, first) in tests.iter().zip(firsts.into_iter().flatten()) {
-        match first.outcome {
-            Outcome::Passed => ready.push((test, first)),
-            // It says nothing about the program.
-            Outcome::Skipped(_) => {}
-            Outcome::Failed(reasons) => unready.push(Unready {
-                test: test.case.name.clone(),
-                reasons,
-                output: first.output,
-            }),
+/// Let the tests of one program try `change`, and add what they tell to `fate`.
+fn judge(
+    change: usize,
+    fate: &mut Fate,
+    tests: &[(Test<'_>, First)],
+    turns: &Turns<'_>,
+    check: Check,
+) {
+    for (test, first) in tests {
+        let Some(could_notice) = first.met.get(&change) else {
+            continue;
+        };
+        fate.reached += 1;
+        fate.could_notice += usize::from(*could_notice);
+        let is_open = *could_notice && !fate.is_noticed;
+        if !is_open && check == Check::Changes {
+            continue;
         }
-    }
-    if !unready.is_empty() {
-        return Ok(Err(unready));
-    }
-    // A short test that notices a change saves all longer ones.
-    ready.sort_by_key(|(test, first)| {
-        let options = &test.case.options;
-        (options.alone, options.sharing.is_some(), first.time)
-    });
-
-    let turns = Turns::new(&tests);
-    let judge = |change: usize, _: &_| {
-        let mut fate = Fate::default();
-        for (test, first) in &ready {
-            let Some(could_notice) = first.met.get(&change) else {
-                continue;
-            };
-            fate.reached += 1;
-            fate.could_notice += usize::from(*could_notice);
-            let is_open = *could_notice && !fate.is_noticed;
-            if !is_open && check == Check::Changes {
-                continue;
-            }
-            if turns.take(test.case, || test.fails_with(change, first)) {
-                fate.is_noticed |= *could_notice;
-                if !could_notice {
-                    fate.wrongly_left_out.push(test.case.name.clone());
-                }
+        if turns.take(test.case, || test.fails_with(change, first)) {
+            fate.is_noticed |= *could_notice;
+            if !could_notice {
+                fate.wrongly_left_out.push(test.case.name.clone());
             }
         }
-        fate
-    };
-    let mut fates = vec![Fate::default(); count];
-    let changes = (0..count).map(|change| (change, None));
-    run_beside(folder, Queue::new(changes), jobs, judge, |change, fate| {
-        fates[change] = fate;
-        Ok(())
-    })?;
-    Ok(Ok(fates))
+    }
 }

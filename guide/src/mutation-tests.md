@@ -78,6 +78,13 @@ others in the next run, so an entry can come and go.
 
 All tests have to pass without a change. If one fails, the command shows it and stops.
 
+Test files run one after the other, as in `finch test`. But one test can run for
+several changes at the same time, as with `--repeat`. So a test that uses
+something outside of the program, such as a table with a fixed name, needs
+[`sharing:`](testing-formatting-and-editors.md#a-process-for-each-test) even if
+it is the only one. Such tests take turns, and a run with many of them is slow.
+Every ten seconds the command says how many changes it has tried.
+
 ## Choose what to change
 
 ```sh

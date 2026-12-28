@@ -9,12 +9,12 @@ mod report;
 use std::collections::BTreeMap;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use finch_mutate::{Change, ChangePlace, Dropped, Selection};
 use finchc::DriverError;
 use finchc::live::ScopedDir;
-use finchc::testing::changes::{ChangedProgram, Check, Fate, Unready, notice};
+use finchc::testing::changes::{ChangedProgram, Check, Fate, Progress, Unready, notice};
 
 use super::suites::{BuiltSuite, Suites};
 use super::{TestRunOptions, find_suites};
@@ -194,7 +194,8 @@ fn measure(
             report::count(changes.len(), "change"),
         );
         eprintln!("     Running {tests} with {all}");
-        match notice(&programs, changes.len(), &folder, args.jobs, check)
+        let tell = progress();
+        match notice(&programs, changes.len(), &folder, args.jobs, check, tell)
             .map_err(DriverError::io("run the tests in", folder.path()))?
         {
             Ok(fates) => outcome.changes.extend(changes.into_iter().zip(fates)),
@@ -205,6 +206,23 @@ fn measure(
         outcome.changes.clear();
     }
     Ok(outcome)
+}
+
+/// Prints how far the runs are, every ten seconds.
+fn progress() -> impl FnMut(Progress) {
+    let mut last = Instant::now();
+    move |progress| {
+        if last.elapsed() < Duration::from_secs(10) {
+            return;
+        }
+        last = Instant::now();
+        match progress {
+            Progress::Tests(ran, all) => {
+                eprintln!("     Ran {ran} of {all} tests without a change")
+            }
+            Progress::Changes(tried, all) => eprintln!("     Tried {tried} of {all} changes"),
+        }
+    }
 }
 
 type Numbered<'a> = (Vec<Change>, Vec<(&'a Path, &'a BuiltSuite, Vec<usize>)>);
