@@ -137,10 +137,20 @@ func pgCopyBeforeItsFirstRow() {
     // No row at all is one message, CopyDone.
     let none = CopyServer(head: copyReady, tail: copyDone(0))
     #expect(none.run { db in copied(db, 0..<0, numbered) } == (.ok(0), false) && none.data.read().isEmpty && none.ends.read() == [99])
-    // The program has its own error, also if the server is gone meanwhile.
-    let silent = CopyServer(head: copyReady, tail: [], leavesAfter: 81)
-    let own = silent.run { db in db.insertRows(0..<3, into: "birds", columns: ["id"]) { _ in .err(.decode("mine")) } }
-    #expect(own == (.err(.decode("mine")), true))
+    // The program has its own error, and the server leaves without an answer to CopyFail.
+    let (client, peer) = connections.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    let own = withScope { scope in
+        scope.spawn {
+            while case let .ok((tag, _)) = readBackendMessage(peer) {
+                if tag == 81 { _ = peer.writeAll(copyReady) }
+                if tag == 102 { break }
+            }
+            peer.close()
+        }
+        return db.insertRows(0..<3, into: "birds", columns: ["id"]) { _ in .err(.decode("mine")) }
+    }
+    #expect(own == .err(.decode("mine")) && db.isClosed())
 }
 
 /// `withRows` before the first row, and after a server that refuses to end the transaction.
