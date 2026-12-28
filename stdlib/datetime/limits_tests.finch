@@ -147,7 +147,9 @@ func aSpanMovesALocalTime() {
     let zoned = #require(Zoned.of(start, in: TimeZone.utc(), disambiguation: .reject))
     #expect(kindOf(zoned.addingSpan(Span.months(1), overflow: .reject)) == "date 2024 2 31")
     for huge in [
-        Span.hours(Int.max), Span.minutes(Int.min), Span.hours(Int.max / 3600).withMinutes(Int.max / 60), Span.hours(1).withSeconds(Int.max), Span.seconds(Int.max).withNanoseconds(NANOS_PER_SEC),
+        Span.hours(Int.max), Span.minutes(Int.min), Span.hours(Int.max / 3600)
+            .withMinutes(Int.max / 60), Span.hours(1)
+            .withSeconds(Int.max), Span.seconds(Int.max).withNanoseconds(NANOS_PER_SEC),
         Span.seconds(Int.max), Span.days(Int.max), Span.months(Int.min), Span.years(Int.max),
     ] { #expect(kindOf(start.addingSpan(huge)) == "range" && kindOf(zoned.addingSpan(huge)) == "range") }
 }
@@ -158,6 +160,7 @@ func anInstantEndsWithInt() {
     #expect(kindOf(last.addSeconds(1)) == "range" && kindOf(last.addNanos(1)) == "range" && kindOf(last.checkedAddDuration(Duration.milliseconds(1))) == "range" && kindOf(last.checkedAddDuration(Duration.seconds(1))) == "range")
     #expect(kindOf(first.addSeconds(-1)) == "range" && kindOf(first.addNanos(-1)) == "range" && kindOf(first.checkedSubDuration(Duration.milliseconds(1))) == "range" && kindOf(first.checkedSubDuration(Duration.seconds(1))) == "range")
     #expect(kindOf(Instant.fromEpochNanos(seconds: Int.max, nanos: NANOS_PER_SEC)) == "range" && kindOf(Instant.fromEpochNanos(seconds: Int.min, nanos: -1)) == "range")
+    #expect(Instant.fromEpochNanos(seconds: 0, nanos: NANOS_PER_SEC) == .ok(Instant.fromEpochSeconds(1)))
     #expect(kindOf(last.toEpochMillis()) == "range" && kindOf(first.toEpochMillis()) == "range")
     #expect(kindOf(last.durationSince(first)) == "range" && kindOf(last.durationSince(Instant.unixEpoch())) == "range" && kindOf(first.durationSince(last)) == "range")
     #expect(last.durationSince(last) == .ok(Duration.zero()))
@@ -207,5 +210,70 @@ func oldMailDatesNameTheirZone() {
         let t = moment(f"2024-{month:02d}-10T01:02:03Z")
         #expect(Instant.parseHttpDate(t.toHttpDate()) == .ok(t) && Instant.parseRfc5322(t.toRfc5322()) == .ok(t))
     }
+    // Two digits below 50 are in this century, and three digits count from 1900.
+    for (year, full) in [("49", 2049), ("50", 1950), ("124", 2024)] { #expect(Instant.parseRfc5322(f"1 Jan {year} 12:00 GMT") == .ok(moment(f"{full}-01-01T12:00:00Z"))) }
     #expect(Instant.parseHttpDate("Wed Jan 10 01:02:03 2024") == .ok(moment("2024-01-10T01:02:03Z")))
+}
+
+/// A walk over every day of the 400 years after which the calendar repeats.
+@Test
+func theCalendarCountsEveryDay() {
+    let first = daysFromCivil(year: 1899, month: 1, day: 1)
+    var (year, month, date) = (1899, 1, 1)
+    for n in first..<(first + 146_097) {
+        let civil = civilFromDays(n)
+        if (civil.year, civil.month, civil.day) != (year, month, date) || daysFromCivil(year: year, month: month, day: date) != n {
+            #expect((n, f"{civil}") == (n, f"{year}-{month}-{date}"))
+            return
+        }
+        date += 1
+        let isLeap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        let length = match month { case 2 => if isLeap { 29 } else { 28 }, case 4 | 6 | 9 | 11 => 30, case _ => 31 }
+        if date > length { date = 1; month += 1 }
+        if month > 12 { month = 1; year += 1 }
+    }
+    #expect((year, month, date) == (2299, 1, 1))
+}
+
+/// The years with 53 weeks, from `date.isocalendar()` of CPython.
+@Test
+func someYearsHave53Weeks() {
+    var long: [Int] = []
+    for year in 2000...2100 {
+        let late = requireValue(CivilDate.of(year: year, month: 12, day: 28)).isoWeek()
+        if late == (year, 53) {
+            long = long.appending(year)
+        } else {
+            #expect(late == (year, 52))
+        }
+    }
+    #expect(long == [2004, 2009, 2015, 2020, 2026, 2032, 2037, 2043, 2048, 2054, 2060, 2065, 2071, 2076, 2082, 2088, 2093, 2099])
+    for (text, week) in [("2015-01-01", (2015, 1)), ("2015-12-31", (2015, 53)), ("2016-01-01", (2015, 53)), ("2014-01-01", (2014, 1)), ("2014-12-31", (2015, 1)), ("2024-12-31", (2025, 1)), ("2021-01-03", (2020, 53))] {
+        #expect(day(text).isoWeek() == week)
+    }
+}
+
+@Test
+func aSumKeepsEveryPartOfASpan() {
+    let (one, two) = (Span(years: 1, months: 2, days: 3, hours: 4, minutes: 5, seconds: 6, nanoseconds: 7), Span(years: 10, months: 20, days: 30, hours: 40, minutes: 50, seconds: 60, nanoseconds: 70))
+    #expect(one + two == Span(years: 11, months: 22, days: 33, hours: 44, minutes: 55, seconds: 66, nanoseconds: 77))
+    #expect(two - one == Span(years: 9, months: 18, days: 27, hours: 36, minutes: 45, seconds: 54, nanoseconds: 63))
+    #expect(-one == Span(years: -1, months: -2, days: -3, hours: -4, minutes: -5, seconds: -6, nanoseconds: -7))
+}
+
+@Test(arguments: ["1 Jan 2024 12:00", "1 Jan 2024 12-00 GMT", "1 Jan 2024 12:00-00 GMT", "1 Jan 2024 12:00:00:00 GMT", "1 Jan 2024 12:00; GMT", "1 Jan 12024 12:00 GMT", "1 Jan 4 12:00 GMT", "001 Jan 2024 12:00 GMT", "1 Jan 2024 1:00 GMT", "1 Jan 2024 12:00 +000", "1 Jan 2024 12:00 +00000", "1 January 2024 12:00 GMT", ""])
+func aMailDateHasOneOrder(_ text: String) {
+    #expect(kindOf(Instant.parseRfc5322(text)) == "format")
+}
+
+/// Marks after the zone.
+// https://www.rfc-editor.org/rfc/rfc9557.html#section-4.1
+@Test(arguments: [
+    ("[a=1]", true), ("[_a-b=1]", true), ("[u-ca=Zz09-A]", true), ("[a=b][c=d]", true),
+    ("[A=1]", false), ("[1a=1]", false), ("[=1]", false), ("[a]", false), ("[a:1]", false), ("[a=]", false), ("[a=1", false), ("[a=1-]", false), ("[a=-1]", false), ("[a=1--2]", false), ("[a=_]", false), ("[a=[]", false),
+    ("[!a=1]", false), ("[", false), ("a=1]", false), ("(a=1]", false), (" ", false),
+])
+func aMarkAfterAZoneHasAKeyAndAValue(_ mark: String, _ isGood: Bool) {
+    let zoned = Zoned.parseRfc9557("2024-01-01T00:00:00Z[UTC]" + mark)
+    #expect(zoned.map { value in f"{value}" }.ok() ?? kindOf(zoned) == if isGood { "2024-01-01T00:00:00+00:00[UTC]" } else { "format" })
 }
