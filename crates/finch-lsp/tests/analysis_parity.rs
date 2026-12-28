@@ -2,7 +2,7 @@
 
 use finch_diagnostics::Diagnostic;
 use finch_lsp::workspace::{PackageLoadExtras, run_full_analysis, run_full_analysis_with_extras};
-use finch_sema::{ModuleId, PackageInput, SemaConfig, SupportedTarget, check_package};
+use finch_sema::{ModuleId, ModuleInput, PackageInput, SemaConfig, SupportedTarget, check_package};
 
 #[test]
 fn editor_and_compiler_share_the_target_test_graph_and_inferred_facts() {
@@ -118,4 +118,37 @@ func run(_ desk: Desk) {
         .and_then(|d| d.primary_span())
         .and_then(|span| with_extras.source_map.snippet(span));
     assert_eq!(binding_error, Some("broken"));
+}
+
+#[test]
+fn editor_reports_two_imported_modules_of_one_name() {
+    let mut input = PackageInput::single_file("main.finch", "import shop.pages\nfunc main() {}");
+    input.modules[0].files.push((
+        "report.finch".into(),
+        "import admin.pages\nfunc report() -> Int { pages.count() }".into(),
+    ));
+    for name in ["shop.pages", "admin.pages"] {
+        input.modules.push(ModuleInput {
+            name: name.into(),
+            package_name: None,
+            files: vec![(
+                format!("{name}.finch"),
+                "pub func count() -> Int { 1 }".into(),
+            )],
+        });
+    }
+    let config = SemaConfig::default();
+    let editor = run_full_analysis(&input, config, &Default::default());
+    assert_eq!(
+        editor.diagnostics,
+        check_package(&input, config).diagnostics
+    );
+    let [error] = editor.diagnostics.diagnostics() else {
+        panic!("{:?}", editor.diagnostics);
+    };
+    assert_eq!(error.code, Some("E0283".into()));
+    let at = error
+        .primary_span()
+        .and_then(|span| editor.source_map.snippet(span));
+    assert_eq!(at, Some("import admin.pages"));
 }
