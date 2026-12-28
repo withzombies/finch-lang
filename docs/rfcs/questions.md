@@ -6,6 +6,8 @@ its RFC. The numbers do not change when others are removed.
 
 Those of a paused RFC stay in the RFC.
 
+- **229.** Should a constant also join texts with `+` and use `??`? Lists, `if`, `match` and calls of functions stay refused. Recommended: yes. Both cost about 20 lines, and a joined text gets the size limit of other constants.
+
 ## Answered lately
 
 Ryan answered these on 28 December 2026.
