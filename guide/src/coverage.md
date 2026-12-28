@@ -61,12 +61,21 @@ func parses() {
 | `never runs` | Add a test that takes this way |
 | `the left side is always true`, or `false` | Add a test in which the right side decides |
 | `the condition is always true`, for an `if` without `else` | Add a test in which it does not hold |
-| `always has a value`, for `a ?? b` and `a?.b` | Add a test with `nil` |
 | ``is always `nil` ``, for `a?.b` | Add a test with a value |
 | `never fails`, for `call()?` and `call().mapError { ... }` | Add a test in which the call returns an error |
 
 A function that no test calls is one entry. What is inside is not listed again,
 and the same holds for each other place.
+
+A value that is never missing, in `a ?? b` or `a?.b`, is not in the list. Mostly it
+cannot be missing at all, and then no test would help. One line counts these places:
+
+```text
+app: in 2 more places a value is never missing, listed with -v
+```
+
+With `-v` they are entries that say `always has a value`. A test with `nil` reaches
+them. `--deny-untested` never fails because of them.
 
 Two kinds of entries share a line, because one test often reaches many of them:
 
@@ -151,7 +160,7 @@ LCOV is the format that most editors and services read. The file has each line,
 function and branch of the package. In the field for how often a line ran it has
 the number of tests that came there, because Finch does not count runs. The paths begin at
 the folder of the package. For several packages they begin at the folder of the workspace.
-`--changed` does not make the file smaller.
+`--changed` does not make the file smaller. It also holds the values that are never missing.
 
 ## What is counted
 

@@ -610,12 +610,12 @@ func clampsPorts(_ given: Int, _ expected: Int) {
 ## Find missing tests
 
 `finch test --coverage` runs the tests and then lists the code that none of them came to:
-functions that no test calls, branches that never run, a right side of `&&`, `||` or `??` that
-never decides, and a `?` that never fails. Use it first. It says nothing about code that runs
+functions that no test calls, branches that never run, a right side of `&&` or `||` that never
+decides, and a `?` that never fails. A value of `??` or `?.` that is never missing is only counted. Use it first. It says nothing about code that runs
 while nobody checks its result.
 
 - A name, `--lib` or `--test` lists what the chosen tests do not reach. `-v` adds a share for
-  each file.
+  each file, and lists the values that are never missing.
 - `finch test --coverage --changed main --deny-untested` looks only at lines that differ from a
   branch, committed or not, and fails if a test is missing there. `finch mutate --changed main`
   compares in the same way. `--lcov target/coverage.info` also writes a file for editors.

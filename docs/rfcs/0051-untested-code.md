@@ -70,7 +70,7 @@ The tests run as always, each in a process of its own, and their failures come f
 | `never runs` | Add a test that takes this branch |
 | `the left side is always true`, `is always false` | Add a test in which the right side decides |
 | `the condition is always true`, for an `if` without `else` | Add a test in which it does not hold |
-| `always has a value`, for `a ?? b` and `a?.b` | Add a test with `nil` |
+| `always has a value`, for `a ?? b` and `a?.b`. Since question 225 only with `-v` | Add a test with `nil` |
 | `never fails`, for `call()?` | Add a test in which the call returns an error |
 
 A function that no test calls is one entry. Its branches are not listed again.
@@ -249,7 +249,7 @@ On 28 December 2026 the lists of 53 modules of the library were read, and tests 
 "Before" and "after" count the places that no test reaches. Some modules got a few more tests after the last count. The list of `math` is part of `core`.
 
 - About 6 of 10 entries were worth a test in the first 15 modules, where they were counted: 247 of 398, and about 283 of 498. That is above the limit of one half. In the other modules nobody counted them.
-- `a ?? b` was the exception. 2 of 19 such entries were useful in the first 11 modules, and none that was read after that. [Question 225](questions.md) asks whether the list should leave them out.
+- `a ?? b` was the exception. 2 of 19 such entries were useful in the first 11 modules, and none that was read after that. So since [question 225](questions.md) the list only counts them, in one line, and `-v` shows them. `--deny-untested` does not fail because of them.
 - What is left is mostly an answer that the runtime never gives, a disk or a library that would have to fail, and an order of events that a test cannot force.
 - The most serious faults: `fs.removeDirAll` deleted a file on Linux, an argument for `cmd.exe` or PowerShell could end its quotes, a proxy login could add a header, and MySQL could lose the first row.
 - A reached place is not a checked one. `finch mutate` found more gaps on lines that the list no longer named.

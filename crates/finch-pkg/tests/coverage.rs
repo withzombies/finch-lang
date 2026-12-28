@@ -318,6 +318,52 @@ fn every_form_with_places_is_listed_until_a_test_reaches_them() {
     }
 }
 
+/// `??` and `?.` with a value in every test are counted in one line.
+#[test]
+fn a_value_that_is_never_missing_is_only_counted() {
+    let code = "pub struct User { pub let age: Int = 1 }
+pub func age(_ user: User?, _ other: Int?) -> Int { user?.age ?? other ?? 3 }
+pub func isOld(_ age: Int) -> Bool { age > 70 && age < 200 }
+";
+    let test = |more: &str| {
+        format!(
+            "import app\n@Test\nfunc ages() {{\n    #expect(app.age(.some(app.User()), nil) == 1)\n{more}\n}}\n"
+        )
+    };
+    let (old, young) = ("    #expect(app.isOld(80))", "    #expect(!app.isOld(8))");
+    let deny = &["--coverage", "--deny-untested"][..];
+
+    let app = package(&[("src/lib.finch", code), ("tests/a.finch", &test(old))]);
+    let ran = finch(app.path(), deny);
+    assert_eq!(ran.code, Some(0), "{}{}", ran.out, ran.err);
+    let total =
+        "app: 0 places that no test reaches, of 7\napp: in 2 more places a value is never missing";
+    assert_eq!(list(&ran), format!("{total}, listed with -v\n"));
+
+    // With `-v` they have entries, and still nothing fails.
+    let ran = finch(app.path(), &[deny, &["-v"]].concat());
+    assert_eq!(ran.code, Some(0), "{}{}", ran.out, ran.err);
+    assert_eq!(
+        squeezed(list(&ran)),
+        "2 `user?.age` always has a value\n2 `user?.age ?? ...` always has a value"
+    );
+    assert!(
+        list(&ran).ends_with(&format!("\n\n{total}\n")),
+        "{}",
+        list(&ran)
+    );
+
+    // An entry of another kind fails as before.
+    write_files(app.path(), &[("tests/a.finch", &test(young))]);
+    let ran = finch(app.path(), deny);
+    assert_eq!(ran.code, Some(1), "{}{}", ran.out, ran.err);
+    assert!(
+        list(&ran).contains("app: 1 place that no test reaches, of 7\napp: in 2 more places"),
+        "{}",
+        list(&ran)
+    );
+}
+
 /// Many places that one test could reach together are one line.
 #[test]
 fn the_calls_of_a_function_and_neighbours_of_a_match_share_a_line() {

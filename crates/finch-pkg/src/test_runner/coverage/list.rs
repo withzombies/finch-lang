@@ -41,6 +41,7 @@ pub(super) fn text(
         }
         out.push_str(&total(package));
         out.push('\n');
+        out.push_str(&never_missing(package, shares));
     }
     if failed > 0 {
         let failed = count(failed, "test");
@@ -117,7 +118,7 @@ fn groups<'a>(file: &'a FileCoverage, states: &[State], each: bool) -> Vec<Group
     let mut calls = BTreeMap::new();
     for (place, state) in file.places.iter().zip(states) {
         let is_arm = place.kind == PlaceKind::Arm;
-        if *state != State::Untested {
+        if *state != State::Untested && !(each && *state == State::NeverMissing) {
             if is_arm {
                 arms.remove(&place.decision);
             }
@@ -149,6 +150,7 @@ fn total(package: &PackageCoverage) -> String {
     let all = all.filter(|counts| *counts).count();
     let allowed = package.number(State::Allowed);
     let untested = package.number(State::Untested);
+    let is_all = untested + allowed + package.number(State::NeverMissing) == 0;
     let these = if untested == 1 { "place" } else { "places" };
     let (lines, no_code) = match package.changed {
         Some(_) => (" on changed lines", "no changed line has code"),
@@ -156,7 +158,7 @@ fn total(package: &PackageCoverage) -> String {
     };
     let mut out = match untested {
         _ if all == 0 => format!("{name}: {no_code} that a test could reach"),
-        0 if allowed == 0 => {
+        _ if is_all => {
             let all = count(all, "place");
             format!("{name}: tests reach all of {all}{lines}")
         }
@@ -166,4 +168,18 @@ fn total(package: &PackageCoverage) -> String {
         let _ = write!(out, ", and {allowed} allowed");
     }
     out
+}
+
+/// `uri: in 2 more places a value is never missing, listed with -v`
+fn never_missing(package: &PackageCoverage, is_listed: bool) -> String {
+    let places = match package.number(State::NeverMissing) {
+        0 => return String::new(),
+        1 => "1 more place".to_owned(),
+        number => format!("{number} more places"),
+    };
+    let how = if is_listed { "" } else { ", listed with -v" };
+    format!(
+        "{}: in {places} a value is never missing{how}\n",
+        package.name
+    )
 }

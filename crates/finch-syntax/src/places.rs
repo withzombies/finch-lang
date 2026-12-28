@@ -66,6 +66,12 @@ impl PlaceKind {
         }
     }
 
+    /// Whether only a missing value leads here: the right side of `??`, or the way
+    /// past `a?.b`.
+    pub const fn is_way_of_nil(self) -> bool {
+        matches!(self, Self::AfterNil | Self::PastChain)
+    }
+
     /// Whether the place is one of the ways that its [`Place::decision`] has.
     pub const fn is_branch(self) -> bool {
         !matches!(

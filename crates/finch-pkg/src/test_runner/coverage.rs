@@ -68,6 +68,9 @@ impl FileCoverage {
 enum State {
     Reached,
     Untested,
+    /// Only a missing value leads here, and the value was never missing. Most code
+    /// like this cannot run at all, so it is counted apart.
+    NeverMissing,
     /// Somebody wrote that it needs no test.
     Allowed,
     /// Nothing comes to the place around it, which has an entry already.
@@ -166,6 +169,7 @@ impl PackageCoverage {
                 _ if *tests > 0 => State::Reached,
                 Some(State::Reached) | None if !is_shown => State::Other,
                 Some(State::Reached) | None if place.is_allowed => State::Allowed,
+                Some(State::Reached) | None if place.kind.is_way_of_nil() => State::NeverMissing,
                 Some(State::Reached) | None => State::Untested,
                 Some(_) => State::Inside,
             });
