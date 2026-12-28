@@ -339,14 +339,10 @@ impl FnChecker<'_> {
                 "return a replacement using `self.copy(...)` instead",
             ))
         } else if !is_var {
-            let on = if is_class {
-                format!(" on class `{name}`")
-            } else {
-                String::new()
-            };
+            let kind = self.ctx.type_keyword(def);
             Some((
                 format!(
-                    "cannot assign to immutable `let` field `{}`{on}",
+                    "cannot assign to immutable `let` field `{}` on {kind} `{name}`",
                     field.name
                 ),
                 field.span,

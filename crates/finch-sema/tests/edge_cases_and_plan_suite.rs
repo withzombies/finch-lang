@@ -1298,6 +1298,39 @@ struct Unbounded<T>: Equatable {
     );
 }
 
+/// The error for an assignment to a `let` field names the kind of its owner.
+#[test]
+fn an_assignment_to_a_let_field_names_the_kind_of_its_type() {
+    let decls = "class Vault { let fixed: Int }
+struct Purse { let fixed: Int }
+actor Desk { let fixed: Int }
+";
+    for (kind, name, write) in [
+        ("class", "Vault", "func bad(_ it: Vault) { it.fixed = 1 }"),
+        ("struct", "Purse", "func bad(_ it: Purse) { it.fixed = 1 }"),
+        (
+            "actor",
+            "Desk",
+            "impl Desk { func bad() { self.fixed = 1 } }",
+        ),
+    ] {
+        let out = check_source("fixed.finch", format!("{decls}{write}"));
+        let errors = out.diagnostics.diagnostics();
+        assert_eq!(errors.len(), 1, "{write}\n{errors:#?}");
+        assert_eq!(errors[0].code.map(|c| c.as_str()), Some("E0340"), "{write}");
+        assert_eq!(
+            errors[0].message,
+            format!("cannot assign to immutable `let` field `fixed` on {kind} `{name}`")
+        );
+        let at = errors[0].primary_span().map(|s| s.start.0 as usize);
+        assert_eq!(
+            at,
+            write.find("fixed").map(|at| decls.len() + at),
+            "{write}"
+        );
+    }
+}
+
 #[test]
 fn cross_module_private_class_writes_computed_props_bound_methods_and_opt_chain_rejected() {
     let lib_src = r#"
