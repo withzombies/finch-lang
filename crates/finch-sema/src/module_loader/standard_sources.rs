@@ -575,6 +575,7 @@ standard_modules! {
         "tls/stream_tests",
         "tls/kept_bytes_tests",
         "tls/reference_tests",
+        "tls/refused_tests",
         "tls/ending_tests",
         "tls/end_point_tests",
     ],

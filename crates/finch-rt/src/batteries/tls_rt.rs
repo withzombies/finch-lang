@@ -316,6 +316,11 @@ fn feed_ciphertext(id: i64, in_bytes: &[u8], hold: i64) -> *mut ObjHeader {
         let mut plain = Vec::new();
         let mut out_cipher = Vec::new();
         loop {
+            // RFC 8446, section 6.1: ignore whatever follows a closing alert. rustls takes no
+            // more bytes then, and the records before the alert must still get through.
+            if session.peer_closed {
+                remaining = &[];
+            }
             if !remaining.is_empty() {
                 let mut cursor = Cursor::new(remaining);
                 let n = session

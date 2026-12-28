@@ -1,0 +1,31 @@
+// What is refused before and after a handshake, with the exact answer, and what a closed
+// connection still does. Helpers such as `agreed` are in ending_tests.finch.
+
+// The two ends of one encrypted link in memory, and the links underneath.
+struct Ends {
+    let client: TlsConnection
+    let server: TlsConnection
+    let near: io.MemoryDuplexTransport
+    let far: io.MemoryDuplexTransport
+}
+
+func inMemory() -> Result<Ends, TlsError> {
+    let keys = agreed().mapError(tlsLinkError)?
+    let (near, far) = io.MemoryDuplexTransport.pair()
+    par let server = TlsConnection.server(over: far, config: keys.server)
+    let client = TlsConnection.client(over: near, serverName: "127.0.0.1", config: keys.trust)?
+    return .ok(Ends(client: client, server: server?, near: near, far: far))
+}
+
+/// Whatever comes after the end is ignored, also if one read brings all of it.
+// https://www.rfc-editor.org/rfc/rfc8446#section-6.1
+@Test
+func nothingFollowsTheEnd() {
+    let ends = #require(inMemory())
+    let data = "x".repeating(4000).utf8.toArray()
+    #expect(ends.server.writeAll(data) == .ok(()) && ends.server.finish() == .ok(()) && ends.far.writeAll(data) == .ok(()))
+    var got: [UInt8] = []
+    while let part = ends.client.read(16384)
+        .ok(), !part.isEmpty { got = got.appending(contentsOf: part) }
+    #expect(got == data && ends.client.read(1) == .ok([]) && !ends.client.wasCutOff())
+}
