@@ -13,6 +13,7 @@ python3 -I scripts/test-kani-results.py
 python3 -I scripts/test-kani-contracts.py
 python3 -I scripts/test-kani-mutations.py
 python3 -I scripts/test-kani-reach.py
+python3 -I scripts/test-kani-memory.py
 # A shared Cargo target can reuse a different checkout's proof when an
 # archive preserves older mtimes. Start empty for the inventory and solver.
 # Keep intermediates on the requested volume and share only within this run.
@@ -26,6 +27,9 @@ export CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR"
 # The longest time one proof may take. Raise it for a slow machine, not for a
 # slow proof: give that proof a smaller bound instead.
 limit=${FINCH_KANI_HARNESS_TIMEOUT:-10m}
+# kani_memory.py stops a proof above 8 GB. FINCH_KANI_MEMORY_GB sets another limit, and
+# FINCH_KANI_PEAKS names a file for the largest memory of each proof.
+memory=(python3 -I scripts/kani_memory.py --peaks "${FINCH_KANI_PEAKS:-$work/peaks.tsv}" --)
 
 # Kani reports unreachable cover goals but can still return success. Preserve
 # its exit status with pipefail and check every result in this invocation.
@@ -55,7 +59,7 @@ verify_batch() {
         args+=(--exact)
         for proof in "$@"; do args+=(--harness "$proof"); done
     fi
-    cargo kani "${args[@]}" 2>&1 | tee "$work/results"
+    "${memory[@]}" cargo kani "${args[@]}" 2>&1 | tee "$work/results"
     python3 -I scripts/kani_results.py "$work/results" "$batch" "$@"
     # Record only the exact proofs whose solver results and covers passed.
     for proof in "$@"; do printf '%s\t%s\n' "$batch" "$proof"; done >> "$work/checked.tsv"
@@ -114,7 +118,7 @@ if [[ "$group" == all || "$group" == compiler ]]; then
         crates/finch-bindgen/tests/fixtures/audit_calls.rs > "$work/generated_audit.rs"
     rustc --edition=2024 -Dwarnings --test "$work/generated_audit.rs" -o "$work/generated_test"
     "$work/generated_test"
-    RUSTFLAGS=--edition=2024 kani "$work/generated_audit.rs" -Z stubbing -Z function-contracts -Z mem-predicates \
+    RUSTFLAGS=--edition=2024 "${memory[@]}" kani "$work/generated_audit.rs" -Z stubbing -Z function-contracts -Z mem-predicates \
         --output-format terse 2>&1 | tee "$work/results"
     python3 -I scripts/kani_results.py "$work/results" generated-shims \
         proof_generated_handle_calls proof_generated_spans_and_outputs proof_generated_async_entry

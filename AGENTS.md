@@ -241,7 +241,9 @@ user-facing names. Keep target triples and external tool identifiers intact.
   production functions directly in Miri and Kani, including code generated
   by `finch-bindgen`. An annotation alone gives no evidence of execution.
   The gate runs every function marked as a Kani proof, within a time
-  limit. Name one that Kani cannot finish `smoke_` and leave it unmarked.
+  limit and 8 GB of memory. Run a single proof through
+  `python3 -I scripts/kani_memory.py -- cargo kani ...`, which has the same
+  memory limit. Name one that Kani cannot finish `smoke_` and leave it unmarked.
   Use the [entry audit](docs/verification-report.md#does-the-proof-enter-the-operation)
   to see which operations the named proofs can actually reach.
 - For [function contracts](docs/verification-report.md#which-side-of-a-call-did-we-check),

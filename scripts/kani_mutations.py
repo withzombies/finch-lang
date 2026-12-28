@@ -164,7 +164,9 @@ def prove(work, package, names, log, timeout, *, output="terse"):
         if os.environ.get("GITHUB_SHA"):
             print("Revision", os.environ["GITHUB_SHA"], file=out)
         print("Command", *args, file=out, flush=True)
-        result = subprocess.run(args, cwd=work, env=env, stdout=out, stderr=subprocess.STDOUT)
+        # A changed proof can need far more memory than the proof itself.
+        watched = [sys.executable, "-I", str(Path(__file__).with_name("kani_memory.py")), "--", *args]
+        result = subprocess.run(watched, cwd=work, env=env, stdout=out, stderr=subprocess.STDOUT)
     return result.returncode
 
 
