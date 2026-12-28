@@ -587,6 +587,9 @@ its WAL file grows as long as others write.
 
 ## SQLite, PostgreSQL & MySQL Drivers
 
+SQLite has no value for a number that is not a number. It stores a `.float` that is NaN as `NULL`,
+without an error. A column with `NOT NULL` refuses it.
+
 MySQL `TEXT`, `VARCHAR` and `CHAR` columns arrive as `.text`. `BLOB`,
 `VARBINARY` and `BINARY` columns arrive as `.blob` with their bytes unchanged.
 

@@ -2462,7 +2462,12 @@ type Statement = (String, Option<SqlBindings>);
 fn statement(sql: Input<'_>, params_wire: Input<'_>) -> Result<Statement, (u8, String)> {
     let input = |message: &str| (SQL_BRIDGE_INPUT, message.to_owned());
     let sql = sql.owned_text().map_err(input)?;
-    validate_no_nul(&sql).map_err(|message| (SQL_BRIDGE_STATEMENT, message.to_owned()))?;
+    if sql.as_bytes().contains(&0) {
+        return Err((
+            SQL_BRIDGE_STATEMENT,
+            "the statement contains a NUL byte".to_owned(),
+        ));
+    }
     let bindings = match params_wire.bytes() {
         [] => None,
         bytes => Some(parse_sql_bindings(bytes).map_err(input)?),

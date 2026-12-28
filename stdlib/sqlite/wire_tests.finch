@@ -1,0 +1,142 @@
+// The answers of the runtime: every kind of error, and answers that are cut or damaged. A damaged
+// one is an error, never a row with less in it.
+
+import bytes
+import sql
+import time
+
+/// https://www.sqlite.org/rescode.html has the numbers below 100.
+@Test(arguments: [
+    (1, sql.SqlError.syntax("no (SQLite error 1)")), (5, .lockTimeout("no (SQLite error 5)")),
+    (6, .lockTimeout("no (SQLite error 6)")), (8, .server("no (SQLite error 8)")), (13, .server("no (SQLite error 13)")),
+    (14, .connection("no (SQLite error 14)")), (23, .auth("no (SQLite error 23)")), (26, .connection("no (SQLite error 26)")),
+    (199, .tryAgain("no (SQLite error 517)")), (200, .server("no (SQLite error 200)")),
+    (201, .constraint(sql.Violation(sort: .check, text: "no (SQLite error 19)"))),
+    (247, .constraint(sql.Violation(sort: .other, text: "no (SQLite error 19)"))), (19, .constraint(sql.Violation(sort: .other, text: "no (SQLite error 19)"))),
+    (248, .mayBeStored("no")), (249, .server("no (SQLite error 249)")), (250, sql.onlyReads()), (252, .decode("no")), (253, .protocolError("no")),
+    (254, .connection("no")), (255, .syntax("no")),
+])
+func aNumberOfAnErrorHasItsCase(_ code: Int, _ error: sql.SqlError) {
+    let wire = [UInt8(0), UInt8(code)] + "no".utf8.toArray()
+    #expect(decodeWireError(wire) == error && decodeQueryResultWire(wire) == .err(error))
+}
+
+func answer(_ rows: Int = 1) -> [UInt8] {
+    let w = bytes.ByteWriter.empty()
+    w.writeU8(1)
+    w.writeI64BE(Int64(3))
+    w.writeU8(1)
+    w.writeI64BE(Int64(-7))
+    w.writeU32BE(UInt32(5))
+    for name in ["a", "b", "c", "d", "é"] {
+        w.writeU32BE(UInt32(name.utf8.count))
+        w.writeBytes(name.utf8.toArray())
+    }
+    w.writeU32BE(UInt32(rows))
+    let values: [sql.SqlValue] = [.nullValue, .int(Int.min), .float(-0.5), .text("ü"), .blob([0, 255])]
+    // The same form as that of the parameters, after their number.
+    let cells = bytes.ByteWriter.empty()
+    writeValues(cells, values)
+    w.writeBytes(cells.toBytes().dropFirst(4))
+    return w.toBytes()
+}
+
+@Test
+func anAnswerIsReadWholeOrNotAtAll() -> Result<Void, sql.SqlError> {
+    let whole = answer()
+    let result = decodeQueryResultWire(whole)?
+    #expect(result.rowsAffected == 3 && result.lastInsertId == .some(-7) && namesOf(result) == ["a", "b", "c", "d", "é"])
+    #expect(result.rows.map { row in row.values } == [[.nullValue, .int(Int.min), .float(-0.5), .text("ü"), .blob([0, 255])]])
+    var accepted: [Int] = []
+    for size in 1..<whole.count {
+        let isRefused = if case let .err(.protocolError(text)) = decodeQueryResultWire(whole.prefix(size)) {
+            text.hasPrefix("truncated sqlite ")
+        } else {
+            false
+        }
+        if !isRefused { accepted = accepted.appending(size) }
+    }
+    #expect(accepted.isEmpty)
+    #expect(decodeQueryResultWire(answer(2)) == .err(.protocolError("truncated sqlite value tag")))
+    #expect(decodeQueryResultWire([]) == .err(.protocolError("empty sqlite response wire")))
+    #expect(decodeQueryResultWire([2]) == .err(.protocolError("invalid sqlite response status byte 2")))
+    #expect(decodeQueryResultWire([0]) == .err(.protocolError("truncated sqlite error wire")))
+    #expect(readWireValue(bytes.ByteReader.fromBytes([9])) == .err(.protocolError("unknown sqlite value tag 9")))
+    return .ok(())
+}
+
+@Test(arguments: [
+    ([], nil), ([0], nil), ([1, 251, 53], nil), ([0, 5, 53], nil), ([0, 251, 53, 48], .some(50)), ([0, 251], nil), ([0, 251, 120], nil),
+])
+func onlyALockedFileHasALimitForTheWait(_ wire: [UInt8], _ limit: Int?) { #expect(lockLimit(wire) == limit) }
+
+/// SQLite reads a text only up to a zero byte, so the rest would be lost without a word.
+@Test
+func aStatementWithAZeroByteIsRefusedWhole() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (n INT)")?
+    let refused = sql.SqlError.syntax("the statement contains a NUL byte")
+    #expect(db.execBatch("INSERT INTO t VALUES (1);\0 INSERT INTO t VALUES (2)").err() == .some(refused))
+    #expect(db.query("SELECT 1\0 garbage", params: []).err() == .some(refused))
+    #expect(db.withRows("SELECT 1\0 garbage", params: []) { _ in .ok(0) } == .err(refused))
+    #expect(cellsOf(db, "SELECT count(*) FROM t") == .ok([[.int(0)]]))
+    return .ok(())
+}
+
+/// https://www.sqlite.org/floatingpoint.html, "SQLite converts a NaN into NULL".
+@Test
+func aFloatThatIsNoNumberBecomesNull() -> Result<Void, sql.SqlError> {
+    let db = inMemory()?
+    _ = db.execBatch("CREATE TABLE t (n REAL NOT NULL)")?
+    #expect(cellsOf(db, "SELECT ?, ?, ?", [.float(0.0 / 0.0), .float(1.0 / 0.0), .float(-1.0 / 0.0)])
+            == .ok([[.nullValue, .float(1.0 / 0.0), .float(-1.0 / 0.0)]]))
+    #expect(db.execute("INSERT INTO t VALUES (?)", params: [.float(0.0 / 0.0)]).isErr)
+    return .ok(())
+}
+
+@Test
+func aPoolRunsAStatementForEachListAlsoInATransaction() -> Result<Void, sql.SqlError> {
+    let pool = (openPool(":memory:", maxConnections: 1)?).openingAtMost(time.Duration.seconds(20))
+    _ = pool.execBatch("CREATE TABLE t (n INT UNIQUE)")?
+    let add = "INSERT INTO t VALUES (?)"
+    let none: [[sql.SqlValue]] = []
+    #expect(pool.executeEach(add, batch: [[.int(1)], [.int(2)]]) == .ok(2) && pool.executeEach(add, batch: none) == .ok(0))
+    // Outside a transaction the lists before the wrong one stay.
+    #expect(pool.executeEach(add, batch: [[.int(3)], [.int(1)], [.int(4)]]).isErr)
+    #expect(cellsOf(pool, "SELECT n FROM t ORDER BY n") == .ok([[.int(1)], [.int(2)], [.int(3)]]))
+    let undone = sql.withTransaction(pool) { (tx: SqlitePool) in tx.executeEach(add, batch: [[.int(5)], [.int(1)]]) }
+    #expect(undone.isErr && cellsOf(pool, "SELECT count(*) FROM t") == .ok([[.int(3)]]))
+    #expect(sql.withTransaction(pool) { (tx: SqlitePool) in tx.executeEach(add, batch: [[.int(5)], [.int(6)]]) } == .ok(2))
+    #expect(cellsOf(pool, "SELECT count(*) FROM t") == .ok([[.int(5)]]) && pool.peakInUse() == 1 && pool.openedCount() == 1)
+    return .ok(())
+}
+
+@Test
+func aTransactionThatIsLeftOpenInAPoolOfAFileIsUndone() -> Result<Void, sql.SqlError> {
+    inFolder { folder in
+        let file = SqliteFile.create(f"{folder}/a.db", readOnly: false)
+        let db = file.open()?
+        _ = db.execBatch("CREATE TABLE t (n INT)")?
+        #expect(file.readiness(db) == .ready)
+        // Past the calls of `SqliteDb`, which undo it themselves.
+        _ = rt_sqlite_query(db.handle.dbId, "BEGIN", [], true)
+        #expect(file.readiness(db) == .leftOpen("a transaction"))
+        _ = rt_sqlite_query(db.handle.dbId, "ROLLBACK", [], true)
+        #expect(file.readiness(db) == .ready)
+        db.close()
+        #expect(file.readiness(db) == .unusable)
+        return .ok(())
+    }
+}
+
+@Test
+func aReaderIsClosedAfterItsBlock() -> Result<Void, sql.SqlError> {
+    inFolder { folder in
+        let path = f"{folder}/a.db"
+        (open(path)?).close()
+        let reader = SqliteDb.openReadOnly(path)?
+        #expect(!reader.isClosed() && reader.use { same in cellsOf(same, "SELECT 1") } == .ok([[.int(1)]]))
+        #expect(reader.isClosed() && cellsOf(reader, "SELECT 1") == .err(.closed))
+        return .ok(())
+    }
+}

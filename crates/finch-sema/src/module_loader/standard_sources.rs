@@ -328,6 +328,7 @@ standard_modules! {
         "sqlite/wire",
         "sqlite/violation",
         "sqlite/violation_tests",
+        "sqlite/wire_tests",
         "sqlite/row_stream",
         "sqlite/sqlite_tests",
         "sqlite/cancel_tests",
