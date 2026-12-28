@@ -296,8 +296,8 @@ func processQuotePosixWindowsCmdAndPowerShell() {
     #expect(quoteWindowsCmd("") == "\"\"")
     #expect(quoteWindowsCmd("simple") == "simple")
     #expect(quoteWindowsCmd("two words") == "\"two words\"")
-    #expect(quoteWindowsCmd("a\"b") == "\"a\\\"b\"")
-    #expect(quoteWindowsCmd("100%PATH%") == "\"100%%PATH%%\"")
+    #expect(quoteWindowsCmd("a\"b") == "\"a\"\"b\"")
+    #expect(quoteWindowsCmd("100%PATH%") == "\"100%%cd:~,%PATH%%cd:~,%\"")
 
     // PowerShell quoting
     #expect(quotePowerShell("") == "''")

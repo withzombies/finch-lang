@@ -37,68 +37,46 @@ pub func quotePosix(_ arg: String) -> String {
     shlex.quotePosix(arg)
 }
 
-/// Quotes a single argument for Windows `cmd.exe` command lines, escaping
-/// embedded double quotes and `cmd.exe` metacharacters (`& | < > ^ % !`).
+/// Quotes a single argument for the command line of Windows `cmd.exe`, so that neither `cmd.exe`
+/// nor the program behind it reads a part of it as something else. A `%` becomes `%%cd:~,%`,
+/// which `cmd.exe` turns back into one `%`. It has no way to pass a line break, and ends the
+/// command there.
 pub func quoteWindowsCmd(_ arg: String) -> String {
-    if arg.isEmpty {
-        return "\"\""
-    }
+    // The rules of Rust, for a batch file as well as for a program.
+    // https://github.com/rust-lang/rust/blob/1.85.0/library/std/src/sys/pal/windows/args.rs#L251
     let raw = arg.utf8.toArray()
-    var needsQuote = false
-    for b in raw {
-        let c = Int(b)
-        if c == 32 || c == 9 || c == 34 || c == 38 || c == 124 || c == 60 || c == 62 || c == 94 || c == 37 || c == 33 || c == 40 || c == 41 {
-            needsQuote = true
-            break
-        }
-    }
-    if !needsQuote {
-        return arg
-    }
-    var out = "\""
+    if raw.last != nil && raw.last != .some(92) && !raw.contains(where: { byte in !plainForCmd(byte) }) { return arg }
+    var out: [UInt8] = [34]
     var backslashes = 0
-    for ch in arg {
-        if ch == "\\" {
-            backslashes += 1
-        } else if ch == "\"" {
-            if backslashes > 0 {
-                out = out + "\\".repeating(backslashes * 2)
-                backslashes = 0
-            }
-            out = out + "\\\""
-        } else if ch == "%" {
-            if backslashes > 0 {
-                out = out + "\\".repeating(backslashes)
-                backslashes = 0
-            }
-            out = out + "%%"
-        } else {
-            if backslashes > 0 {
-                out = out + "\\".repeating(backslashes)
-                backslashes = 0
-            }
-            out = out + ch
+    for byte in raw {
+        if byte == 34 {
+            // `cmd.exe` knows only "" for a quote. A program halves the backslashes before it.
+            for _ in 0..<backslashes { out = out.appending(92) }
+            out = out.appending(34)
+        } else if byte == 37 || byte == 13 {
+            out = out.appending(contentsOf: "%%cd:~,".utf8.toArray())
         }
+        backslashes = if byte == 92 { backslashes + 1 } else { 0 }
+        out = out.appending(byte)
     }
-    if backslashes > 0 {
-        out = out + "\\".repeating(backslashes * 2)
-    }
-    return out + "\""
+    for _ in 0..<backslashes { out = out.appending(92) }
+    return String.fromUtf8Lossy(out.appending(34))
 }
 
-/// Quotes a single argument safely for PowerShell using single-quote literal
-/// wrapping (`'` doubled to `''`).
+/// Quotes a single argument for PowerShell with single quotes. PowerShell also ends such a text
+/// at a curly quote, so each of the five kinds is doubled.
 pub func quotePowerShell(_ arg: String) -> String {
-    if arg.isEmpty {
-        return "''"
-    }
-    // The same characters need no quotes in either shell.
-    if quotePosix(arg) == arg { return arg }
-    return "'" + arg.replacing("'", with: "''") + "'"
+    let raw = arg.utf8.toArray()
+    let isPlain = raw.first != nil && raw.first != .some(45) && !raw.contains(where: { byte in !plainForPowerShell(byte) })
+    if isPlain { return arg }
+    var out = arg
+    for quote in ["'", "\u{2018}", "\u{2019}", "\u{201A}", "\u{201B}"] { out = out.replacing(quote, with: quote + quote) }
+    return "'" + out + "'"
 }
 
 /// Quotes `arg` according to the target `shell` dialect (using the host OS to
-/// resolve `.systemDefault`).
+/// resolve `.systemDefault`). A `.custom` shell gets the quotes of `sh`, which `fish` for
+/// example reads in another way if there is a backslash.
 pub func quoteForShell(_ arg: String, shell: Shell) -> String {
     match shell {
         case .systemDefault => match platform() {
@@ -115,6 +93,17 @@ pub func quoteForShell(_ arg: String, shell: Shell) -> String {
 }
 
 // Private helpers
+
+// Letters, digits and #$*+-./:?@\_ need no quotes.
+func plainForCmd(_ byte: UInt8) -> Bool {
+    if byte >= 128 || (byte >= 48 && byte <= 58) || (byte >= 63 && byte <= 90) || (byte >= 97 && byte <= 122) { return true }
+    return byte == 35 || byte == 36 || byte == 42 || byte == 43 || (byte >= 45 && byte <= 47) || byte == 92 || byte == 95
+}
+
+// Not `@`, which spreads a variable, or `,`, which makes a list.
+func plainForPowerShell(_ byte: UInt8) -> Bool {
+    (byte >= 48 && byte <= 58) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (byte >= 45 && byte <= 47) || byte == 95 || byte == 61
+}
 
 func resolveShellInvocation(_ script: String, shell: Shell, host: PlatformOs) -> (String, [String]) {
     match shell {

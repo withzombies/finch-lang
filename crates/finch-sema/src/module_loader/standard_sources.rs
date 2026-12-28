@@ -598,6 +598,7 @@ standard_modules! {
         "process/shell",
         "process/process_tests",
         "process/pipeline_tests",
+        "process/edges_tests",
     ],
     "uri" = 37 => STD_URI ["uri/uri", "uri/paths", "uri/percent", "uri/parser", "uri/standard_tests", "uri/uri_tests"],
     "cli" = 38 => STD_CLI ["cli/cli", "cli/arguments", "cli/cli_tests"],

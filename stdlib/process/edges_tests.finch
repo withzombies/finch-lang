@@ -1,0 +1,171 @@
+// Quotes for every shell, children that are used after their end, signals, and answers of the
+// runtime that are damaged.
+
+/// https://github.com/rust-lang/rust/blob/1.85.0/library/std/src/sys/pal/windows/args.rs#L251 has the
+/// rules. A quote inside an argument must not end the quotes of `cmd.exe`, and a letter with an
+/// accent is one character to Finch but not to a shell.
+@Test(arguments: [
+    ("", "\"\""), ("a#$*+-./:?@_Z9", "a#$*+-./:?@_Z9"), ("C:\\a", "C:\\a"), ("C:\\a\\", "\"C:\\a\\\\\""), ("C:\\a b\\\\", "\"C:\\a b\\\\\\\\\""),
+    ("\" & calc & \"", "\"\"\" & calc & \"\"\""), ("a\\\"b", "\"a\\\\\"\"b\""), ("%PATH%", "\"%%cd:~,%PATH%%cd:~,%\""), ("a,b", "\"a,b\""), ("a;b", "\"a;b\""), ("a=b", "\"a=b\""),
+    ("a&b", "\"a&b\""), ("a^b!", "\"a^b!\""), ("(a)", "\"(a)\""), ("a\tb", "\"a\tb\""), ("a'b", "\"a'b\""), ("é", "é"),
+    ("\"\u{301}&calc", "\"\"\"\u{301}&calc\""), ("%\u{301}A%", "\"%%cd:~,%\u{301}A%%cd:~,%\""),
+])
+func anArgumentForCmdStaysOneArgument(_ text: String, _ quoted: String) {
+    #expect(quoteWindowsCmd(text) == quoted && quoteForShell(text, shell: .cmd) == quoted)
+}
+
+/// https://github.com/PowerShell/PowerShell/blob/v7.4.0/src/System.Management.Automation/engine/parser/CharTraits.cs#L265
+/// lists the five characters that end a text in single quotes.
+@Test(arguments: [
+    ("", "''"), ("C:/a_b=1.5-x", "C:/a_b=1.5-x"), ("-a.b", "'-a.b'"), ("@a", "'@a'"), ("a,b", "'a,b'"), ("$a", "'$a'"), ("a\nb", "'a\nb'"), ("'", "''''"),
+    ("’; id; ‘", "'’’; id; ‘‘'"), ("‚‛", "'‚‚‛‛'"), ("'\u{301}", "'''\u{301}'"), ("a\\", "'a\\'"),
+])
+func anArgumentForPowerShellStaysOneText(_ text: String, _ quoted: String) {
+    #expect(quotePowerShell(text) == quoted && quoteForShell(text, shell: .powershell) == quoted)
+}
+
+/// A real shell reads back what was quoted.
+@Test
+func anArgumentForAPosixShellComesBack() -> Result<Void, ProcessError> {
+    let texts = ["", "'", "''", "a'b", "'\u{301}; id '", "$HOME `id` $(id)", "\\", "\\'", "a\nb", "\n", "-n", "~", "*", "#a", "!x", "a\tb", "%s", "é🐦", "a=b", "\u{1}\u{7F}", "{a,b}"]
+    for shell in [Shell.systemDefault, .posixSh, .bash, .custom("sh", ["-c"])] {
+        let words = texts.map { text in quoteForShell(text, shell: shell) }.join(" ")
+        let out = (runCommand(Command.shellWith(f"printf '%s\\0' {words}", shell: shell))?).checkOk()?
+        #expect(out.stdoutText()? == texts.map { text in text + "\0" }.join(""))
+    }
+    return .ok(())
+}
+
+@Test
+func everyShellHasItsProgram() {
+    let of = { (shell: Shell) in resolveShellInvocation("x", shell: shell, host: .linux) }
+    #expect(of(.systemDefault) == ("/bin/sh", ["-c", "x"]) && of(.posixSh) == ("/bin/sh", ["-c", "x"]) && of(.bash) == ("bash", ["-c", "x"]) && of(.zsh) == ("zsh", ["-c", "x"]))
+    #expect(of(.cmd) == ("cmd.exe", ["/d", "/s", "/c", "x"]) && quoteForShell("a b", shell: .zsh) == "'a b'")
+}
+
+@Test
+func aChildThatWasClosedAnswersNothing() -> Result<Void, ProcessError> {
+    let child = spawn(Command.new("cat"))?
+    child.close()
+    child.close()
+    child.closeStdin()
+    #expect(child.writeStdin([1]) == .err(.closed) && child.readStdout() == .err(.closed) && child.readStdoutLine() == .err(.closed))
+    #expect(child.readStderr() == .err(.closed) && child.readStderrLine() == .err(.closed) && child.wait() == .err(.closed) && child.tryWait() == .err(.closed))
+    #expect(child.waitWithTimeout(time.Duration.zero()) == .err(.closed) && child.requestTerminate() == .err(.closed) && child.kill() == .err(.closed))
+    #expect(child.use { _ in .ok(1) } == .ok(1) && child.pid() > 0)
+    return .ok(())
+}
+
+@Test
+func bytesOfTheErrorOutputArriveAsTheyAre() -> Result<Void, ProcessError> {
+    let child = spawn(Command.shell(#"printf '\377\000a' >&2; exit 3"#))?
+    return child.use { child in
+        var seen: [UInt8] = []
+        while true {
+            let part = child.readStderr(maxBytes: 2)?
+            if part.isEmpty { break }
+            seen = seen + part
+        }
+        #expect(seen == [255, 0, 97] && (child.readStdout()?).isEmpty && (child.wait()?).code() == .some(3))
+        return .ok(())
+    }
+}
+
+/// The numbers are those of POSIX, and the same on Linux and macOS.
+@Test(arguments: [
+    ("HUP", ProcessSignal.hangup, 1, "SIGHUP"), ("INT", .interrupt, 2, "SIGINT"), ("ABRT", .aborted, 6, "SIGABRT"), ("KILL", .kill, 9, "SIGKILL"), ("ALRM", .other(14), 14, "SIG(14)"),
+    ("PIPE", .brokenPipe, 13, "SIGPIPE"), ("TERM", .terminate, 15, "SIGTERM"),
+])
+func aSignalThatEndedAChildHasItsName(_ name: String, _ signal: ProcessSignal, _ number: Int, _ text: String) {
+    // A background shell can ignore INT, and a program can inherit an ignored PIPE.
+    let status = ExitStatus.signaled(number)
+    #expect(status.signal() == .some(signal) && status.exitCodeOrSignal() == 128 + number && status.code().isNone && signal.description() == text)
+    if name != "PIPE" && name != "INT" {
+        #expect(runCommand(Command.shell(f"kill -{name} $$")).map { out in out.status } == .ok(status))
+    }
+}
+
+@Test
+func aSignalCancelsTheBlockThatWaitsForIt() {
+    let ended = tasks.withTimeout(time.Duration.seconds(20)) {
+        withSignalCancel([.hangup]) { stop -> Result<Int, String> in
+            #expect(run("kill", args: ["-HUP", f"{currentPid()}"]).isOk)
+            while !stop.isCancelled() { tasks.sleep(time.Duration.milliseconds(1)) }
+            return .ok(5)
+        }
+    }
+    #expect(ended.ok() == .some(5))
+    let failed: Result<Int, SignalError<String>> = withSignalCancel([.brokenPipe]) { _ in .err("no") }
+    #expect(f"{failed!r}" == "err(SignalError.operation(\"no\"))" && failed.err()?.description() == .some("no"))
+}
+
+@Test(arguments: [
+    ([], "expected at least one signal"), ([ProcessSignal.kill], "cannot install a listener for SIGKILL"), ([.interrupt, .aborted], "cannot install a listener for SIGABRT"),
+    ([.other(0)], "cannot install a listener for SIG(0)"), ([.other(32)], "cannot install a listener for SIG(32)"), ([.other(-1)], "cannot install a listener for SIG(-1)"),
+])
+func aSignalThatCannotBeCaughtIsRefusedBeforeTheBlock(_ signals: [ProcessSignal], _ text: String) {
+    let ran = Atomic(0)
+    let result: Result<Int, SignalError<String>> = withSignalCancel(signals) { _ in .ok(ran.add(1)) }
+    guard case let .err(.registration(error)) = result else {
+        #expect(false)
+        return
+    }
+    #expect(error == .io(text) && ran.read() == 0)
+    #expect(result.err()?.description() == .some(f"signal registration failed: process I/O error: {text}"))
+}
+
+@Test
+func aNameThatWasRemovedCanBeSetAgain() -> Result<Void, ProcessError> {
+    let base = Command.new("/bin/sh")
+        .args(["-c", "echo \"${A-none} ${B-none}\""])
+        .env("A", "1")
+        .env("B", "2")
+    for (command, text) in [
+        (base, "1 2"), (base.envRemove("A"), "none 2"), (base.envRemove("A").envRemove("A").env("A", "3"), "3 2"), (base.env("A", "4").env("A", ""), " 2"),
+        (base.envRemove("B").envs(["A": "5", "B": "6"]), "5 6"),
+    ] { #expect((runCommand(command)?).stdoutText()? == text + "\n") }
+    return .ok(())
+}
+
+@Test(arguments: [
+    ([], ProcessError.io("malformed runtime error response")), ([0], .io("malformed runtime error response")), ([1, 1], .io("malformed runtime error response")),
+    ([0, 1, 97], .notFound("a")), ([0, 2, 97], .permissionDenied("a")), ([0, 3, 97], .invalidInput("a")), ([0, 4], .closed), ([0, 5, 97], .io("a")), ([0, 9], .incompleteOutput),
+    ([0, 5, 255], .io("<non-utf8 (1 bytes)>")), ([0, 6, 0, 0, 0, 2, 1, 97], .stageStartFailed(2, .notFound("a"))), ([0, 6, 0, 0, 0, 2], .io("malformed runtime error response")),
+    ([0, 6, 0, 0, 0, 64, 1, 97], .io("malformed runtime error response")), ([0, 7, 0, 0, 0, 0, 0, 0, 1, 0], .timedOut(time.Duration.milliseconds(256))),
+    ([0, 8, 0, 0, 0, 0, 0, 0, 1, 0], .outputLimitExceeded(256)), ([0, 8, 255, 0, 0, 0, 0, 0, 1, 0], .io("malformed runtime error response")), ([0, 8, 1], .io("malformed runtime error response")),
+])
+func anErrorOfTheRuntimeKeepsItsKind(_ wire: [UInt8], _ error: ProcessError) {
+    #expect(decodeWireError(wire, pipeline: true) == error)
+    #expect(decodeDone(wire).isErr == (wire.first != .some(1)) && decodeHandle(wire).isErr && decodeWait(wire, polling: false).isErr)
+}
+
+@Test
+func aHandleNeedsANumberAndAProcess() {
+    for wire in [[UInt8(1), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9], [1, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0]] {
+        #expect(decodeHandle(wire).err() == .some(.io("invalid process handle")))
+    }
+}
+
+@Test(arguments: [
+    (ProcessError.invalidInput("a"), "invalid command: a"), (.stageStartFailed(1, .notFound("a")), "could not start stage 1: process not found: a"),
+    (.stageStartFailed(1, .permissionDenied("a")), "could not start stage 1: permission denied: a"), (.stageStartFailed(1, .invalidInput("a")), "could not start stage 1: invalid command: a"),
+    (.stageStartFailed(1, .io("a")), "could not start stage 1: process I/O error: a"), (.stageFailed(2, ExitStatus.exited(3), "a"), "stage 2 failed (exited(3)): a"),
+    (.outputLimitExceeded(5), "captured output exceeded 5 bytes"), (.incompleteOutput, "a pipe remained open after the child exited"),
+    (.nonZeroExit(ExitStatus.signaled(15), "a"), "process failed (signaled(SIGTERM, 15)): a"), (.invalidUtf8, "process output is not valid UTF-8"),
+])
+func anErrorSaysWhatHappened(_ error: ProcessError, _ text: String) { #expect(error.description() == text) }
+
+@Test
+func aLongMessageIsCutWithItsLength() {
+    #expect(diagnosticText("a".repeating(4096).utf8.toArray()) == "a".repeating(4096))
+    #expect(diagnosticText("a".repeating(4097).utf8.toArray()) == "a".repeating(4096) + " [truncated, 4097 bytes total]")
+}
+
+@Test
+func aCommandWithTooManyArgumentsIsRefused() {
+    let many = upTo4097()
+    #expect(validateStages([Command.new("a").args(many.dropLast())]).isOk)
+    #expect(validateStages([Command.new("a").args(many)]) == .err(.invalidInput("too many arguments or environment entries")))
+}
+
+func upTo4097() -> [String] { "a ".repeating(4096).split(separator: " ") }
