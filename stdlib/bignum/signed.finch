@@ -341,12 +341,12 @@ func hashBigInt64(_ sign: Int, _ mag: BigUInt) -> Int {
     return (h ^ mag.hashTag) &* 1_099_511_628_211
 }
 
-// The sign and the text after it, or nil for an empty string.
 // An error shows the text that the caller gave, with its sign and prefix.
 func withWholeText(_ error: BigNumError, _ text: String) -> BigNumError {
     if case .invalidSyntax(_) = error { .invalidSyntax(text) } else { error }
 }
 
+// The sign and the text after it, or nil for an empty string.
 func splitSign(_ s: String) -> (Int, String)? {
     if s.isEmpty { return nil }
     let negative = s.hasPrefix("-")

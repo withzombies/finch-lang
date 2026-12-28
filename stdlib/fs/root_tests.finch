@@ -310,9 +310,10 @@ func cancelledPublicationClosesEscapedStagesAndLeavesNoFiles() {
                         }
                     }
                 }
-                precondition(timeout == .err(.expired) && stage.isClosed() && output.isClosed())
-                precondition(output.write([2]).isErr)
-                precondition((root.readDir(".")?).count == 0)
+                #expect(timeout == .err(.expired))
+                #expect(stage.isClosed() && output.isClosed())
+                #expect(output.write([2]).isErr)
+                #expect((root.readDir(".")?).map { entry in entry.name } == [])
                 return .ok(())
             }
             #expect(check().isOk)

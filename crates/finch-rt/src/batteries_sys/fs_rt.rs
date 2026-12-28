@@ -589,7 +589,16 @@ mod os_impl {
                 .map_err(map_fs_io_error)?;
             return Ok(vec![1]);
         }
-        fs::remove_file(path).map_err(map_fs_io_error)?;
+        fs::remove_file(path).map_err(|error| {
+            // POSIX lets `unlink` say EPERM for a directory, and macOS does. Linux says EISDIR.
+            let is_directory = error.raw_os_error() == Some(libc::EPERM)
+                && fs::symlink_metadata(path).is_ok_and(|found| found.is_dir());
+            map_fs_io_error(if is_directory {
+                io::Error::from_raw_os_error(libc::EISDIR)
+            } else {
+                error
+            })
+        })?;
         Ok(vec![1])
     }
 

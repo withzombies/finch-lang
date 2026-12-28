@@ -217,8 +217,8 @@ func fsDecodeUtf8MultiByteAndRejectionCases() {
 
 @Test
 func fsTopLevelConvenienceAliasesAtomicWriteStringListDirAndRemoveAll() {
-    let root = "/tmp/finch_fs_ergonomic_test_1"
-    let _ = removeAll(root)
+    // Two runs at the same time each have a folder of their own.
+    let root = #require(createTestTempDir("top-level"))
     #expect(createDirAll(f"{root}/sub").isOk)
     let filePath = f"{root}/sub/hello.txt"
     #expect(atomicWriteString(filePath, "hi finch").isOk)
