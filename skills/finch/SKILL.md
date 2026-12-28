@@ -191,6 +191,8 @@ Details that commonly cost a compile:
   names every value.
 - Writing an `init` for a struct removes its generated initializer and
   `copy`. Prefer a `static func` that builds the value.
+- An import holds for every file of its folder, under its last name. Two imported modules
+  with one last name, as in `app.a.pages` and `app.b.pages`, are an error (E0283).
 - A pattern in `let`, `var` or `for` must match every value (E0312). `let .ok(v) = r` is an
   error: use `guard case let`, `if case let`, `match` or `?`. Tuples are fine.
 - Join patterns with `|`, as in `case .a | .b => 1`. A comma is an error.
