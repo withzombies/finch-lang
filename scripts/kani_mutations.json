@@ -4699,7 +4699,7 @@
     "path": "crates/finch-rt/src/batteries_sys/http_rt.rs",
     "before": "Err(why) => acc.fault = Some(why),",
     "after": "Err(_) => {}",
-    "harness": "kani_proofs::batteries_sys::proof_batt_sys_http_wire_and_headers",
+    "harness": "kani_proofs::batteries_sys::proof_batt_sys_http_header_reset",
     "expect": "a header that is left out is reported"
   },
   {
@@ -4707,7 +4707,7 @@
     "path": "crates/finch-rt/src/batteries_sys/http_rt.rs",
     "before": "self.0.retain(|(known, _)| *known != socket);",
     "after": "",
-    "harness": "kani_proofs::batteries_sys::proof_batt_sys_http_wire_and_headers",
+    "harness": "kani_proofs::batteries_sys::proof_batt_sys_http_socket_callback",
     "expect": "one entry for each socket that curl waits for"
   },
   {

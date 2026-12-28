@@ -540,7 +540,8 @@ pub(super) fn proof_batt_sys_sqlite_tlv_and_flags() {
 }
 
 /// Proves HTTP method/URL/header injection guards, version preference & negotiated
-/// version mapping, status clamping, and production `unsafe` libcurl callbacks directly.
+/// version mapping, status clamping and the request wire. Each libcurl callback has a proof
+/// of its own, because one proof of everything needs more than 20 GB.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(24))]
 pub(super) fn proof_batt_sys_http_wire_and_headers() {
@@ -595,8 +596,13 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
         }
         Err(_) => assert_ne!(len, 2),
     }
+}
 
-    // The socket callback keeps one entry for a socket and forgets a removed one.
+/// Proves that the production `unsafe` `socket_cb` keeps one entry for a socket and
+/// forgets a removed one.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(6))]
+pub(super) fn proof_batt_sys_http_socket_callback() {
     let mut interests = SocketInterests::default();
     let (first, second): (i32, i32) = (kani::any(), kani::any());
     for what in [first, second] {
@@ -623,9 +629,13 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
         first & 3 != 0 && second & 3 != 0,
         "a waiting socket changes its interest"
     );
+}
 
-    // Directly prove production `unsafe` `body_write_cb` and `header_write_cb`.
-    // Re-derive raw `userdata` pointers after each direct access to `body_acc` / `hdr_acc`
+/// Proves the production `unsafe` `body_write_cb`: its guards, both limits and the bytes.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(6))]
+pub(super) fn proof_batt_sys_http_body_callback() {
+    // Re-derive raw `userdata` pointers after each direct access to `body_acc`
     // so Stacked Borrows stays valid across calls.
     let mut body_acc = BodyAccumulator::default();
     // SAFETY: Null pointer returns 0 before any dereference.
@@ -695,7 +705,15 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
     assert_eq!(written, if cap < 4 { 0 } else { 2 });
     assert_eq!(body_acc.overflowed, cap < 4);
     assert_eq!(body_acc.bytes.len(), 2 + written);
+}
 
+/// Proves the guards of the production `unsafe` `header_write_cb`, and that a value keeps
+/// bytes that are not UTF-8.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(6))]
+pub(super) fn proof_batt_sys_http_header_value() {
+    // Re-derive raw `userdata` pointers after each direct access to `hdr_acc`
+    // so Stacked Borrows stays valid across calls.
     let mut hdr_acc = HeaderAccumulator::default();
     // SAFETY: Null pointer returns 0 before any dereference.
     assert_eq!(
@@ -721,7 +739,8 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
         },
         0
     );
-    let h1 = *b"X:1\r\n";
+    // Bytes that are not UTF-8 are a value.
+    let h1 = *b"X:\xe9\r\n";
     // SAFETY: `h1` is valid for reads of 5 bytes and `hdr_acc` is uniquely borrowed.
     assert_eq!(
         unsafe {
@@ -736,23 +755,24 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
     );
     assert_eq!(hdr_acc.headers.len(), 1);
     assert!(hdr_acc.fault.is_none());
-    // Bytes that are not UTF-8 are a value. A line without a name is no header.
-    let opaque = [b'X', b':', 0xe9];
-    // SAFETY: `opaque` is valid for reads of 3 bytes and `hdr_acc` is uniquely borrowed.
-    let taken = unsafe {
-        header_write_cb(
-            opaque.as_ptr(),
-            1,
-            opaque.len(),
-            core::ptr::addr_of_mut!(hdr_acc).cast(),
-        )
-    };
-    assert_eq!(taken, opaque.len());
+    let value = &hdr_acc.headers[0].1;
     assert!(
-        hdr_acc.headers.len() == 2 && hdr_acc.fault.is_none(),
+        value.len() == 1 && value[0] == 0xe9,
         "a value keeps its bytes"
     );
-    assert!(hdr_acc.headers[1].1.len() == 1 && hdr_acc.headers[1].1[0] == 0xe9);
+}
+
+/// Proves that `header_write_cb` reports a line that is no header, and that the status line
+/// of the next response forgets the headers and the report.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(9))]
+pub(super) fn proof_batt_sys_http_header_reset() {
+    let mut hdr_acc = HeaderAccumulator::default();
+    let has_header: bool = kani::any();
+    if has_header {
+        hdr_acc.headers.push((String::new(), Vec::new()));
+    }
+    // A line without a name is no header.
     let odd = [b':', b'x', b'y'];
     // SAFETY: `odd` is valid for reads of 3 bytes and `hdr_acc` is uniquely borrowed.
     let taken = unsafe {
@@ -765,9 +785,11 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
     };
     assert_eq!(taken, odd.len());
     assert!(
-        hdr_acc.headers.len() == 2 && hdr_acc.fault.is_some(),
+        hdr_acc.headers.len() == usize::from(has_header) && hdr_acc.fault.is_some(),
         "a header that is left out is reported"
     );
+    #[cfg(kani)]
+    kani::cover!(has_header, "a status line follows a header and a report");
     let redir = *b"HTTP/1.1";
     // SAFETY: `redir` is valid for reads of 8 bytes; status line resets headers.
     assert_eq!(
@@ -853,6 +875,10 @@ pub fn run_smoke_proofs() {
     proof_sqlite_wait_budget();
     proof_batt_sys_sqlite_tlv_and_flags();
     proof_batt_sys_http_wire_and_headers();
+    proof_batt_sys_http_socket_callback();
+    proof_batt_sys_http_body_callback();
+    proof_batt_sys_http_header_value();
+    proof_batt_sys_http_header_reset();
     proof_batt_sys_process_wire_and_validation();
 
     // Run full ARC teardown under the native and Miri schedulers.

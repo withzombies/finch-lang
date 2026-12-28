@@ -137,7 +137,7 @@ impl SocketInterests {
 /// # Safety
 /// `userdata` must be null or point to a live, uniquely accessible
 /// [`SocketInterests`].
-// KANI: proof_batt_sys_http_wire_and_headers
+// KANI: proof_batt_sys_http_socket_callback
 pub unsafe extern "C" fn socket_cb(
     _easy: *mut core::ffi::c_void,
     socket: i32,
@@ -147,7 +147,7 @@ pub unsafe extern "C" fn socket_cb(
 ) -> i32 {
     if !userdata.is_null() {
         // SAFETY: Caller guarantees `userdata` is a valid `&mut SocketInterests`.
-        // KANI: proof_batt_sys_http_wire_and_headers
+        // KANI: proof_batt_sys_http_socket_callback
         let interests = unsafe { &mut *userdata.cast::<SocketInterests>() };
         interests.set(socket, what);
     }
@@ -160,7 +160,7 @@ pub unsafe extern "C" fn socket_cb(
 /// If `size * nmemb > 0`, `ptr` must be valid for reads of `size * nmemb` bytes
 /// (when non-null) and `userdata` must be null or point to a live, uniquely
 /// accessible [`BodyAccumulator`].
-// KANI: proof_batt_sys_http_wire_and_headers
+// KANI: proof_batt_sys_http_body_callback
 pub unsafe extern "C" fn body_write_cb(
     ptr: *const u8,
     size: usize,
@@ -177,14 +177,14 @@ pub unsafe extern "C" fn body_write_cb(
         return 0;
     }
     // SAFETY: Caller guarantees `userdata` is a valid `&mut BodyAccumulator`.
-    // KANI: proof_batt_sys_http_wire_and_headers
+    // KANI: proof_batt_sys_http_body_callback
     let acc = unsafe { &mut *userdata.cast::<BodyAccumulator>() };
     if acc.bytes.len().saturating_add(total) > acc.limit() {
         acc.overflowed = true;
         return 0;
     }
     // SAFETY: Caller guarantees `ptr` is readable for `total` bytes.
-    // KANI: proof_batt_sys_http_wire_and_headers
+    // KANI: proof_batt_sys_http_body_callback
     let chunk = unsafe { core::slice::from_raw_parts(ptr, total) };
     acc.bytes.extend_from_slice(chunk);
     total
@@ -196,7 +196,7 @@ pub unsafe extern "C" fn body_write_cb(
 /// If `size * nmemb > 0`, `ptr` must be valid for reads of `size * nmemb` bytes
 /// (when non-null) and `userdata` must be null or point to a live, uniquely
 /// accessible [`HeaderAccumulator`].
-// KANI: proof_batt_sys_http_wire_and_headers
+// KANI: proof_batt_sys_http_header_value
 pub unsafe extern "C" fn header_write_cb(
     ptr: *const u8,
     size: usize,
@@ -213,10 +213,10 @@ pub unsafe extern "C" fn header_write_cb(
         return 0;
     }
     // SAFETY: Caller guarantees `ptr` is readable for `total` bytes.
-    // KANI: proof_batt_sys_http_wire_and_headers
+    // KANI: proof_batt_sys_http_header_value
     let chunk = unsafe { core::slice::from_raw_parts(ptr, total) };
     // SAFETY: Caller guarantees `userdata` is a valid `&mut HeaderAccumulator`.
-    // KANI: proof_batt_sys_http_wire_and_headers
+    // KANI: proof_batt_sys_http_header_value
     let acc = unsafe { &mut *userdata.cast::<HeaderAccumulator>() };
     if chunk.starts_with(b"HTTP/") {
         // New response status line (e.g. after following a redirect): reset headers.

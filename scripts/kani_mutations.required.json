@@ -217,7 +217,7 @@
     "wire-write-inserts",
     "wire-write-swap"
   ],
-  "kani_proofs::batteries_sys::proof_batt_sys_http_wire_and_headers": [
+  "kani_proofs::batteries_sys::proof_batt_sys_http_socket_callback": [
     "http-socket-listed-twice"
   ],
   "kani_proofs::batteries_sys::proof_packed_table_bounds": [
