@@ -8,7 +8,7 @@ use finch_diagnostics::{DiagnosticBag, Severity};
 use finch_sema::rewrite::check_package_changed;
 use finch_sema::{ImportGraph, PackageInput, SemaConfig, SemaOutput, check_package_for};
 
-use crate::change::{Change, ChangePlace, Dropped, Selection};
+use crate::change::{Change, ChangePlace, Dropped, Scope, Selection};
 use crate::rewriter::{Mutator, Wanted};
 
 /// A checked package that holds changes of itself.
@@ -20,18 +20,18 @@ pub struct Changed {
     pub dropped: Vec<Dropped>,
 }
 
-/// Check `input` with other forms of the code in `package`. A package with a
+/// Check `input` with other forms of the code in `scope`. A package with a
 /// mistake of its own comes back as it is, with its diagnostics and no change.
 pub fn check_changed(
     input: &PackageInput,
     config: SemaConfig,
     graph: ImportGraph,
-    package: &str,
+    scope: &Scope,
     selection: &Selection,
 ) -> Changed {
     let mut search = Search {
         check: &|wanted| {
-            let mutator = Mutator::new(package.to_owned(), selection.clone(), wanted);
+            let mutator = Mutator::new(scope.clone(), selection.clone(), wanted);
             let mutator = Arc::new(mutator);
             let sema = check_package_changed(input, config, graph, mutator.clone());
             (sema, mutator.changes())
@@ -118,4 +118,56 @@ fn first_error(diagnostics: &DiagnosticBag) -> Option<String> {
         Some(code) => format!("{code}: {}", error.message),
         None => error.message.clone(),
     })
+}
+
+/// No form of the catalog is refused today, so the check here is a small one that
+/// refuses two of them and tells only of the first.
+#[test]
+fn a_form_that_is_no_program_is_left_out_with_the_reason() {
+    let input = |text: &str| PackageInput::single_file("app.finch".to_owned(), text.to_owned());
+    let check =
+        |text: &str| check_package_for(&input(text), SemaConfig::default(), ImportGraph::Tests);
+    let source = "func f(_ a: Int) -> [Bool] { [a < 1, a < 2, a < 3, a < 4, a < 5] }\n";
+    let scope = Scope {
+        package: input(source).package_name,
+        within: None,
+    };
+    let kinds = Selection::of(crate::catalog::Kind::named("border"));
+    let all = check_changed(
+        &input(source),
+        SemaConfig::default(),
+        ImportGraph::Tests,
+        &scope,
+        &kinds,
+    );
+    assert_eq!(all.changes.len(), 5);
+    let is_bad = |change: &Change| ["a < 2", "a < 5"].contains(&change.text.as_str());
+    let mut search = Search {
+        check: &|wanted| {
+            let is_in = |change: &&Change| match &wanted {
+                Wanted::AllBut(refused) => !refused.contains(&change.place),
+                Wanted::Only(places) => places.contains(&change.place),
+            };
+            let changes: Vec<_> = all.changes.iter().filter(is_in).cloned().collect();
+            let is_broken = changes.iter().any(is_bad);
+            let source = if is_broken {
+                "func f() -> Int { true }\n"
+            } else {
+                source
+            };
+            (check(source), changes)
+        },
+        refused: BTreeSet::new(),
+        dropped: Vec::new(),
+    };
+    search.refuse(&all.changes);
+    search.refuse(&all.changes[2..]);
+    let dropped = search.dropped.iter();
+    let dropped: Vec<_> = dropped
+        .map(|dropped| dropped.change.text.as_str())
+        .collect();
+    assert_eq!(dropped, ["a < 2", "a < 5"]);
+    for dropped in &search.dropped {
+        assert!(dropped.reason.starts_with('E'), "{}", dropped.reason);
+    }
 }

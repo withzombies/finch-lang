@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use finch_mir::{Borrow, LowerOptions, lower_typed_package};
-use finch_mutate::{Kind, Selection, check_changed};
+use finch_mutate::{Kind, Scope, Selection, check_changed};
 use finch_sema::{ImportGraph, SemaConfig, module_loader::load_directory_input};
 
 fn modules() -> Vec<PathBuf> {
@@ -28,7 +28,11 @@ fn check(module: &PathBuf) -> (usize, Vec<String>) {
     let input = load_directory_input(module, name).unwrap();
     let selection = Selection::of(Kind::all());
     let config = SemaConfig::default();
-    let changed = check_changed(&input, config, ImportGraph::Tests, name, &selection);
+    let scope = Scope {
+        package: name.to_owned(),
+        within: None,
+    };
+    let changed = check_changed(&input, config, ImportGraph::Tests, &scope, &selection);
     let diagnostics = &changed.sema.diagnostics;
     assert!(!diagnostics.has_errors(), "{name}: {diagnostics:?}");
     let count = changed.changes.len();
@@ -45,7 +49,13 @@ fn check(module: &PathBuf) -> (usize, Vec<String>) {
         )
     });
     let dropped = dropped.collect();
-    for optimize in [false, true] {
+    // An unoptimized compiler needs minutes for the second one.
+    let both: &[bool] = if cfg!(debug_assertions) {
+        &[false]
+    } else {
+        &[false, true]
+    };
+    for &optimize in both {
         let options = LowerOptions {
             debug_assertions: !optimize,
             optimize,
@@ -66,15 +76,7 @@ fn every_change_of_the_library_is_a_program() {
     let results = Mutex::new(Vec::new());
     let work = || {
         while let Some(module) = modules.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let start = std::time::Instant::now();
             let result = check(module);
-            println!(
-                "{} {:?} {} dropped {:#?}",
-                module.file_name().unwrap().display(),
-                start.elapsed(),
-                result.0,
-                result.1
-            );
             results.lock().unwrap().push((module, result));
         }
     };
@@ -85,19 +87,10 @@ fn every_change_of_the_library_is_a_program() {
             worker.spawn_scoped(scope, work).unwrap();
         }
     });
-    let mut results = results.into_inner().unwrap();
-    results.sort();
-    let mut total = 0;
-    let mut all_dropped = Vec::new();
-    for (module, (count, dropped)) in results {
-        println!(
-            "{}: {count} changes, {} dropped",
-            module.display(),
-            dropped.len()
-        );
-        total += count;
-        all_dropped.extend(dropped);
-    }
-    println!("{total} changes\n{}", all_dropped.join("\n"));
+    let results = results.into_inner().unwrap();
+    let total: usize = results.iter().map(|(_, (count, _))| count).sum();
+    println!("{total} changes in {} modules", results.len());
     assert!(total > 10_000);
+    let dropped = results.into_iter().flat_map(|(_, (_, dropped))| dropped);
+    assert_eq!(dropped.collect::<Vec<_>>(), [""; 0]);
 }

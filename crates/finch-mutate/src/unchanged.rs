@@ -46,7 +46,7 @@ const fn at(module: &'static str, function: &'static str, position: usize) -> Un
 }
 
 /// The guide shows this list, and a test compares the two.
-pub const UNCHANGED_CALLS: [UnchangedCall; 12] = [
+pub const UNCHANGED_CALLS: [UnchangedCall; 10] = [
     all("", "print"),
     all("log", "log"),
     all("log", "trace"),
@@ -54,9 +54,6 @@ pub const UNCHANGED_CALLS: [UnchangedCall; 12] = [
     all("log", "info"),
     all("log", "warn"),
     all("log", "error"),
-    // The text. The condition is a condition like any other.
-    at("", "assert", 1),
-    at("", "precondition", 1),
     // Capacities.
     at("", "buffer", 0),
     at("mem", "withBuffer", 0),

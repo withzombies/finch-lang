@@ -24,6 +24,14 @@ impl Transform for Condition {
             make.truth(false);
         }
     }
+
+    fn unseen(&self, form: &str) -> &'static str {
+        if form == "true" {
+            "it is always true"
+        } else {
+            "it is always false"
+        }
+    }
 }
 
 pub struct Negate;
@@ -55,6 +63,10 @@ impl Transform for Border {
             Some((Ge, ..)) => make.operator(Gt),
             _ => {}
         }
+    }
+
+    fn unseen(&self, _form: &str) -> &'static str {
+        "both sides are never equal"
     }
 }
 

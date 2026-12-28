@@ -61,3 +61,12 @@ impl Selection {
         self.0.iter().copied()
     }
 }
+
+/// Whose code changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scope {
+    /// The name of the package. No other one changes, and no test.
+    pub package: String,
+    /// Only this file, or the files in this folder.
+    pub within: Option<PathBuf>,
+}

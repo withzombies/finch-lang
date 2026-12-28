@@ -13,7 +13,7 @@ use finch_sema::visit::mutable::visit_block;
 use finch_syntax::allow_comments::AllowMap;
 
 use crate::catalog::Kind;
-use crate::change::{Change, ChangePlace, Selection};
+use crate::change::{Change, ChangePlace, Scope, Selection};
 use crate::interface::{Form, Make, Place};
 use crate::places::Body;
 use crate::unchanged::UNCHANGED_TRAITS;
@@ -21,8 +21,7 @@ use crate::written::WrittenNodes;
 
 /// Changes the code of one package. Each check of a program needs a new one.
 pub(crate) struct Mutator {
-    /// Only the code of this package changes.
-    package: String,
+    scope: Scope,
     selection: Selection,
     /// The forms that this check may make.
     wanted: Wanted,
@@ -66,9 +65,9 @@ struct Found {
 }
 
 impl Mutator {
-    pub(crate) fn new(package: String, selection: Selection, wanted: Wanted) -> Self {
+    pub(crate) fn new(scope: Scope, selection: Selection, wanted: Wanted) -> Self {
         Self {
-            package,
+            scope,
             selection,
             wanted,
             state: Mutex::default(),
@@ -87,8 +86,8 @@ impl Mutator {
 impl RewriteBodies for Mutator {
     fn begin(&self, loaded: &LoadedPackage) {
         let modules = loaded.modules.values();
-        let modules =
-            modules.filter(|module| module.package_name == self.package && !module.packed_files);
+        let modules = modules
+            .filter(|module| module.package_name == self.scope.package && !module.packed_files);
         let mut asts = std::collections::BTreeMap::new();
         let mut files = HashMap::new();
         for module in modules {
@@ -99,6 +98,10 @@ impl RewriteBodies for Mutator {
                 }
                 if let Some(source) = loaded.source_map.get(id) {
                     let path = PathBuf::from(source.name());
+                    let within = self.scope.within.as_ref();
+                    if within.is_some_and(|within| !path.starts_with(within)) {
+                        continue;
+                    }
                     files.insert(id, File { path });
                     asts.insert(id, file);
                 }

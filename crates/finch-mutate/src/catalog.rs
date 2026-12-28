@@ -14,6 +14,7 @@ use crate::transforms::{
 trait Named: Sync {
     fn name(&self) -> &'static str;
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>);
+    fn unseen(&self, form: &str) -> &'static str;
 }
 
 impl<T: Transform> Named for T {
@@ -23,6 +24,10 @@ impl<T: Transform> Named for T {
 
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
         Transform::forms(self, here, make);
+    }
+
+    fn unseen(&self, form: &str) -> &'static str {
+        Transform::unseen(self, form)
     }
 }
 
@@ -106,6 +111,11 @@ impl Kind {
     /// Whether it runs without being asked for.
     pub fn runs(self) -> bool {
         self.entry().runs
+    }
+
+    /// What was true of the values if `form` never gave another one.
+    pub fn unseen(self, form: &str) -> &'static str {
+        self.entry().transform.unseen(form)
     }
 
     pub fn named(name: &str) -> Option<Self> {

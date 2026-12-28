@@ -11,6 +11,10 @@ pub trait Transform: Sync {
     const NAME: &'static str;
     /// Every other form of `here`. None if the transform has nothing to say.
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>);
+    /// The reason in the report if `form` never gave another value in a test.
+    fn unseen(&self, _form: &str) -> &'static str {
+        "it never gives another value"
+    }
 }
 
 /// An operator between two values. `x += e` has the one before the `=`.

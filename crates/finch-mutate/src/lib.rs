@@ -19,7 +19,7 @@ mod unchanged;
 mod written;
 
 pub use catalog::Kind;
-pub use change::{Change, ChangePlace, Dropped, Selection};
+pub use change::{Change, ChangePlace, Dropped, Scope, Selection};
 pub use check::{Changed, check_changed};
 pub use interface::{Make, Number, Operand, Operator, Place, Sign, Transform};
 pub use unchanged::{Arguments, UNCHANGED_CALLS, UNCHANGED_TRAITS, UnchangedCall};
