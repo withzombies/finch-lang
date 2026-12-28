@@ -88,7 +88,7 @@ pub(crate) fn integer(ctx: &SemaContext, expr: &HirExpr) -> Option<i128> {
 struct Evaluator<'a> {
     ctx: &'a SemaContext,
     parts: usize,
-    /// Inside the right side of an `&&` or `||` that the left side decides.
+    /// Inside the right side of an `&&`, `||` or `??` that the left side decides.
     /// It has to be a constant, but nothing in it can stop the program.
     is_skipped: bool,
 }
@@ -208,9 +208,10 @@ impl Evaluator<'_> {
             HirExprKind::BoxExistential { .. } => {
                 refuse(span, "a constant cannot hold a value of a trait type")
             }
-            HirExprKind::InterpolatedString(_) => refuse(
+            HirExprKind::InterpolatedString(_) => refuse_as(
+                Cause::Advised,
                 span,
-                "a constant cannot put text together, and this text has values in it",
+                "a constant cannot put values into a text; join constant texts with `+`, or make the text in a function",
             ),
             HirExprKind::If { .. } | HirExprKind::Match { .. } => refuse_as(
                 Cause::Advised,
@@ -265,6 +266,7 @@ impl Evaluator<'_> {
         let decides = match op {
             BinaryOp::And => left == ConstValue::Bool(false),
             BinaryOp::Or => left == ConstValue::Bool(true),
+            BinaryOp::Coalesce => left != ConstValue::Nil,
             _ => false,
         };
         let outer = self.is_skipped;
@@ -272,8 +274,15 @@ impl Evaluator<'_> {
         let right = self.value(rhs, level);
         self.is_skipped = outer;
         let right = right?;
+        if op == BinaryOp::Coalesce {
+            return match left {
+                ConstValue::OptionalSome(value) => Ok(*value),
+                ConstValue::Nil => Ok(right),
+                _ => Err(Fault::Reported),
+            };
+        }
         if !matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
-            return self.finish(operators::binary(op, &left, &right), span);
+            return self.finish(operators::binary(op, left, &right), span);
         }
         let same = match operators::same_float(&left, &right) {
             Some(same) => Ok(same),

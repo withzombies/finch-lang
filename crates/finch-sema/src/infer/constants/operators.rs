@@ -3,6 +3,7 @@
 //! and floats the operators of the machine. What would stop a program is an
 //! error here.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use finch_abi::arithmetic::Fault;
@@ -10,11 +11,15 @@ use finch_abi::arithmetic::Fault;
 use crate::hir::{BinaryOp, ConstValue, NumericConversion, UnaryOp};
 use crate::ty::{IntKind, Ty};
 
+/// A few names that double each other would otherwise fill the memory. A text
+/// that the source writes is as long as its file allows.
+const MAX_JOINED_BYTES: usize = 1 << 20;
+
 pub(super) enum Stop {
     /// A program would stop here instead of computing a value of this type.
     Trap(IntKind, String),
     /// Constants do not have this operation.
-    Unsupported(&'static str),
+    Unsupported(Cow<'static, str>),
 }
 
 type Outcome = Result<ConstValue, Stop>;
@@ -55,15 +60,19 @@ pub(super) fn unary(op: UnaryOp, operand: &ConstValue) -> Outcome {
         }),
         (UnaryOp::Not, ConstValue::Bool(value)) => Ok(ConstValue::Bool(!value)),
         _ => Err(Stop::Unsupported(
-            "a constant cannot use this operator on this value; write the result",
+            "a constant cannot use this operator on this value; write the result".into(),
         )),
     }
 }
 
 /// Every operator except `==` and `!=`, which also compare lists, structs and
-/// other values with parts.
-pub(super) fn binary(op: BinaryOp, left: &ConstValue, right: &ConstValue) -> Outcome {
-    match (left, right) {
+/// other values with parts, and `??`, which picks one side.
+pub(super) fn binary(op: BinaryOp, left: ConstValue, right: &ConstValue) -> Outcome {
+    let left = match left {
+        ConstValue::String(text) if op == BinaryOp::Add => return join(text, right),
+        other => other,
+    };
+    match (&left, right) {
         (&ConstValue::Int { kind, value: a }, &ConstValue::Int { value: b, .. }) => {
             integers(op, kind, a, b)
         }
@@ -75,12 +84,25 @@ pub(super) fn binary(op: BinaryOp, left: &ConstValue, right: &ConstValue) -> Out
             BinaryOp::Or => Ok(ConstValue::Bool(*a || *b)),
             _ => ordered(op, a, b),
         },
-        (ConstValue::String(_), ConstValue::String(_)) if op == BinaryOp::Add => Err(
-            Stop::Unsupported("a constant cannot join texts; write the whole text"),
-        ),
         (ConstValue::String(a), ConstValue::String(b)) => ordered(op, a, b),
         _ => Err(unsupported(op)),
     }
+}
+
+/// The text on the left grows, so a chain copies each of its parts once.
+fn join(mut text: String, more: &ConstValue) -> Outcome {
+    let ConstValue::String(more) = more else {
+        return Err(unsupported(BinaryOp::Add));
+    };
+    let bytes = text.len().saturating_add(more.len());
+    if bytes > MAX_JOINED_BYTES {
+        let reason = format!(
+            "a constant can join a text of at most {MAX_JOINED_BYTES} bytes, and this one has {bytes}; join it in a function"
+        );
+        return Err(Stop::Unsupported(reason.into()));
+    }
+    text.push_str(more);
+    Ok(ConstValue::String(text))
 }
 
 /// `==` or `!=` of two values written as `Float64`, by IEEE 754.
@@ -93,11 +115,8 @@ pub(super) fn same_float(left: &ConstValue, right: &ConstValue) -> Option<bool> 
     }
 }
 
-const fn unsupported(op: BinaryOp) -> Stop {
-    Stop::Unsupported(match op {
-        BinaryOp::Coalesce => {
-            "a constant cannot choose with `??`; write the value that it should have"
-        }
+fn unsupported(op: BinaryOp) -> Stop {
+    let advice = match op {
         BinaryOp::RangeHalfOpen | BinaryOp::RangeClosed => {
             "a constant cannot hold a range; keep its limits as two constants"
         }
@@ -105,7 +124,8 @@ const fn unsupported(op: BinaryOp) -> Stop {
             "a constant can order only numbers, texts and Bools; compare these values in a function"
         }
         _ => "a constant cannot use this operator on these values; write the result",
-    })
+    };
+    Stop::Unsupported(advice.into())
 }
 
 fn ordered<T: PartialOrd>(op: BinaryOp, a: &T, b: &T) -> Outcome {
@@ -212,7 +232,7 @@ pub(super) fn convert(mode: NumericConversion, value: &ConstValue, to: &Ty) -> O
             }
         }
         _ => Err(Stop::Unsupported(
-            "a constant cannot make this conversion; write the result",
+            "a constant cannot make this conversion; write the result".into(),
         )),
     }
 }

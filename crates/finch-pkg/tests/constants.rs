@@ -68,6 +68,8 @@ fn a_default_keeps_its_private_names_and_follows_a_change() {
 struct Secret: Debug { let code: Int = hidden }
 let hidden = 41
 pub let shared = hidden + 1
+pub let name = "wren" + "s"
+pub let title: String? = nil
 pub struct Nest: Debug {
     pub let sizes: [Int] = [hidden, 2]
     let secret: Secret = Secret()
@@ -83,17 +85,18 @@ pub func open(sizes: [Int] = [hidden, 3], nest: Nest = Nest()) -> String {
         r#"
 import birds
 let twice = birds.shared * 2
+let label = (birds.title ?? birds.name) + "!"
 struct Mine: Debug { let nest: birds.Nest = birds.Nest(sizes: [birds.shared]) }
 func main() {
     print(birds.open())
-    print(f"{Mine()!r} {twice}")
+    print(f"{Mine()!r} {twice} {label}")
 }
 "#,
     );
     let shown = |n: i32| {
         format!(
             "[{n}, 3] Nest(sizes: [{n}, 2], secret: Secret(code: {n}))\n\
-             Mine(nest: Nest(sizes: [{}], secret: Secret(code: {n}))) {}\n",
+             Mine(nest: Nest(sizes: [{}], secret: Secret(code: {n}))) {} wrens!\n",
             n + 1,
             (n + 1) * 2
         )

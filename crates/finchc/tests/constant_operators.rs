@@ -8,6 +8,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::ops::Range;
 use std::process::Command;
 use std::time::Duration;
 
@@ -164,48 +165,57 @@ impl Program {
     }
 }
 
-#[test]
-fn integers_of_every_width_have_the_values_of_a_function() {
-    // One program for each type. Together they take minutes to build.
-    for kind in TYPES {
-        let mut program = Program::default();
-        let (min, max, bits) = limits(kind);
-        let mut values = vec![min, max, max / 2 + 1, 0, 3, bits - 1, bits];
-        values.extend((min < 0).then_some([-1, -3]).into_iter().flatten());
-        for &a in &values {
-            let left = program.value(kind, a);
-            if min < 0 && a != min || a == 0 {
-                program.compare("-a", kind, &[("a", kind, &left)], "$c == $f");
-            } else {
-                program.stops.push(format!("-{left}"));
-            }
-            program.compare("~a", kind, &[("a", kind, &left)], "$c == $f");
-            for &b in &values {
-                let right = program.value(kind, b);
-                let operands = [("a", kind, left.as_str()), ("b", kind, right.as_str())];
-                for op in ARITHMETIC {
-                    if stops(op, (min, max), a, b) {
-                        program.stops.push(format!("{left} {op} {right}"));
-                    } else {
-                        program.compare(&format!("a {op} b"), kind, &operands, "$c == $f");
-                    }
+/// One test for each part, so that they run at the same time.
+macro_rules! parts {
+    ($run:ident: $($name:ident $part:expr),*) => {
+        mod $run {
+            $(#[test] fn $name() { super::$run(stringify!($name), $part) })*
+        }
+    };
+}
+
+parts!(integers: int8 "Int8", int16 "Int16", int32 "Int32", int64 "Int64", int "Int",
+    uint8 "UInt8", uint16 "UInt16", uint32 "UInt32", uint64 "UInt64", uint "UInt");
+parts!(floats: common 0..5, limits 5..10, special 10..15);
+parts!(conversions: signed 0..5, unsigned 5..10);
+
+fn integers(name: &str, kind: &'static str) {
+    let mut program = Program::default();
+    let (min, max, bits) = limits(kind);
+    let mut values = vec![min, max, max / 2 + 1, 0, 3, bits - 1, bits];
+    values.extend((min < 0).then_some([-1, -3]).into_iter().flatten());
+    for &a in &values {
+        let left = program.value(kind, a);
+        if min < 0 && a != min || a == 0 {
+            program.compare("-a", kind, &[("a", kind, &left)], "$c == $f");
+        } else {
+            program.stops.push(format!("-{left}"));
+        }
+        program.compare("~a", kind, &[("a", kind, &left)], "$c == $f");
+        for &b in &values {
+            let right = program.value(kind, b);
+            let operands = [("a", kind, left.as_str()), ("b", kind, right.as_str())];
+            for op in ARITHMETIC {
+                if stops(op, (min, max), a, b) {
+                    program.stops.push(format!("{left} {op} {right}"));
+                } else {
+                    program.compare(&format!("a {op} b"), kind, &operands, "$c == $f");
                 }
             }
         }
-        // The comparisons need fewer pairs.
-        for (a, b) in [(min, max), (max, min), (max, max), (0, max / 2 + 1), (3, 1)] {
-            let (left, right) = (program.value(kind, a), program.value(kind, b));
-            let operands = [("a", kind, left.as_str()), ("b", kind, right.as_str())];
-            for op in COMPARISONS {
-                program.compare(&format!("a {op} b"), "Bool", &operands, "$c == $f");
-            }
-        }
-        program.verify("constant_integers", 500);
     }
+    // The comparisons need fewer pairs.
+    for (a, b) in [(min, max), (max, min), (max, max), (0, max / 2 + 1), (3, 1)] {
+        let (left, right) = (program.value(kind, a), program.value(kind, b));
+        let operands = [("a", kind, left.as_str()), ("b", kind, right.as_str())];
+        for op in COMPARISONS {
+            program.compare(&format!("a {op} b"), "Bool", &operands, "$c == $f");
+        }
+    }
+    program.verify(name, 500);
 }
 
-#[test]
-fn floats_texts_and_bools_have_the_values_of_a_function() {
+fn floats(name: &str, left: Range<usize>) {
     let mut program = Program::default();
     let floats = [
         "0.0",
@@ -224,7 +234,7 @@ fn floats_texts_and_bools_have_the_values_of_a_function() {
         "(0.0 / 0.0)",
         "(-(0.0 / 0.0))",
     ];
-    for a in floats {
+    for &a in &floats[left] {
         let bits = "$c.toBits() == $f.toBits()";
         program.compare("-a", "Float64", &[("a", "Float64", a)], bits);
         for b in floats {
@@ -241,6 +251,12 @@ fn floats_texts_and_bools_have_the_values_of_a_function() {
             }
         }
     }
+    program.verify(name, 800);
+}
+
+#[test]
+fn texts_and_bools_have_the_values_of_a_function() {
+    let mut program = Program::default();
     let texts = [
         "\"\"",
         "\"a\"",
@@ -256,6 +272,10 @@ fn floats_texts_and_bools_have_the_values_of_a_function() {
                 let operands = [("p", "String", a), ("q", "String", b)];
                 program.compare(&format!("p {op} q"), "Bool", &operands, "$c == $f");
             }
+            for c in texts {
+                let operands = [("p", "String", a), ("q", "String", b), ("r", "String", c)];
+                program.compare("p + q + r", "String", &operands, "$c == $f");
+            }
         }
     }
     for a in ["true", "false"] {
@@ -267,13 +287,38 @@ fn floats_texts_and_bools_have_the_values_of_a_function() {
             }
         }
     }
-    program.verify("constant_floats", 2_000);
+    program.verify("constant_texts", 600);
 }
 
 #[test]
-fn conversions_have_the_values_of_a_function() {
+fn a_missing_value_is_replaced_as_in_a_function() {
     let mut program = Program::default();
-    for to in TYPES {
+    program.constants.push_str(
+        "let missing: Int? = nil\nlet seven: Int? = .some(7)\nlet inner: Int?? = .some(nil)\n\
+         let outer: Int?? = nil\nlet title: String? = .some(\"wren\")\nlet untitled: String? = nil\n",
+    );
+    for a in ["missing", "seven"] {
+        let one = [("p", "Int?", a), ("q", "Int", "3")];
+        program.compare("p ?? q", "Int", &one, "$c == $f");
+        for b in ["missing", "seven"] {
+            let two = [("p", "Int?", a), ("q", "Int?", b), ("k", "Int", "3")];
+            program.compare("p ?? q ?? k", "Int", &two, "$c == $f");
+        }
+        for b in ["inner", "outer"] {
+            let layers = [("q", "Int?", a), ("p", "Int??", b)];
+            program.compare("p ?? q", "Int?", &layers, "$c == $f");
+        }
+    }
+    for a in ["title", "untitled"] {
+        let operands = [("p", "String?", a), ("q", "String", "\"owl\"")];
+        program.compare("(p ?? q) + q", "String", &operands, "$c == $f");
+    }
+    program.verify("constant_missing", 12);
+}
+
+fn conversions(name: &str, targets: Range<usize>) {
+    let mut program = Program::default();
+    for &to in &TYPES[targets] {
         let (min, max, _) = limits(to);
         for from in TYPES {
             let (low, high, _) = limits(from);
@@ -331,7 +376,7 @@ fn conversions_have_the_values_of_a_function() {
             }
         }
     }
-    program.verify("constant_conversions", 1_500);
+    program.verify(name, 700);
 }
 
 /// The errors of the constants above are not stricter than a function: the
@@ -451,7 +496,8 @@ fn a_skipped_operand_cannot_stop_but_must_be_constant() {
     let accepted = "let zero = 0\n\
         let ratio = zero != 0 && 10 / zero > 1\n\
         let other = zero == 0 || Int8(zero + 300) == 1 || -Int.min > 0\n\
-        func main() { precondition(!ratio && other) }\n";
+        let small = Int8(exactly: zero) ?? Int8(1 / zero)\n\
+        func main() { precondition(!ratio && other && small == 0) }\n";
     let checked = finch_sema::check_source("skipped.finch", accepted);
     assert!(
         !checked.diagnostics.has_errors(),
@@ -459,21 +505,65 @@ fn a_skipped_operand_cannot_stop_but_must_be_constant() {
         checked.diagnostics
     );
 
-    for value in ["zero != 0 && now() > 1", "zero != 0 && 1 / zero > now()"] {
+    for value in [
+        "zero != 0 && now() > 1",
+        "zero != 0 && 1 / zero > now()",
+        "Int8(exactly: zero) ?? Int8(now())",
+    ] {
         let (part, text) = reason(value);
         assert_eq!(part, "now()");
         assert!(text.contains("`now` is a function"), "{text}");
     }
-    let (part, _) = reason("zero == 0 && 10 / zero > 1");
-    assert_eq!(part, "10 / zero");
+    for value in [
+        "zero == 0 && 10 / zero > 1",
+        "Int(exactly: UInt.max) ?? 10 / zero",
+    ] {
+        let (part, _) = reason(value);
+        assert_eq!(part, "10 / zero");
+    }
+}
+
+#[test]
+fn a_text_that_doubles_reaches_the_limit() {
+    let mut source = String::from("let t0 = \"0123456789abcdef\"\n");
+    for n in 1..2_000 {
+        writeln!(source, "let t{n} = t{0} + t{0}", n - 1).unwrap();
+    }
+    source = joined(&source);
+    let checked = finch_sema::check_source("doubles.finch", &source);
+    let errors = checked.diagnostics.diagnostics();
+    // 16 bytes doubled 16 times are 1 MiB. The later bindings have no value.
+    let label = &errors[0].labels[0];
+    assert_eq!(source.get(label.span.range()), Some("t16 + t16"));
+    assert_eq!(
+        label.message.as_deref(),
+        Some(
+            "a constant can join a text of at most 1048576 bytes, and this one has 2097152; join it in a function"
+        )
+    );
+}
+
+#[test]
+fn a_value_that_is_never_missing_has_the_error_of_a_function() {
+    for source in [
+        "let n = 3\nlet value = n ?? 4\n",
+        "func value(_ n: Int) -> Int { n ?? 4 }\n",
+    ] {
+        let checked = finch_sema::check_source("present.finch", source);
+        let errors = checked.diagnostics.diagnostics();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(
+            errors[0].code.map(|c| c.to_string()).as_deref(),
+            Some("E0335")
+        );
+    }
 }
 
 #[test]
 fn what_a_constant_does_not_have_says_what_to_write() {
     for (value, advice) in [
         ("[1] + [2]", "write one list with all items"),
-        ("\"a\" + \"b\"", "write the whole text"),
-        ("title ?? \"b\"", "write the value that it should have"),
+        ("f\"{zero}\"", "join constant texts with `+`"),
         (
             "if zero == 0 { 1 } else { 2 }",
             "write the value that it should have",

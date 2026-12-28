@@ -55,6 +55,13 @@ const ACCEPTED: &[(&str, &str)] = &[
     ("Float64", "(Float64(base) - 0.5) * 2.0 / 0.1"),
     ("Int8?", "Int8(exactly: base * 100)"),
     ("Int8?", "Int8(exactly: base)"),
+    ("String", "name + \", \" + name + \"!\""),
+    ("[String: Int]", "[name + \"s\": 1]"),
+    (
+        "Int8",
+        "Int8(exactly: base * 100) ?? Int8(exactly: base) ?? 1",
+    ),
+    ("Int8", "Int8(exactly: base) ?? Int8(base * 100)"),
     ("String", "name"),
     ("(Int, String)", "nested"),
     ("Int?", "nil"),
@@ -157,7 +164,7 @@ const REFUSED: &[(&str, &str, &str, &str)] = &[
         "String",
         "f\"{base}\"",
         "f\"{base}\"",
-        "a constant cannot put text together",
+        "join constant texts with `+`",
     ),
     (
         "Int",
