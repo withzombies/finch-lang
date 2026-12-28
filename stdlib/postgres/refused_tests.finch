@@ -1,0 +1,230 @@
+// What a server may not send, checked with the exact error, and what a program gets when a server
+// refuses a step. The layouts are those of the protocol documents of PostgreSQL.
+// https://www.postgresql.org/docs/current/protocol-message-formats.html
+
+import pubsub
+
+func pgCell(_ oid: Int, _ text: String) -> Result<[sql.SqlValue], sql.SqlError> {
+    let raw = text.utf8.toArray()
+    let head: [UInt8] = [0, 1, 0, 0, 0, UInt8(raw.count)]
+    return parseDataRow(head.appending(contentsOf: raw), cols: [PgColMeta(name: "c", oid: oid, format: 0)])
+}
+
+/// The text form of each type, as `SELECT 'x'::type` shows it.
+// https://www.postgresql.org/docs/current/datatype.html
+@Test(arguments: [
+    (PG_OID_BOOL, "t", .ok([.bool(true)])), (PG_OID_BOOL, "f", .ok([.bool(false)])),
+    // A pooler or a server that only speaks the protocol can write it out.
+    (PG_OID_BOOL, "TRUE", .ok([.bool(true)])), (PG_OID_BOOL, "false", .ok([.bool(false)])), (PG_OID_BOOL, "1", .ok([.bool(true)])), (PG_OID_BOOL, "0", .ok([.bool(false)])),
+    (PG_OID_BOOL, "2", .err(.protocolError("invalid postgres boolean '2'"))), (PG_OID_BOOL, "", .err(.protocolError("invalid postgres boolean ''"))),
+    (PG_OID_INT2, "-32768", .ok([.int(-32768)])), (PG_OID_INT4, "1_000", .err(.protocolError("invalid postgres integer '1_000'"))),
+    (PG_OID_INT8, "0x10", .err(.protocolError("invalid postgres integer '0x10'"))), (PG_OID_INT8, "-9223372036854775809", .err(.protocolError("invalid postgres integer '-9223372036854775809'"))),
+    (PG_OID_INT4, "1.0", .err(.protocolError("invalid postgres integer '1.0'"))),
+    (PG_OID_FLOAT8, "1e-07", .ok([.float(0.0000001)])), (PG_OID_FLOAT4, "-1.5", .ok([.float(-1.5)])),
+    (PG_OID_FLOAT8, "Infinity", .ok([.float(1.0 / 0.0)])), (PG_OID_FLOAT8, "-Infinity", .ok([.float(-1.0 / 0.0)])),
+    (PG_OID_FLOAT8, "", .err(.protocolError("invalid postgres float ''"))), (PG_OID_FLOAT4, "1,5", .err(.protocolError("invalid postgres float '1,5'"))),
+    (PG_OID_FLOAT8, "1e", .err(.protocolError("invalid postgres float '1e'"))), (PG_OID_FLOAT8, "0x1p3", .err(.protocolError("invalid postgres float '0x1p3'"))),
+])
+func pgTextOfEachType(_ oid: Int, _ text: String, _ want: Result<[sql.SqlValue], sql.SqlError>) { #expect(pgCell(oid, text) == want) }
+
+/// A row says how many cells it has and how long each one is.
+@Test(arguments: [
+    ("", "truncated DataRow"), ("00", "truncated DataRow"), ("0001", "DataRow has 1 fields, expected 2"), ("ffff", "DataRow has 65535 fields, expected 2"),
+    ("0002", "truncated DataRow column length"), ("0002000000", "truncated DataRow column length"), ("0002 00000001", "invalid DataRow field length 1"),
+    ("0002 fffffffe", "invalid DataRow field length -2"), ("0002 80000000", "invalid DataRow field length -2147483648"),
+    ("0002 7fffffff 61", "invalid DataRow field length 2147483647"), ("0002 ffffffff", "truncated DataRow column length"),
+    ("0002 ffffffff ffffffff 00", "extra data after DataRow"), ("0002 00000001 61 00000002 62", "invalid DataRow field length 2"),
+])
+func pgRowsWithWrongLengthsAreErrors(_ hex: String, _ want: String) {
+    let text = PgColMeta(name: "c", oid: PG_OID_TEXT, format: 0)
+    let raw = encoding.decodeHex(hex.replacing(" ", with: "")).unwrapOr([])
+    #expect(parseDataRow(raw, cols: [text, text]) == .err(.protocolError(want)))
+}
+
+@Test
+func pgColumnsCutAtAnyByteAreAnError() {
+    let whole = pgRecorded { s in pgSendRowDesc(s, cols: [("a", PG_OID_TEXT), ("b", PG_OID_INT4)]) }.dropFirst(5)
+    #expect(parseRowDescription(whole).map { all in all.map { column in (column.name, column.oid) } } == .ok([("a", PG_OID_TEXT), ("b", PG_OID_INT4)]))
+    for end in 0..<whole.count { #expect(parseRowDescription(whole.prefix(end)).isErr) }
+    #expect(parseRowDescription(whole.appending(0)).err() == .some(.protocolError("extra data after RowDescription")))
+    // The number of the columns has 16 bits without a sign.
+    #expect(parseRowDescription([255, 255]).err() == .some(.protocolError("missing column name terminator")))
+}
+
+/// The text of a command and its count, as the server writes them.
+// https://www.postgresql.org/docs/current/protocol-message-formats.html#PROTOCOL-MESSAGE-FORMATS-COMMANDCOMPLETE
+@Test
+func pgCommandNamesItsRows() {
+    for (text, count) in [("INSERT 0 5", 5), ("DELETE 3", 3), ("MERGE 2", 2), ("SELECT 0", 0), ("CREATE TABLE", 0), ("", 0), ("BEGIN", 0), ("FETCH 7", 7)] {
+        let reply = pgRecorded { s in
+            pgSendCmdComplete(s, text)
+            pgSendReady(s, status: pgIdle)
+        }
+        #expect(pgHangsUpAfter(reply, simple: true) { db in db.execute("x").map { outcome in outcome.rowsAffected } }.0 == .ok(count))
+        #expect(pgHangsUpAfter(reply) { db in db.executeEach("x", batch: [[]]) }.0 == .ok(count))
+    }
+    let empty = writeFramed(73, []).appending(contentsOf: writeFramed(90, [73]))
+    #expect(pgHangsUpAfter(empty) { db in db.executeEach("", batch: [[]]) } == (.ok(0), false))
+}
+
+/// The fields of an error can be missing, but not its text in the program.
+@Test
+func pgErrorsWithMissingFields() {
+    for (fields, want) in [
+        ("", sql.SqlError.server("postgres server error (SQLSTATE )")), ("\0", .server("postgres server error (SQLSTATE )")),
+        ("C57P01\0", .connection("postgres server error (SQLSTATE 57P01)")), ("C42601\0Mbad", .syntax("postgres server error (SQLSTATE 42601)")),
+        ("C28P01\0Mno\u{1B}[2J\0\0", .auth("no\\x1B[2J (SQLSTATE 28P01)")), ("VFATAL\0C42601\0Mbad\0\0", .connection("bad (SQLSTATE 42601)")),
+    ] { #expect(parseErrorResponse(fields.utf8.toArray()) == want) }
+}
+
+/// Each step of SCRAM has its message. The numbers are those of the Authentication messages.
+@Test
+func pgScramStepsComeInTheirOrder() {
+    let start = { (s: connections.WireStream) -> String in
+        pgSendAuthInt(s, 10, extra: pgScramOnly.utf8.toArray())
+        return pgClientNonce(s)
+    }
+    let first = { (s: connections.WireStream) in
+        pgSendAuthInt(s, 11, extra: f"r={start(s)}x,s=abcd,i=1".utf8.toArray())
+        _ = readBackendMessage(s)
+    }
+    let servers: [(((connections.WireStream) -> Void) & Send, sql.SqlError)] = [
+        ({ s in _ = start(s); pgSendAuthInt(s, 0, extra: []) }, .protocolError("expected SASLContinue (11), got 0")),
+        ({ s in _ = start(s); pgSendAuthInt(s, 12, extra: "v=abcd".utf8.toArray()) }, .protocolError("expected SASLContinue (11), got 12")),
+        ({ s in _ = start(s); pgSendReady(s, status: pgIdle) }, .protocolError("expected AuthenticationSASLContinue")),
+        ({ s in _ = start(s); _ = s.writeAll(writeFramed(82, [0, 0])) }, .protocolError("expected AuthenticationSASLContinue")),
+        ({ s in _ = start(s); pgSendError(s, code: "28P01", msg: "no") }, .auth("no (SQLSTATE 28P01)")),
+        // Nothing has shown yet that this server knows the password.
+        ({ s in first(s); pgSendAuthInt(s, 0, extra: []); pgSendReady(s, status: pgIdle) }, .auth("SCRAM authentication rejected (code 0)")),
+        ({ s in first(s); pgSendReady(s, status: pgIdle) }, .protocolError("expected AuthenticationSASLFinal")),
+        ({ s in first(s); pgSendError(s, code: "28P01", msg: "no") }, .auth("no (SQLSTATE 28P01)")),
+    ]
+    for (serve, want) in servers { #expect(pgLoginWith(serve) == .err(want)) }
+}
+
+@Test
+func pgLoginPassesOverANoticeAndSendsNoNul() {
+    let ok = { (s: connections.WireStream) in
+        _ = s.writeAll(writeFramed(78, "SNOTICE\0Mhello\0\0".utf8.toArray()))
+        pgSendAuthInt(s, 0, extra: [])
+        _ = s.writeAll(writeFramed(78, []))
+        pgSendReady(s, status: pgIdle)
+    }
+    #expect(pgLoginWith(ok) == .ok(()))
+    for (user, database, what) in [("a\0b", "app", "user name"), ("a", "app\0", "database name")] {
+        let (client, server) = connections.WireStream.memoryPair()
+        let config = PostgresConfig.connect(host: "db", port: 5432, user: user, password: "", database: database)
+        #expect(PostgresConn.start(client, config, encrypted: true).err() == .some(.syntax(f"the postgres {what} contains a NUL character")))
+        client.close()
+        #expect(server.readBytes(maxBytes: 100) == .ok([]))
+    }
+}
+
+/// Before the rows of a COPY the server can talk, refuse or leave.
+@Test
+func pgCopyBeforeItsFirstRow() {
+    let setting = writeFramed(83, "TimeZone\0UTC\0".utf8.toArray())
+    let (known, _) = CopyServer(head: setting.appending(contentsOf: copyReady), tail: copyDone(3)).run { db in (copied(db, 0..<3, numbered), db.parameter("TimeZone")) }
+    #expect(known == (.ok(3), .some("UTC")))
+    let latin = writeFramed(83, "client_encoding\0LATIN1\0".utf8.toArray())
+    #expect(CopyServer(head: latin.appending(contentsOf: copyReady), tail: copyDone(3)).run { db in copied(db, 0..<3, numbered) }.1)
+    let early = CopyServer(head: writeFramed(90, [73]), tail: []).run { db in copied(db, 0..<3, numbered) }
+    #expect(early == (.err(.protocolError("ReadyForQuery before the rows of a COPY")), true))
+    // It says why and is gone before ReadyForQuery.
+    let gone = writeFramed(69, "SFATAL\0VFATAL\0C57P01\0Mgoing down\0\0".utf8.toArray())
+    let left = CopyServer(head: gone, tail: [], leavesAfter: 81).run { db in copied(db, 0..<3, numbered) }
+    #expect(left == (.err(.connection("going down (SQLSTATE 57P01)")), true))
+    // No row at all is one message, CopyDone.
+    let none = CopyServer(head: copyReady, tail: copyDone(0))
+    #expect(none.run { db in copied(db, 0..<0, numbered) } == (.ok(0), false) && none.data.read().isEmpty && none.ends.read() == [99])
+    // The program has its own error, also if the server is gone meanwhile.
+    let silent = CopyServer(head: copyReady, tail: [], leavesAfter: 81)
+    let own = silent.run { db in db.insertRows(0..<3, into: "birds", columns: ["id"]) { _ in .err(.decode("mine")) } }
+    #expect(own == (.err(.decode("mine")), true))
+}
+
+/// `withRows` before the first row, and after a server that refuses to end the transaction.
+@Test
+func pgRowsBeforeTheFirstOne() {
+    let setting = writeFramed(83, "TimeZone\0UTC\0".utf8.toArray())
+    let rest = pgRecorded { s in
+        pgHead(s, begins: false)
+        pgSendDataRow(s, cells: [.some("4")])
+        pgSendCmdComplete(s, "SELECT 1")
+        pgSendReady(s, status: pgIdle)
+    }
+    let (read, _) = pgHangsUpAfter(setting.appending(contentsOf: rest)) { db in (db.withRows("SELECT n", params: [], pgNumbers), db.parameter("TimeZone")) }
+    #expect(read == (.ok([4]), .some("UTC")))
+    let gone = writeFramed(69, "SFATAL\0VFATAL\0C57P01\0Mgoing down\0\0".utf8.toArray())
+    #expect(pgHangsUpAfter(gone) { db in db.withRows("SELECT n", params: [], pgNumbers) } == (.err(.connection("going down (SQLSTATE 57P01)")), true))
+    // The parameters are wrong, so nothing is sent.
+    let (client, server) = connections.WireStream.memoryPair()
+    let db = sharedPgConn(client)
+    #expect(db.withRows("SELECT $1", params: [], pgNumbers).isErr && !db.isClosed())
+    client.close()
+    #expect(server.readBytes(maxBytes: 100) == .ok([]))
+    // After the rows the transaction is still open, and the server does not end it.
+    let open = pgRecorded { s in
+        pgHead(s, begins: true)
+        pgSendDataRow(s, cells: [.some("4")])
+        pgSendCmdComplete(s, "SELECT 1")
+        pgSendReady(s, status: 84)
+    }
+    let (kept, isClosed) = pgHangsUpAfter(open) { db in db.readRows("SELECT n", params: [], for: .once, mapError: { e in e }, pgNumbers) }
+    #expect(kept == .ok([4]) && isClosed)
+}
+
+/// A list with a wrong count of values ends the batch, and those before it are stored.
+@Test
+func pgBatchStopsAtAListThatDoesNotFit() {
+    onPgBatchServer { db, _ in
+        #expect(db.executeEach("INSERT INTO t VALUES ($1)", batch: [[.int(1)], [], [.int(2)]]).isErr)
+        #expect(!db.isClosed() && db.executeEach("INSERT INTO t VALUES ($1)", batch: [[.int(2)]]) == .ok(1))
+    }
+}
+
+@Test
+func pgListeningSendsAndSaysWhy() {
+    let server = PostgresServer(config: PostgresConfig.connect(host: "db", port: 5432, user: "u", password: "", database: ""))
+    let framed = { (size: UInt8, text: String) -> [UInt8] in
+        let head: [UInt8] = [81, 0, 0, 0, size]
+        return head.appending(contentsOf: text.utf8.toArray())
+    }
+    #expect(server.stopRequest("a\"b") == framed(20, "UNLISTEN \"a\"\"b\"\0") && server.signRequest() == framed(13, "SELECT 1\0"))
+    #expect(listeningError(.auth("no")) == .refused(f"{sql.SqlError.auth("no")}"))
+    #expect(listeningError(.closed) == .connection(f"{sql.SqlError.closed}"))
+    #expect(notify(sql.MockSqlDb.create(dialect: .mysql), channel: "c", "m") == .err(.syntax("postgres.notify needs a PostgreSQL database")))
+    // `UNLISTEN *` is refused, so the next task must not get this connection.
+    let listened = pgRecorded { s in
+        pgSendCmdComplete(s, "LISTEN")
+        pgSendReady(s, status: pgIdle)
+        pgSendError(s, code: "XX000", msg: "no")
+        pgSendReady(s, status: pgIdle)
+    }
+    let (result, isClosed) = pgHangsUpAfter(listened, simple: true) { db in db.execute("LISTEN c").map { _ in () } }
+    #expect(result.isErr && isClosed)
+}
+
+/// The sizes before a message for a listener. It has no other limit than that of a login.
+@Test(arguments: [
+    ([65, 0, 0, 0, 3], "invalid postgres message length 3"), ([65, 0, 1, 0, 1], "postgres message of 65537 bytes exceeds Finch's limit of 65536"),
+    ([65, 255, 255, 255, 255], "postgres message of 4294967295 bytes exceeds Finch's limit of 65536"),
+])
+func pgListenerRefusesSizes(_ raw: [Int], _ want: String) {
+    let server = PostgresServer(config: PostgresConfig.connect(host: "db", port: 5432, user: "u", password: "", database: ""))
+    #expect(server.messageParser()(raw.map { n in UInt8(n) }, 0) == .invalid(f"{sql.SqlError.protocolError(want)}"))
+}
+
+/// The answer to a ping is that of an empty statement.
+@Test
+func pgPingIsAnEmptyStatement() {
+    let server = PostgresServer(config: PostgresConfig.connect(host: "db", port: 5432, user: "u", password: "", database: ""))
+    let empty = writeFramed(73, []).appending(contentsOf: writeFramed(90, [73]))
+    #expect(pgHangsUpAfter(empty, simple: true) { db in server.ping(db) } == (.ok(()), false))
+    #expect(pgHangsUpAfter(writeFramed(90, [73]), simple: true) { db in server.ping(db) } == (.err(.protocolError("ReadyForQuery before the end of a statement")), true))
+    #expect(server.dialect() == .postgres)
+    #expect(pgHangsUpAfter([], simple: true) { db in
+        _ = db.wire.rememberStatus([84])
+        return match server.readiness(db) { case .leftOpen("a transaction") => true case _ => false }
+    }.0)
+}

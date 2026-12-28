@@ -447,6 +447,7 @@ standard_modules! {
         "postgres/query_tests",
         "postgres/pool_tests",
         "postgres/reference_tests",
+        "postgres/refused_tests",
         "postgres/sharing_tests",
         "postgres/transaction_tests",
         "postgres/kit_tests",
