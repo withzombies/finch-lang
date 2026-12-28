@@ -198,7 +198,7 @@ func main() {
     print(keys.min() == .some(key(sorted[0])) && keys.max() == .some(key(sorted[39])))
     print(keys.get(9) == keys.min())
     print(key(sorted[3]) < key(sorted[4]) && !(keys[1] < keys[1]))
-    print(Set.from([1, 2, 3, 4]).filter { n in n > 1 }.count)
+    print(#{1, 2, 3, 4}.filter { n in n > 1 }.count)
 }
 "#,
         "911\ntrue\ntrue\ntrue\n3\n",

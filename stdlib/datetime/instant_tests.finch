@@ -233,7 +233,7 @@ func hashableSetAndMapDeduplication() {
     let i1 = Instant.fromEpochMillis(1500)
     let i2 = Instant.fromEpochNanos(seconds: 1, nanos: 500_000_000).unwrapOr(Instant.unixEpoch())
     let i3 = Instant.fromEpochSeconds(2)
-    let setI = Set.from([i1, i2, i3])
+    let setI = #{i1, i2, i3}
     #expect(setI.count == 2)
     #expect(setI.contains(i1))
     #expect(setI.contains(i3))
@@ -246,7 +246,7 @@ func hashableSetAndMapDeduplication() {
     let d4 = CivilDate.of(year: 2026, month: 12, day: 18)
         .unwrapOr(CivilDate(year: 1970, month: 1, day: 1))
     #expect(d1 == d2 && d1 != d4 && d1 != d3)
-    let setD = Set.from([d1, d2, d3])
+    let setD = #{d1, d2, d3}
     #expect(setD.count == 2)
     #expect(setD.contains(d1) && setD.contains(d3))
 
@@ -260,28 +260,28 @@ func hashableSetAndMapDeduplication() {
     let t1 = CivilTime.midnight()
     let t2 = CivilTime.of(hour: 0, minute: 0, second: 0).unwrapOr(CivilTime.noon())
     let t3 = CivilTime.noon()
-    let setT = Set.from([t1, t2, t3])
+    let setT = #{t1, t2, t3}
     #expect(setT.count == 2)
     #expect(setT.contains(t1) && setT.contains(t3))
 
     let dt1 = d1.atTime(t1)
     let dt2 = d2.atTime(t2)
     let dt3 = d3.atTime(t3)
-    let setDt = Set.from([dt1, dt2, dt3])
+    let setDt = #{dt1, dt2, dt3}
     #expect(setDt.count == 2)
     #expect(setDt.contains(dt1) && setDt.contains(dt3))
 
     let o1 = UtcOffset.utc()
     let o2 = UtcOffset.fromSeconds(0).unwrapOr(UtcOffset.utc())
     let o3 = UtcOffset.fromHoursMinutes(hours: -5, minutes: 0).unwrapOr(UtcOffset.utc())
-    let setO = Set.from([o1, o2, o3])
+    let setO = #{o1, o2, o3}
     #expect(setO.count == 2)
     #expect(setO.contains(o1) && setO.contains(o3))
 
     // Weekday equality & Hashable conformance
     #expect(Weekday.monday == Weekday.monday)
     #expect(Weekday.monday != Weekday.friday)
-    let wdMap = Set.from([Weekday.monday.isoNumber(), Weekday.monday.isoNumber(), Weekday.friday.isoNumber()])
+    let wdMap = #{Weekday.monday.isoNumber(), Weekday.monday.isoNumber(), Weekday.friday.isoNumber()}
     #expect(wdMap.count == 2)
 }
 

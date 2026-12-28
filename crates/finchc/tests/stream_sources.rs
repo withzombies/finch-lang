@@ -116,7 +116,7 @@ fn sources() -> Vec<Source> {
     let mut all: Vec<_> = built_in().into_iter().map(|(_, source)| source).collect();
     all.extend([
         source("Array", "[1, 2]", &["1", "2"], true),
-        source("Set", "Set.from([1, 2])", &["1", "2"], true),
+        source("Set", "#{1, 2}", &["1", "2"], true),
         source("Dict", "[\"a\": 1, \"b\": 2]", &["a1", "b2"], true),
         source("String", "\"ab\"", &["a", "b"], true),
         source("ArrayCursor", "[1, 2].iter()", &["1", "2"], false),

@@ -115,7 +115,7 @@ func main() -> Result<Void, DecimalError> {
     let short = Decimal.parse("1.2")?
     precondition(long == short && f"{long}" == "1.20" && long.scaleValue() == 2)
     precondition(f"{long.normalized()}" == "1.2")
-    precondition(Set.from([long, short]).count == 1)
+    precondition(#{long, short}.count == 1)
     precondition(f"{long + Decimal.parse("0.005")?}" == "1.205")
     return .ok(())
 }

@@ -172,7 +172,7 @@ for its source, so it does not belong there either.
 ```finch
 func main() {
     let fromArray = [1, 2, 3].stream().toArray()
-    let fromSet = Set.from([10, 20]).stream().toArray()
+    let fromSet = #{10, 20}.stream().toArray()
     let fromRange = (0..<4).stream().toArray()
     let fromClosed = (1...3).stream().toArray()
     assert(fromArray == [1, 2, 3])

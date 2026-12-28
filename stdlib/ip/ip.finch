@@ -311,7 +311,7 @@ func ipNetworkAndMappedAddresses() {
     #expect(IpPrefix.parse("::/129").isErr)
     #expect(IpPrefix.parse("192.0.2.0/33").isErr)
     #expect(IpPrefix.parse("::/1/1").isErr)
-    #expect(Set.from([addr, mapped, mapped.unmapped()]).count == 2)
+    #expect(#{addr, mapped, mapped.unmapped()}.count == 2)
 }
 
 @Test

@@ -206,7 +206,7 @@ fn standard_collection_and_string_views_open_cursors() {
     check(
         r#"
 func main() {
-    let keys = Set.from([1, 2, 3])
+    let keys = #{1, 2, 3}
     let number: Int? = keys.iter().next()
     let entry: (String, Int)? = ["a": 1].iter().next()
     let cluster: String? = "a😎".iter().next()

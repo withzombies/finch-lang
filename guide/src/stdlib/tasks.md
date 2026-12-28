@@ -398,7 +398,7 @@ func resolve(_ address: String) -> String {
 }
 
 func main() {
-    let pages = Set<Page>().inserting(Page(address: "/a")).inserting(Page(address: "/A"))
+    let pages = #{Page(address: "/a"), Page(address: "/A")}
     precondition(pages.count == 1)
 }
 ```

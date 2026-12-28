@@ -251,7 +251,7 @@ func traceConcurrentWithScopeUniqueIdsZeroLockContention() {
     #expect(all.count == 21)
 
     // Verify all 21 SpanIds are distinct and non-zero.
-    var seenHex = Set<String>.from([])
+    var seenHex = Set<String>()
     for span in all {
         #expect(span.context.spanId.isValid())
         seenHex = seenHex.inserting(span.context.spanId.toHex())
@@ -349,8 +349,8 @@ func traceIdsDifferBetweenTracersAndNeverRepeatWithinOne() {
     // Each tracer takes its own seeds, so two of them stand in for two processes.
     let (first, _) = inMemoryTracer(serviceName: "a")
     let (second, _) = inMemoryTracer(serviceName: "b")
-    var traces: Set<String> = Set.from([])
-    var spans: Set<String> = Set.from([])
+    var traces: Set<String> = #{}
+    var spans: Set<String> = #{}
     for _ in 0..<200 {
         for tracer in [first, second] {
             let traceId = tracer.nextTraceId()

@@ -53,8 +53,8 @@ func aRuleKeepsOrReplacesValuesInAMerge() {
 // https://github.com/swiftlang/swift/blob/6228f6664b2322eb531f7f50b416650618600585/validation-test/stdlib/Set.swift#L4159
 @Test
 func aFilterLeavesTheSetItReads() {
-    let numbers = Set.from([1010, 1020, 1030])
-    #expect(numbers.filter { n in n > 1010 } == Set.from([1020, 1030]))
+    let numbers = #{1010, 1020, 1030}
+    #expect(numbers.filter { n in n > 1010 } == #{1020, 1030})
     #expect(numbers.count == 3)
     #expect(Set<Int>().filter { n in n > 1000 }.isEmpty)
 }

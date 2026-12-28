@@ -80,7 +80,7 @@ func main() {
     print(f"{"h\u{e9}".utf16.toArray()[1]} {"h\u{e9}".utf32.toArray()[0]}")
     let table = [1: "one"]
     for (key, value) in table { print(f"{key} {value}") }
-    for member in Set.from([9]) { print(member) }
+    for member in #{9} { print(member) }
     print(f"{small.get(3) ?? 0} {small.get(-1) ?? 0} {small.get(2) ?? 0}")
 
     let empty: [Int] = []

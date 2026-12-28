@@ -463,7 +463,7 @@ func applyKv(
             return (.unchanged, wrongArgs(name))
         }
         let key = keyed(prefix, args[1])
-        var members: Set<RedisArgument> = Set()
+        var members: Set<RedisArgument> = #{}
         match liveEntry(data, key, now) {
             case nil => {}
             case let .some(entry) => {

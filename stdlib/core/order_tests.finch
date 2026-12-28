@@ -145,7 +145,7 @@ func tuplesAreKeys() {
     seats[(4, "B")] = "Lin"
     seats[(4, "A")] = "Zoe"
     #expect(seats.count == 2 && seats[(4, "A")] == .some("Zoe") && seats[(5, "A")] == nil)
-    let nested = Set.from([((1, true), [2]), ((1, true), [2]), ((1, false), [2])])
+    let nested = #{((1, true), [2]), ((1, true), [2]), ((1, false), [2])}
     #expect(nested.count == 2 && nested.contains(((1, false), [2])))
     let swapped = [Hasher(), Hasher()]
     swapped[0].combine((1, 2))

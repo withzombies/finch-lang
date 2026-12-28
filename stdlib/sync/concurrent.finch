@@ -96,7 +96,7 @@ impl<T: Hashable & Send> ConcurrentSet<T> {
 
     /// Collects a snapshot of all elements across shards into a `Set<T>`.
     pub func toSet() -> Set<T> {
-        var out: Set<T> = Set()
+        var out: Set<T> = #{}
         for part in self.shards.all { out = out.union(part.items()) }
         return out
     }

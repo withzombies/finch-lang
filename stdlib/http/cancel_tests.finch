@@ -148,7 +148,7 @@ func comparesUntilTheTimeLimit(_ send: ((Request) -> Bool) & Send) {
         scope.spawn { _ = tasks.withCancellation(stop) { serveConcurrent(listener, maxRequests: 100_000, handler: Echo()) } }
         // The eighth key needs at least 42 ms for its seven comparisons alone.
         let cut = tasks.withTimeout(time.Duration.milliseconds(100)) { () -> Result<Int, HttpError> in
-            var keys: Set<AskingKey> = Set()
+            var keys: Set<AskingKey> = #{}
             for n in 0..<1000 { keys = keys.inserting(AskingKey(n: n, answers: answers)) }
             return .ok(keys.count)
         }

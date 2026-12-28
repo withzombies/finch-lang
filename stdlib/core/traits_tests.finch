@@ -220,7 +220,7 @@ func traitsSynthesizedAndCustomHashableInCollections() {
     let p2 = TraitPriority(level: 1, label: "net")
     let p3 = TraitPriority(level: 2, label: "disk")
 
-    let set = Set.from([p1, p2, p3])
+    let set = #{p1, p2, p3}
     #expect(set.count == 2)
     #expect(set.contains(p1))
     #expect(set.contains(p3))

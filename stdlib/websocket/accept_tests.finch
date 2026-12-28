@@ -130,7 +130,7 @@ func otherTasksPushWhileTheHandlerReceives() {
     }
     let passed = withServer(route) { port, _ in
         dial(port) { channel in
-            var pushed: Set<Int> = Set()
+            var pushed: Set<Int> = #{}
             var echoes = 0
             // Pings make automatic pongs compete with every other frame.
             for _ in 0..<20 {

@@ -146,7 +146,7 @@ func logConcurrentWithScopeMultiGreenThreadStress() {
     #expect(recs.count == 80)
 
     // Every emitted record must receive a unique monotonic sequence number in 1...80.
-    var seqSet = Set<Int>.from([])
+    var seqSet = Set<Int>()
     for r in recs {
         #expect(r.sequence >= 1 && r.sequence <= 80)
         #expect(r.elapsedMicros >= 0)

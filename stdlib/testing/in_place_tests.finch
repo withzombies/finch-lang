@@ -25,7 +25,7 @@ func updatesInPlacePass() {
         known[2] = "b"
         known = known.removing(1)
         #expect(known.count == 1)
-        var seen: Set<Int> = Set.from([1, 2])
+        var seen: Set<Int> = #{1, 2}
         seen = seen.inserting(3)
         #expect(seen.count == 3)
     }
@@ -50,7 +50,7 @@ func eachKindOfCopyCountsTheItemsThatItKeeps() {
     #expect(copied { _ = known.inserting("d", forKey: 4) } == 3)
     #expect(copied { _ = known.inserting("d", forKey: 1) } == 2)
     #expect(copied { _ = known.removing(1) } == 2)
-    let seen: Set<Int> = Set.from([1, 2, 3])
+    let seen: Set<Int> = #{1, 2, 3}
     #expect(copied { _ = seen.inserting(4) } == 3)
     #expect(copied { _ = seen.inserting(3) } == 0)
     #expect(kept.count == 10 && known.count == 3 && seen.count == 3)

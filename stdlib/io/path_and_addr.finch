@@ -255,7 +255,7 @@ func hostPortHashableDisplayAndCodecs() {
     #expect(a != c)
     #expect(a.description() == "127.0.0.1:8080")
     #expect(!a.debugDescription().isEmpty)
-    #expect(Set.from([a.format(), b.format(), c.format()]).count == 2)
+    #expect(#{a.format(), b.format(), c.format()}.count == 2)
 
     let raw = #require(json.encode(a))
     let back: Result<HostPort, JsonError> = json.decode(raw)

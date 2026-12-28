@@ -281,7 +281,7 @@ func main() {
     print(s2)
 
     // Set.stream() + parEach.
-    let s = Set.from([10, 20, 30])
+    let s = #{10, 20, 30}
     let acc = Atomic(0)
     s.stream().parEach(limit: 2) { x in
         _ = acc.add(x)

@@ -236,7 +236,7 @@ func durationEquatableHashableDisplayAndDebug() {
     #expect(d1.description() == "2000ms")
     #expect(!d1.debugDescription().isEmpty)
 
-    let set = Set.from([d1, d2, d3])
+    let set = #{d1, d2, d3}
     #expect(set.count == 2)
     #expect(set.contains(d1))
     #expect(set.contains(d3))

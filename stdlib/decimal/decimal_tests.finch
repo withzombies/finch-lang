@@ -47,7 +47,7 @@ func valueEqualityOrderAndHash() {
     #expect(dec("9999999999999999999999999999") > dec("0.0000000000000000000000000001"))
     #expect(dec("0.0000000000000000000000000001") < dec("9999999999999999999999999999"))
     #expect([dec("3"), dec("-1.5"), dec("2.50"), dec("0")].sorted() == [dec("-1.5"), dec("0"), dec("2.5"), dec("3")])
-    let seen = Set.from([dec("1.20"), dec("1.2"), dec("1.200"), dec("-1.2")])
+    let seen = #{dec("1.20"), dec("1.2"), dec("1.200"), dec("-1.2")}
     #expect(seen.count == 2 && seen.contains(dec("1.2000")))
     var names: [Decimal: String] = [:]
     names[dec("0.50")] = "half"

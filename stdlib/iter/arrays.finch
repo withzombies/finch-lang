@@ -131,7 +131,7 @@ pub func uniquePreservingOrder<T: Hashable>(_ items: [T]) -> [T] {
 
 /// Returns elements of `items` with duplicate `key(item)` values removed, keeping the first occurrence.
 pub func uniqueBy<T, K: Hashable>(_ items: [T], key: (T) -> K) -> [T] {
-    var seen: Set<K> = Set()
+    var seen: Set<K> = #{}
     var out: [T] = []
     for item in items {
         let k = key(item)

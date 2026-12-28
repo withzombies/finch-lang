@@ -157,7 +157,7 @@ func theOrderCountsForEquality() {
     let left = OrderedDict<String, Int>.from(entries: [("a", 1), ("b", 2)])
     let right = OrderedDict<String, Int>.from(entries: [("b", 2), ("a", 1)])
     #expect(left != right && left == right.removing("b").inserting(2, forKey: "b"))
-    #expect(Set.from([left, right, left]).count == 2)
+    #expect(#{left, right, left}.count == 2)
     #expect(OrderedSet<Int>.from([1, 2]) != OrderedSet<Int>.from([2, 1]))
     #expect(OrderedSet<Int>.from([1, 2]).isSubset(of: OrderedSet<Int>.from([2, 1])))
 }

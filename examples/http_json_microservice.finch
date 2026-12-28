@@ -168,7 +168,7 @@ func handleIngest(_ body: String, store: TelemetryStore) -> JsonReply {
             for tag in cleanTags {
                 _ = store.tagIndex.upsert(
                     tag,
-                    default: { Set.from([event.id]) },
+                    default: { #{event.id} },
                     update: { existing in existing.inserting(event.id) }
                 )
             }
@@ -232,7 +232,7 @@ func handleQuery(_ target: String, store: TelemetryStore) -> JsonReply {
         return errorReply("missingQuery", detail: "expected /query?tag=<name>")
     }
 
-    let idSet: Set<Int> = store.tagIndex.get(tag) ?? Set<Int>()
+    let idSet: Set<Int> = store.tagIndex.get(tag) ?? #{}
     let sortedIds = idSet.toArray().sorted()
 
     var sumLatency = 0

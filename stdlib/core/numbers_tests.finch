@@ -83,8 +83,8 @@ func equalFloatsAreOneKey() {
     var counts: [Float64: Int] = [:]
     for value in [1.5, nan, 0.0, otherNaN, -0.0, 1.5] { counts[value] = (counts[value] ?? 0) + 1 }
     #expect(counts.count == 3 && counts[nan] == .some(2) && counts[0.0] == .some(2) && counts[1.5] == .some(2))
-    let pairs = Set.from([(1, nan), (1, otherNaN), (2, nan)])
+    let pairs = #{(1, nan), (1, otherNaN), (2, nan)}
     #expect(pairs.count == 2 && pairs.contains((2, otherNaN)))
-    let nested = Set.from([[0.0], [-0.0], [nan]])
+    let nested = #{[0.0], [-0.0], [nan]}
     #expect(nested.count == 2 && nested.contains([otherNaN]))
 }

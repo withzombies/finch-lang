@@ -42,13 +42,13 @@ impl KvStore {
     }
 
     func addTag(key: String, tag: String) {
-        let existing: Set<String> = self.tags[key] ?? Set<String>()
+        let existing: Set<String> = self.tags[key] ?? #{}
         self.tags = self.tags.inserting(existing.inserting(tag), forKey: key)
         self.appendAudit(f"TAG {key} {tag}")
     }
 
     func sortedTags(for key: String) -> [String] {
-        let set: Set<String> = self.tags[key] ?? Set<String>()
+        let set: Set<String> = self.tags[key] ?? #{}
         return set.toArray().sorted()
     }
 

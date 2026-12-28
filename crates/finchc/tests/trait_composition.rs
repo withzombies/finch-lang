@@ -365,7 +365,7 @@ func main() {
     let shelf = Shelf(count: 3, name: "oak")
     print(f"{shelf.line} {Coin.tails.line} {Coin.heads.count}")
     print(size(shelf)); print(size(Pile(items: [1]))); print(size([1, 2])); print(size(["a": 1]))
-    print(size(Set.from([7]))); print(size("")); print("four".twice)
+    print(size(#{7})); print(size("")); print("four".twice)
     print(erased(shelf)); print(erased(["x"])); print(erased("")); print(erased(Pile(items: [0])))
     let listed: any Listed = Coin.heads
     print(f"{listed.line} {erased(listed)}")

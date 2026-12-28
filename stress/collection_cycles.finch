@@ -14,7 +14,7 @@ class Node {
     var children: [Node] = []
     var keys: [Node: Int] = [:]
     var values: [Int: Node] = [:]
-    var members: Set<Node> = Set<Node>()
+    var members: Set<Node> = #{}
     var nested: [[Int: Node]] = []
 }
 
@@ -43,8 +43,8 @@ func pair(_ kind: Int) -> Node {
             b.values = [2: a]
         }
         case 3 => {
-            a.members = Set.from([b])
-            b.members = Set.from([a])
+            a.members = #{b}
+            b.members = #{a}
         }
         case _ => {
             a.nested = [[1: b]]

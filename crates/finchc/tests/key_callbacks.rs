@@ -93,7 +93,7 @@ func main() {
     print(f"{places.count} {found}")
     print(f"{one == same} {hashed(one) == hashed(same)} {hashed(one) == combined(one)} {hashed(one) == byFields(one)}")
     print(hashed(one) == hashed(made(5, 3, [1, 2, 3])))
-    print(Set.from([Tree.leaf, .named(Loose(number: 1)), .named(Loose(number: 1001)), .leaf]).count)
+    print(#{Tree.leaf, .named(Loose(number: 1)), .named(Loose(number: 1001)), .leaf}.count)
 }
 "#;
 

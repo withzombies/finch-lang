@@ -40,7 +40,7 @@ func bignumDecimalValueEqualityHashingAndNormalization() {
     #expect(a.normalized().toString() == "1.2")
 
     // Equal values MUST hash identically in Set and Map
-    let set = Set.from([a, b, c])
+    let set = #{a, b, c}
     #expect(set.count == 1)
     #expect(set.contains(mustDec("1.20000")))
 
@@ -48,7 +48,7 @@ func bignumDecimalValueEqualityHashingAndNormalization() {
     let hundredB = mustDec("100.00")
     let hundredC = mustDec("1e2")
     #expect(hundredA == hundredB && hundredB == hundredC)
-    #expect(Set.from([hundredA, hundredB, hundredC]).count == 1)
+    #expect(#{hundredA, hundredB, hundredC}.count == 1)
 
     // Scientific notation parsing
     #expect(mustDec("1.5e-3").toString() == "0.0015")

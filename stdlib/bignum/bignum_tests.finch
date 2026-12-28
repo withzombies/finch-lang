@@ -223,7 +223,7 @@ func bignumIntMinBoundaryAndCanonicalZero() {
     #expect(negZero == zero && posZero == zero)
     #expect(negZero.signum() == 0 && negZero.toString() == "0")
     #expect(zero.negated() == zero)
-    let zeroSet = Set.from([negZero, posZero, zero])
+    let zeroSet = #{negZero, posZero, zero}
     #expect(zeroSet.count == 1)
 }
 
@@ -390,6 +390,6 @@ func bignumUInt512BitModPowAndSetDistinctness() {
         }
     }
 
-    let uSet = Set.from([BigUInt.zero(), BigUInt.one(), BigUInt.fromUInt64(2), BigUInt.one()])
+    let uSet = #{BigUInt.zero(), BigUInt.one(), BigUInt.fromUInt64(2), BigUInt.one()}
     #expect(uSet.count == 3)
 }

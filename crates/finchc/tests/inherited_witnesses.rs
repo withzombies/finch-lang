@@ -136,7 +136,7 @@ func main() {
     let present: String? = .some("text")
     check(present)
     check(())
-    check(Set.from([3, 2, 1]))
+    check(#{3, 2, 1})
     check((1, "a"))
     check((Custom(value: 1), missing, (true, 2)))
     check(1.5)

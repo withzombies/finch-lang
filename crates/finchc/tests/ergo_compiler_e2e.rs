@@ -1301,7 +1301,7 @@ func main() {
     precondition(names[pair.0] == .some(pair.1))
     precondition(collect(saved).count == 2)
     precondition(collect(names).count == 3)
-    let keys = Set.from([1, 2, 2, 4])
+    let keys = #{1, 2, 2, 4}
     var sum = 0
     for key in keys { sum += key }
     precondition(sum == 7)
@@ -1690,7 +1690,7 @@ func main() {
     print([1, 2].debugDescription())
     let nested = [["a"]]
     let map = ["a": 2]
-    let set = Set.from(["a"])
+    let set = #{"a"}
     let some: String? = .some("x")
     let result: Result<String, Int> = .ok("x")
     print(f"{nested!r} {map!r} {set!r} {some!r} {result!r}")
@@ -3736,7 +3736,7 @@ func main() {
     print(same(ok, .err("error")))
     print(same((1, "a"), (1, "a")))
     print(same(["a": 1, "b": 2], ["b": 2, "a": 1]))
-    print(same(Set.from([2, 1]), Set.from([1, 3])))
+    print(same(#{2, 1}, #{1, 3}))
 }
 "#;
     for release in [false, true] {
@@ -3808,18 +3808,18 @@ func combined<T: Hashable>(_ value: T) -> Int {
     return h.finish()
 }
 func main() {
-    let a = Set.from([1, 2, 3, 2])
-    let b = Set.from([3, 2, 1])
-    let c = Set.from([3, 4, 1])
+    let a = #{1, 2, 3, 2}
+    let b = #{3, 2, 1}
+    let c = #{3, 4, 1}
     print(digest(a) == digest(b))
     print(digest(a) != digest(c))
     print(combined(a) == digest(a))
     let empty = Set<Int>()
     print(digest(empty) != digest(a))
-    let left = Set.from([Set.from(["one", "two"]), Set.from(["three"])])
-    let right = Set.from([Set.from(["three"]), Set.from(["two", "one"])])
+    let left = #{#{"one", "two"}, #{"three"}}
+    let right = #{#{"three"}, #{"two", "one"}}
     print(digest(left) == digest(right))
-    print(Set.from([a, b, c]).count)
+    print(#{a, b, c}.count)
     print(digest([a, c]) != digest([c, a]))
 }
 "#;
@@ -3844,8 +3844,8 @@ func add() -> Int { 7 }
 func main() {
     let a = Key(n: 3)
     let b = Key(n: 5)
-    let xs = Set.from([a, b])
-    let ys = Set.from([b, a])
+    let xs = #{a, b}
+    let ys = #{b, a}
     let h = Hasher()
     let h2 = Hasher()
     par let result = add()

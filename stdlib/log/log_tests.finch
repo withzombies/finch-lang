@@ -51,7 +51,7 @@ func logLevelShortNamesDisplayHashableAndParse() {
     #expect(Level.parse("fatal") == nil)
 
     // Verify Hashable conformance via rank/name set deduplication and generic Hashable helper.
-    let set = Set.from([Level.info.shortName(), Level.info.shortName(), Level.error.shortName()])
+    let set = #{Level.info.shortName(), Level.info.shortName(), Level.error.shortName()}
     #expect(set.count == 2)
     #expect(set.contains("ERROR"))
     #expect(Level.info == Level.info)

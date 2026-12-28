@@ -93,16 +93,16 @@ func partsOfAParallelReductionAreMerged() {
 
 @Test
 func aSetKeepsTheMembersThatPass() {
-    let numbers = Set.from([1, 2, 3, 4, 5])
+    let numbers = #{1, 2, 3, 4, 5}
     var asked = 0
     let even = numbers.filter { n in
         asked += 1
         return n % 2 == 0
     }
-    #expect(even == Set.from([2, 4]) && asked == 5 && numbers.count == 5)
+    #expect(even == #{2, 4} && asked == 5 && numbers.count == 5)
     #expect(numbers.filter { _ in false }.isEmpty && numbers.filter { _ in true } == numbers)
-    let names = Set.from(["Ada", "", "Lin"]).filter { name in !name.isEmpty }
+    let names = #{"Ada", "", "Lin"}.filter { name in !name.isEmpty }
     #expect(names.toArray().sorted() == ["Ada", "Lin"])
-    let none: Set<Int> = Set()
+    let none: Set<Int> = #{}
     #expect(none.filter { _ in true }.isEmpty)
 }

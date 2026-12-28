@@ -258,7 +258,7 @@ func shareSecureSender(_ channel: Connection) -> Result<Bool, WebSocketError> {
                 for n in 0..<25 { _ = sender.send(bytes: fixture(6000 * task + n + 1)) }
             }
         }
-        var seen: Set<Int> = Set()
+        var seen: Set<Int> = #{}
         while seen.count < 100 {
             guard case let .binary(data) = channel.receive()?, data == fixture(data.count) else {
                 return .err(.protocolError("mixed up a message"))

@@ -46,7 +46,7 @@ class Node {
     var entries: [Entry] = []
     var names: [String: Entry] = [:]
     var keys: [Key: String] = [:]
-    var members: Set<Key> = Set<Key>()
+    var members: Set<Key> = #{}
     var links: [Link] = []
     var maybe: [Entry?] = []
     var calls: [() -> Int] = []
@@ -70,8 +70,8 @@ func fill(_ node: Node, _ edge: Node, _ kind: Int) {
                 Key(edge: node, observer: watch(node), name: "two"): f"value {kind}"]
         }
         case 3 => {
-            node.members = Set.from([Key(edge: edge, observer: watch(edge), name: "one"),
-                Key(edge: node, observer: watch(node), name: "two")])
+            node.members = #{Key(edge: edge, observer: watch(edge), name: "one"),
+                Key(edge: node, observer: watch(node), name: "two")}
         }
         case 4 => { node.links = [.entry(entry(edge, 1), f"link {kind}"), .none, .observer(watch(node))] }
         case 5 => { node.maybe = [.some(entry(edge, 1)), nil, .some(entry(node, 2))] }

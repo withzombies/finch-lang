@@ -50,7 +50,7 @@ func sumsKeepTheirCurrency() {
     let dollars = Money(Decimal(5), Currency.usd)
     #expect(price.checkedAdd(dollars) == nil && price.checkedSubtract(dollars) == nil)
     #expect(price != Money(dec("19.99"), Currency.usd))
-    #expect(Set.from([price, eur("19.990"), dollars]).count == 2)
+    #expect(#{price, eur("19.990"), dollars}.count == 2)
     #expect(f"{price!r}" == "Money(19.99 EUR)")
 }
 

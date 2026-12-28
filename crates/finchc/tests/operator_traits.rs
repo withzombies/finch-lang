@@ -574,7 +574,7 @@ func main() {
     }
     let maybe: Float64? = .some(nan)
     print(f"{[nan] == [nan]} {[nan].contains(nan)} {maybe == .some(nan)} {(nan, 1) == (nan, 1)} {Reading(value: nan) == Reading(value: nan)}")
-    let keys = Set.from([nan, -nan, 0.0, -0.0, 1.5])
+    let keys = #{nan, -nan, 0.0, -0.0, 1.5}
     var seen: [Reading: Int] = [:]
     for value in [nan, 0.0, nan, -0.0] { seen[Reading(value: value)] = (seen[Reading(value: value)] ?? 0) + 1 }
     print(f"{keys.count} {keys.contains(nan)} {seen.count} {seen[Reading(value: nan)] ?? 0} {seen[Reading(value: -0.0)] ?? 0}")

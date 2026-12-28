@@ -102,7 +102,7 @@ func theOtherMethodsAgreeWithThoseOfAnArray() {
 func dequesCompareLikeArrays() {
     let short = Deque<Int>.from(items: [1, 2])
     let turned = Deque<Int>().prepending(2).prepending(1)
-    #expect(short == turned && Set.from([short, turned]).count == 1)
+    #expect(short == turned && #{short, turned}.count == 1)
     #expect(short < short.appending(0) && short < Deque<Int>.from(items: [2]))
     #expect([short.appending(5), short].sorted() == [turned, short.appending(5)])
 }

@@ -32,7 +32,7 @@ func verifyAdvancedPipelines() {
             .parReduce(limit: 2, identity: { 0 }, fold: { acc, n in acc + n }, merge: { a, b in a + b })
         assert(arraySum == 10)
 
-        let setSum = Set.from([2, 4, 6])
+        let setSum = #{2, 4, 6}
             .stream()
             .parReduce(limit: 2, identity: { 0 }, fold: { acc, n in acc + n }, merge: { a, b in a + b })
         assert(setSum == 12)

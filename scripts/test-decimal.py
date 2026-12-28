@@ -65,7 +65,7 @@ func mode(_ name: String) -> bignum.RoundingMode {
 
 func order(_ a: Decimal, _ b: Decimal) -> String {
     // The operators and the hash must say the same as `compare`.
-    let same = Set.from([a, b]).count == 1
+    let same = #{a, b}.count == 1
     return match a.compare(to: b) {
         case .less => if a < b && !(a == b) && !same { "less" } else { "broken" }
         case .greater => if a > b && a != b && !same { "greater" } else { "broken" }

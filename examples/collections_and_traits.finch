@@ -169,8 +169,8 @@ func main() {
     print(f"map counts: base={limits.count} updated={updatedLimits.count} batch={updatedLimits.get("batch", default: 0)}")
 
     // 6. Set operations (sorted before printing for deterministic output)
-    let leftSet = Set.from([1, 2, 3])
-    let rightSet = Set.from([3, 4, 5])
+    let leftSet = #{1, 2, 3}
+    let rightSet = #{3, 4, 5}
     let u = leftSet.union(rightSet).toArray().sorted()
     let inter = leftSet.intersection(rightSet).toArray().sorted()
     let diff = leftSet.subtracting(rightSet).toArray().sorted()

@@ -168,7 +168,7 @@ impl Command {
             spellings = spellings.appending("--" + opt.long)
             if !opt.short.isEmpty { spellings = spellings.appending("-" + opt.short) }
         }
-        var seen = Set.from(["-h", "--help"])
+        var seen = #{"-h", "--help"}
         for option in spellings {
             if seen.contains(option) {
                 return .err(.validation(f"option '{option}' is already defined"))
