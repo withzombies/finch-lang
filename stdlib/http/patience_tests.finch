@@ -250,15 +250,25 @@ func droppingEndsAfterItsWholeTime() {
     #expect(passed)
 }
 
+// A refused client that has a place, so its connection stays open. The server frees
+// a place just after it closed the connection of the last client. One that comes in
+// between finds no place and is closed at once, so try again.
+func refusedWithPlace(_ site: Site) -> Result<tls.SocketLink, IOError> {
+    while true {
+        let link = site.open(postHead("Content-Length: 4000000"))?
+        #expect((textFrom(link)?).hasPrefix(refusal))
+        let more: Result<String, TimeoutError<IOError>> = tasks.withTimeout(ms(100)) { textFrom(link) }
+        if case .err(.expired) = more { return .ok(link) }
+    }
+}
+
 // The clients have to finish within the time that the server waits for them.
 @Test(alone: true)
 func refusedClientsHoldPlacesOfTheirOwn() {
     let passed = withPatientServer(Limits(dropping: 2)) { site in
         for _ in 0..<3 {
-            let one = site.open(postHead("Content-Length: 4000000"))?
-            #expect((textFrom(one)?).hasPrefix(refusal))
-            let two = site.open(postHead("Content-Length: 4000000"))?
-            #expect((textFrom(two)?).hasPrefix(refusal))
+            let one = refusedWithPlace(site)?
+            let two = refusedWithPlace(site)?
             // Both places are taken, and the server still serves.
             #expect(site.serves())
             // A third one gets its answer, and its connection closes at once.
