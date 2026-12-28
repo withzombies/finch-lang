@@ -152,8 +152,8 @@ mod tests {
     use super::*;
     use crate::driver::check_loaded_project;
     use crate::project::load_project_for;
-    use finch_codegen::compile_module;
-    use finch_sema::ImportGraph;
+    use finch_codegen::{SupportedTarget, compile_module, packed_symbols};
+    use finch_sema::{PackageInput, PackedModule, SemaConfig, check_package};
     use std::num::NonZeroUsize;
 
     #[test]
@@ -197,31 +197,65 @@ mod tests {
         Ok(())
     }
 
-    /// The tests of the library use most of what the compiler can generate.
+    /// A program that reads two folders of files that it carries.
+    fn with_two_packed_folders() -> PackageInput {
+        let source = "import birds.pages\nimport birds.sounds\n\n\
+            func size(root: fs.Root) -> Int { root.readString(\"a\").unwrapOr(\"\").count }\n\n\
+            func main() { print(size(root: sounds.root()) + size(root: pages.root())) }\n";
+        let mut input = PackageInput::single_file("main.finch", format!("import fs\n{source}"));
+        input.packed_modules = ["pages", "sounds"]
+            .map(|name| PackedModule {
+                name: format!("birds.{name}"),
+                package_name: "birds".to_owned(),
+                symbol: finch_abi::packed::symbol("birds", name),
+                manifest: "finch.toml".to_owned(),
+            })
+            .into();
+        input
+    }
+
+    fn assert_same_object_with_any_threads(
+        name: &str,
+        product: Product,
+        sema: SemaOutput,
+        release: bool,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let program = product
+            .lower(sema, SupportedTarget::host()?, release)
+            .map_err(|error| format!("{:?}", error.diagnostics))?;
+        let object = |threads| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            let options = program.options.clone();
+            let options = options.with_source_map(program.source_map.clone());
+            let options = options.with_threads(NonZeroUsize::new(threads).ok_or("none")?);
+            Ok(compile_verified(&program.mir, &options)?.object_bytes)
+        };
+        let one = object(1)?;
+        for threads in [2, 16] {
+            let same = object(threads)? == one;
+            assert!(same, "{name}, release: {release}, {threads} threads");
+        }
+        Ok(one)
+    }
+
+    /// The tests of the library use most of what the compiler can generate. The
+    /// indexes of packed files are numbers that the compiler picks on its way.
     #[test]
     fn the_object_does_not_depend_on_the_number_of_threads()
     -> Result<(), Box<dyn std::error::Error>> {
         let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stdlib");
         let graph = ImportGraph::Tests;
-        for module in ["tasks", "uri"] {
-            for release in [false, true] {
+        for release in [false, true] {
+            for module in ["tasks", "uri"] {
                 let project = load_project_for(Some(&library.join(module)), None, graph)?;
-                let checked = check_loaded_project(&project, graph)?;
-                let program = Product::Tests
-                    .lower(checked.sema, project.target, release)
-                    .map_err(|error| format!("{:?}", error.diagnostics))?;
-                let object = |threads| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-                    let options = program.options.clone();
-                    let options = options.with_source_map(program.source_map.clone());
-                    let options = options.with_threads(NonZeroUsize::new(threads).ok_or("none")?);
-                    Ok(compile_verified(&program.mir, &options)?.object_bytes)
-                };
-                let one = object(1)?;
-                for threads in [2, 16] {
-                    let same = object(threads)? == one;
-                    assert!(same, "{module}, release: {release}, {threads} threads");
-                }
+                let sema = check_loaded_project(&project, graph)?.sema;
+                assert_same_object_with_any_threads(module, Product::Tests, sema, release)?;
             }
+            let input = with_two_packed_folders();
+            let sema = check_package(&input, SemaConfig::default());
+            assert!(sema.is_ok(), "{:?}", sema.diagnostics.diagnostics());
+            let name = "packed files";
+            let object = assert_same_object_with_any_threads(name, Product::Binary, sema, release)?;
+            assert_eq!(packed_symbols(&object)?.len(), 2);
         }
         Ok(())
     }
