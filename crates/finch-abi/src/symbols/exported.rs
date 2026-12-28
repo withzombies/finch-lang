@@ -211,7 +211,7 @@ runtime_symbols! {
     RT_SEMAPHORE_ACQUIRE(Object) -> I8 = "rt_semaphore_acquire", parks;
     RT_SEMAPHORE_ACQUIRE_WITHIN(Object, I64) -> I8 = "rt_semaphore_acquire_within", parks;
     RT_SEMAPHORE_NEW(I64) -> Object = "rt_semaphore_new", names_caller;
-    RT_SEMAPHORE_RELEASE(Object) = "rt_semaphore_release";
+    RT_SEMAPHORE_RELEASE(Object) = "rt_semaphore_release", names_caller;
     RT_SEMAPHORE_TRY_ACQUIRE(Object) -> I8 = "rt_semaphore_try_acquire";
     RT_SERVICE_CALL_CLOSURE(Object, Code(3), Ptr, Elems, Ptr, Ptr) -> I8 = "rt_service_call_closure", parks;
     RT_SERVICE_NEW(I64) -> Object = "rt_service_new";

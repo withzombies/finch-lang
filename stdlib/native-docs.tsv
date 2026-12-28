@@ -251,7 +251,7 @@ Scope.spawn	Starts a child in this scope. The scope waits for it even if the par
 Semaphore	Limits concurrent access with a shared count of available permits. Start with at least one permit. Releasing more than were acquired traps.
 Semaphore.acquire	Waits for one permit. The caller must release it after use.
 Semaphore.init	Start with the given number of permits.
-Semaphore.release	Returns one permit and lets a waiting task proceed when possible.
+Semaphore.release	Returns one permit and lets a waiting task proceed when possible. Stops the program if no permit is taken.
 Semaphore.tryAcquire	Takes a permit immediately if available and reports `.busy` otherwise.
 Semaphore.tryWithPermit	Runs the body only if a permit is immediately available, then releases it. Returns `nil` when busy.
 Semaphore.withPermit	Waits for a permit, runs the body and releases the permit on every exit. With `waitingAtMost:` it waits at most that long and returns `nil` if no permit was free in time.

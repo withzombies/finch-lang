@@ -83,12 +83,23 @@ pub(crate) fn wrong_handle(expected: &str) -> ! {
     ))
 }
 
-/// A semaphore cannot start empty and act as a signal between tasks.
+/// Both mistakes come from a semaphore as a signal between tasks.
+pub(crate) enum SemaphoreMistake {
+    NoPermits,
+    NotHeld,
+}
+
 #[cold]
 #[inline(never)]
-pub(crate) fn semaphore_without_permits() -> ! {
+pub(crate) fn semaphore(mistake: SemaphoreMistake) -> ! {
     at_caller(format_args!(
-        "Semaphore needs at least one permit. To signal another task, cancel a tasks.Cancellation"
+        "{}",
+        match mistake {
+            SemaphoreMistake::NoPermits =>
+                "Semaphore needs at least one permit. To signal another task, cancel a tasks.Cancellation",
+            SemaphoreMistake::NotHeld =>
+                "Semaphore.release without a permit. Each acquire gives one permit to release",
+        }
     ))
 }
 

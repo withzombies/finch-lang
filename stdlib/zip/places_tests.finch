@@ -150,6 +150,11 @@ func readUntilCancelled(_ source: Watched) {
 func aCancelledReadGivesThePlaceBack() {
     let source = Watched(data: io.MemoryFile(bytes: bundle(1)))
     readUntilCancelled(source)
+    // On a busy host the time can be over before the read began.
+    while source.answers.tryAcquire() == .granted {
+        source.answers.release()
+        readUntilCancelled(source)
+    }
     #expect(source.open.read() == 0)
     source.answers.release()
     #expect(singAll(source) == .ok(1))

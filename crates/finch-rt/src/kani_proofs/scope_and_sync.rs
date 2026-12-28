@@ -853,11 +853,11 @@ pub(super) fn proof_mutex_note() {
     }
 }
 
-// A positive capacity must never reach the native diagnostic. Keep this
+// A positive capacity and a held permit must never reach the native diagnostic. Keep this
 // branch a failure without expanding stack unwinding and stderr in CBMC.
 #[cfg(kani)]
-fn unexpected_semaphore_trap() -> ! {
-    panic!("positive semaphore capacity must not trap");
+fn unexpected_semaphore_trap(_mistake: crate::trap::SemaphoreMistake) -> ! {
+    panic!("a semaphore with permits must not trap");
 }
 
 /// A retained semaphore handle remains valid when its first owner exits.
@@ -865,10 +865,7 @@ fn unexpected_semaphore_trap() -> ! {
 /// and committed grants waiting to resume.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(6))]
-#[cfg_attr(
-    kani,
-    kani::stub(crate::trap::semaphore_without_permits, unexpected_semaphore_trap)
-)]
+#[cfg_attr(kani, kani::stub(crate::trap::semaphore, unexpected_semaphore_trap))]
 #[cfg_attr(
     kani,
     kani::stub(crate::arc::destroy::destroy_object_iterative, destroy_handle_leaf)

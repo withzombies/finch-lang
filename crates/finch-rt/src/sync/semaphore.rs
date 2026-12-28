@@ -12,6 +12,7 @@ use crate::arc::rt_handle::{HandleDesc, handle_ref, new_handle};
 
 use crate::sync::bridge::{CancelMaskGuard, Interruption, WaiterHandle, scheduler_hooks};
 use crate::sync::wait_list::{WaitList, Woken};
+use crate::trap::SemaphoreMistake;
 
 /// Result of an immediate nonblocking [`Semaphore::try_acquire`] attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,14 +293,23 @@ impl Semaphore {
     /// waiter (`held -= 1, in_transit += 1`) OR returning it to `available`
     /// (`held -= 1, available += 1`). Never does both!
     pub fn release(&self) {
+        assert!(self.give_back(), "Semaphore::release without a permit");
+    }
+
+    /// [`Self::release`], or `false` if nobody holds a permit.
+    fn give_back(&self) -> bool {
         let next_wake = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if st.permits.held == 0 {
+                return false;
+            }
             st.release()
         };
 
         if let Some(waiter) = next_wake {
             scheduler_hooks().wake_waiter(&waiter);
         }
+        true
     }
 
     /// Scoped `gate.withPermit { work }` helper: acquires a permit, arms
@@ -391,7 +401,7 @@ pub(crate) unsafe fn semaphore<'a>(sem: *const RtSemaphore) -> &'a Semaphore {
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_semaphore_new(capacity: usize) -> *mut RtSemaphore {
     if capacity == 0 {
-        crate::trap::semaphore_without_permits();
+        crate::trap::semaphore(SemaphoreMistake::NoPermits);
     }
     new_handle(&SEMAPHORE_DESC, Semaphore::new(capacity))
 }
@@ -465,18 +475,21 @@ pub unsafe extern "C" fn rt_semaphore_try_acquire(sem: *mut RtSemaphore) -> u8 {
     }
 }
 
-/// Releases one held permit (`finch_abi::symbols::RT_SEMAPHORE_RELEASE`).
+/// Releases one held permit (`finch_abi::symbols::RT_SEMAPHORE_RELEASE`), and
+/// traps if nobody holds one.
 ///
 /// # Safety
-/// `sem` must be a valid live pointer returned by `rt_semaphore_new`, and the
-/// caller must own one held permit.
+/// `sem` must be a valid live pointer returned by `rt_semaphore_new`.
 // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
+#[runtime(names_caller)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_semaphore_release(sem: *mut RtSemaphore) {
     // SAFETY: Caller holds a semaphore claim for the duration of this call.
     // KANI: proof_semaphore_c_abi_lifecycle_and_permit_conservation
     let sem_ref = unsafe { semaphore(sem) };
-    sem_ref.release();
+    if !sem_ref.give_back() {
+        crate::trap::semaphore(SemaphoreMistake::NotHeld);
+    }
 }
 
 /// Releases one handle claim. Only `rt_semaphore_release` returns a permit.

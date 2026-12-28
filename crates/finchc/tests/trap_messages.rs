@@ -76,6 +76,10 @@ func main() {
     if args.contains("byte") {
         print("abc".utf8[zero + 3])
     }
+    if args.contains("release") {
+        let gate = sync.Semaphore(1)
+        gate.release()
+    }
     print("finished")
 }
 "#;
@@ -136,6 +140,11 @@ fn a_trap_names_its_cause_and_source_line_in_both_profiles() {
             ),
             ("twice", "sync.withLocks received the same mutex twice", 18),
             ("byte", "UTF-8 index 3 out of bounds for length 3", 68),
+            (
+                "release",
+                "Semaphore.release without a permit. Each acquire gives one permit to release",
+                72,
+            ),
         ] {
             let out = common::run_bounded(
                 Command::new(&bin).arg(flag).current_dir(dir.path()),
