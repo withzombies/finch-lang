@@ -139,6 +139,15 @@ func theOuterIntegersAreRead(_ value: String, _ expected: Int) {
     ("2024-01-01T10:00:00-01:60", "timezone offset out of range"),
     ("10:00:00Z", "unexpected trailing characters in local time"),
     ("10:00:0a", "invalid HH:MM:SS time format"),
+    ("10:00:a0", "invalid HH:MM:SS time format"),
+    ("10:0a:00", "invalid HH:MM:SS time format"),
+    ("10:a0:00", "invalid HH:MM:SS time format"),
+    ("1a:00:00", "invalid HH:MM:SS time format"),
+    ("1979-05-27T10:00:00+a1:00", "invalid timezone offset in datetime"),
+    ("1979-05-27T10:00:00+1a:00", "invalid timezone offset in datetime"),
+    ("1979-05-27T10:00:00+01:a0", "invalid timezone offset in datetime"),
+    ("1979-05-27T10:00:00+01:0a", "invalid timezone offset in datetime"),
+    ("1979-05-27T10:00:00+01:000", "invalid timezone offset in datetime"),
 ])
 func aDateOrTimeIsComplete(_ value: String, _ why: String) {
     #expect(parse("a = " + value) == .err(.syntax(1, 5, why)))

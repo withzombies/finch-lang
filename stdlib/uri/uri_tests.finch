@@ -288,3 +288,16 @@ func aPathIsNeverWrittenAsAHost() {
     let again = #require(parse(page.toString()))
     #expect(again.host == "" && normalizePath(again.path) == page.path)
 }
+
+@Test
+func aPlusIsASpaceOnlyInAQuery() {
+    #expect(percentDecode("a+b%20c") == .ok("a+b c"))
+    #expect(#require(parse("https://example.com/?q=a+b")).queryParam("q") == .some("a b"))
+}
+
+@Test
+func aReferenceWithASchemeLosesItsDots() {
+    let base = #require(parse("https://example.com/a/b"))
+    #expect(#require(base.resolve("urn:../c/./d")).path == "c/d")
+    #expect(#require(base.resolve("//example.org/../c")).path == "/c")
+}
