@@ -16,6 +16,8 @@ pub struct Change {
     pub text: String,
     /// The source of what could stand there, or only its operator.
     pub form: String,
+    /// What a test could try, if the library knows it.
+    pub question: Option<String>,
 }
 
 /// What makes a change the same one in two programs. A package has one program

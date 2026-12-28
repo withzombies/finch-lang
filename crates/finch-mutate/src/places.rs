@@ -10,7 +10,8 @@ use finch_sema::visit::mutable::{Visitor, visit_block, visit_expr, walk_expr};
 
 use crate::build::{self, Answers, Build, LazyForms};
 use crate::convert::{assignment, fits, known, literal, what, written};
-use crate::interface::{Form, Operand, Operator, Place, Sign, What};
+use crate::interface::{Form, Neighbor, Operand, Operator, Place, Sign, What};
+use crate::neighbors::{Instead, Known, Value};
 use crate::rewriter::Forms;
 use crate::unchanged::unchanged_arguments;
 use crate::written::{Source, WrittenNodes};
@@ -18,6 +19,7 @@ use crate::written::{Source, WrittenNodes};
 pub(crate) struct Body<'a, 'f> {
     module: &'a str,
     nodes: WrittenNodes,
+    known: &'a Known,
     forms: &'a mut Forms<'f>,
     tools: &'a mut dyn Tools,
     /// Compound assignments that already stand in a form of their own. The walk
@@ -32,12 +34,14 @@ impl<'a, 'f> Body<'a, 'f> {
     pub(crate) fn new(
         module: &'a str,
         nodes: WrittenNodes,
+        known: &'a Known,
         forms: &'a mut Forms<'f>,
         tools: &'a mut dyn Tools,
     ) -> Self {
         Self {
             module,
             nodes,
+            known,
             forms,
             tools,
             copies: HashMap::new(),
@@ -76,6 +80,7 @@ impl Visitor for Body<'_, '_> {
             what: What::Update(operator),
             is_condition: false,
             text: &text,
+            neighbors: &[],
         };
         let tools = &self.tools;
         let ty = &value.ty;
@@ -168,6 +173,7 @@ struct Found {
     forms: Vec<(u32, Form)>,
     is_free: bool,
     free_sides: (bool, bool),
+    neighbors: Vec<(u32, Instead)>,
 }
 
 impl Body<'_, '_> {
@@ -177,12 +183,17 @@ impl Body<'_, '_> {
             return None;
         }
         let source = self.nodes.expression(span);
+        let rows = match source {
+            Some(Source::Named) => self.known.rows(expr),
+            _ => &[],
+        };
         let is_condition = expr.ty == Ty::Bool && self.nodes.is_condition(span);
         let what = match source.and_then(|source| what(source, expr)) {
             Some(what) => what,
-            None if is_condition => What::Other,
+            None if is_condition || !rows.is_empty() => What::Other,
             None => return None,
         };
+        let neighbors: Vec<_> = rows.iter().map(|(row, _)| *row).collect();
         let op = match source {
             Some(Source::Binary { op, .. }) => Some(op),
             _ => None,
@@ -196,10 +207,16 @@ impl Body<'_, '_> {
         let sides = sides.map(|side| self.forms.text(side));
         let is_joined = matches!(source, Some(Source::Binary { .. }));
         let tools = &self.tools;
+        let shown: Vec<_> = rows
+            .iter()
+            .map(|(row, instead)| (*row, instead, self.shown(expr, row, instead)))
+            .collect();
+        let find = |row: &Neighbor| shown.iter().find(|(known, ..)| std::ptr::eq(*known, row));
         let place = Place {
             what,
             is_condition,
             text: &text,
+            neighbors: &neighbors,
         };
         let forms = self.forms.of(
             span,
@@ -214,15 +231,62 @@ impl Body<'_, '_> {
                 Form::Reversed => format!("!{text}"),
                 Form::Number(number) => number.to_string(),
                 Form::Store => "=".to_owned(),
+                Form::Neighbor(row) => find(row).map_or_else(String::new, |(.., text)| text.clone()),
             },
         );
+        let neighbors = forms.iter().filter_map(|&(number, form)| match form {
+            Form::Neighbor(row) => Some((number, find(row)?.1.clone())),
+            _ => None,
+        });
+        let neighbors = neighbors.collect();
         (!forms.is_empty()).then(|| Found {
             what,
             op,
             forms,
             is_free: build::is_effect_free(expr),
             free_sides: build::free_sides(expr),
+            neighbors,
         })
+    }
+
+    /// What the report shows for a row of the library.
+    fn shown(&self, expr: &HirExpr, row: &Neighbor, instead: &Instead) -> String {
+        match instead {
+            Instead::Named(_) => {
+                let name = row.instead.split('(').next();
+                let name = name.and_then(|name| name.rsplit('.').next());
+                name.unwrap_or(row.instead).to_owned()
+            }
+            Instead::Value(value) => self.shown_value(expr, row, value),
+        }
+    }
+
+    fn shown_value(&self, expr: &HirExpr, row: &Neighbor, value: &Value) -> String {
+        let HirExprKind::Call { args, names, .. } = &expr.kind else {
+            return row.instead.to_owned();
+        };
+        match value {
+            // Also in `name?.trimmed()`, where the receiver has no place.
+            Value::Receiver => {
+                let before = self.forms.text(Span {
+                    end: names.callee.start,
+                    ..expr.span
+                });
+                let before = before.trim_end();
+                let before = before.strip_suffix('.').unwrap_or(before);
+                before.strip_suffix('?').unwrap_or(before).trim_end().to_owned()
+            }
+            Value::Argument(position) => {
+                let arg = args.get(*position);
+                arg.map_or_else(String::new, |arg| self.forms.text(arg.span))
+            }
+            Value::Ok(inner) if **inner != Value::Nothing => {
+                format!(".ok({})", self.shown_value(expr, row, inner))
+            }
+            Value::True | Value::Nothing | Value::Ok(_) | Value::Run(..) => {
+                row.instead.to_owned()
+            }
+        }
     }
 }
 
@@ -256,7 +320,7 @@ impl Found {
                 (_, Form::Number(value)) => {
                     literals.extend(literal(value, &expr.ty).map(|kind| (number, kind)));
                 }
-                (_, Form::Store | Form::Only(_)) => {}
+                (_, Form::Store | Form::Only(_) | Form::Neighbor(_)) => {}
             }
         }
         if !literals.is_empty() {
@@ -270,6 +334,9 @@ impl Found {
         }
         if lazy.is_some() {
             expr = build::lazy(build.again(), expr, lazy, self.free_sides);
+        }
+        if !self.neighbors.is_empty() {
+            expr = build::neighbors(build.again(), expr, self.neighbors);
         }
         if answers.is_some() {
             expr = build::answers(build, expr, answers, self.is_free);

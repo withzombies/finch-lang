@@ -6,6 +6,21 @@ use crate::interface::Operator::{
 };
 use crate::interface::{Make, Number, Operator, Place, Sign, Transform};
 
+/// A kind whose changes are rows of `stdlib/mutations.tsv`.
+pub struct Library(pub &'static str);
+
+impl Transform for Library {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+
+    fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
+        for neighbor in here.neighbors().filter(|row| row.kind == self.0) {
+            make.neighbor(neighbor);
+        }
+    }
+}
+
 /// The operator of `a + b` and of `a += b`.
 fn operator(here: Place<'_>) -> Option<Operator> {
     let binary = here.binary().map(|(operator, ..)| operator);
@@ -15,12 +30,17 @@ fn operator(here: Place<'_>) -> Option<Operator> {
 pub struct Condition;
 
 impl Transform for Condition {
-    const NAME: &'static str = "condition";
+    fn name(&self) -> &'static str {
+        "condition"
+    }
 
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
         // `flag` changes a written `true`.
         if here.is_condition() && here.truth().is_none() {
-            make.truth(true);
+            // `security` says more of a check that always succeeds.
+            if here.neighbors().all(|neighbor| neighbor.instead != "true") {
+                make.truth(true);
+            }
             make.truth(false);
         }
     }
@@ -37,7 +57,9 @@ impl Transform for Condition {
 pub struct Negate;
 
 impl Transform for Negate {
-    const NAME: &'static str = "negate";
+    fn name(&self) -> &'static str {
+        "negate"
+    }
 
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
         // `equal`, `sign` and `flag` make the same change of these.
@@ -53,7 +75,9 @@ impl Transform for Negate {
 pub struct Border;
 
 impl Transform for Border {
-    const NAME: &'static str = "border";
+    fn name(&self) -> &'static str {
+        "border"
+    }
 
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
         match here.binary() {
@@ -73,7 +97,9 @@ impl Transform for Border {
 pub struct Exact;
 
 impl Transform for Exact {
-    const NAME: &'static str = "exact";
+    fn name(&self) -> &'static str {
+        "exact"
+    }
 
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
         match here.binary() {
@@ -87,7 +113,9 @@ impl Transform for Exact {
 pub struct Equal;
 
 impl Transform for Equal {
-    const NAME: &'static str = "equal";
+    fn name(&self) -> &'static str {
+        "equal"
+    }
 
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
         match here.binary() {
@@ -101,7 +129,9 @@ impl Transform for Equal {
 pub struct Logic;
 
 impl Transform for Logic {
-    const NAME: &'static str = "logic";
+    fn name(&self) -> &'static str {
+        "logic"
+    }
 
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
         match here.binary() {
@@ -115,7 +145,9 @@ impl Transform for Logic {
 pub struct Side;
 
 impl Transform for Side {
-    const NAME: &'static str = "side";
+    fn name(&self) -> &'static str {
+        "side"
+    }
 
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
         if let Some((And | Or, first, second)) = here.binary() {
@@ -128,7 +160,9 @@ impl Transform for Side {
 pub struct Arithmetic;
 
 impl Transform for Arithmetic {
-    const NAME: &'static str = "arithmetic";
+    fn name(&self) -> &'static str {
+        "arithmetic"
+    }
 
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
         match operator(here) {
@@ -146,7 +180,9 @@ impl Transform for Arithmetic {
 pub struct Plain;
 
 impl Transform for Plain {
-    const NAME: &'static str = "plain";
+    fn name(&self) -> &'static str {
+        "plain"
+    }
 
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
         if here.update().is_some() {
@@ -158,7 +194,9 @@ impl Transform for Plain {
 pub struct Bits;
 
 impl Transform for Bits {
-    const NAME: &'static str = "bits";
+    fn name(&self) -> &'static str {
+        "bits"
+    }
 
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
         match operator(here) {
@@ -175,7 +213,9 @@ impl Transform for Bits {
 pub struct Unsigned;
 
 impl Transform for Unsigned {
-    const NAME: &'static str = "sign";
+    fn name(&self) -> &'static str {
+        "sign"
+    }
 
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
         if let Some((_, operand)) = here.unary() {
@@ -187,7 +227,9 @@ impl Transform for Unsigned {
 pub struct Range;
 
 impl Transform for Range {
-    const NAME: &'static str = "range";
+    fn name(&self) -> &'static str {
+        "range"
+    }
 
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
         match here.binary() {
@@ -201,7 +243,9 @@ impl Transform for Range {
 pub struct Flag;
 
 impl Transform for Flag {
-    const NAME: &'static str = "flag";
+    fn name(&self) -> &'static str {
+        "flag"
+    }
 
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
         if let Some(value) = here.truth() {
@@ -213,7 +257,9 @@ impl Transform for Flag {
 pub struct OtherNumber;
 
 impl Transform for OtherNumber {
-    const NAME: &'static str = "number";
+    fn name(&self) -> &'static str {
+        "number"
+    }
 
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
         let others = match here.number() {

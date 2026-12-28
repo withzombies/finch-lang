@@ -93,8 +93,16 @@ pub(super) fn report(
     out
 }
 
-/// Why no test noticed a change.
+/// Why no test noticed a change, and what a test could try.
 fn why(change: &Change, fate: &Fate) -> String {
+    let reason = reason(change, fate);
+    match &change.question {
+        Some(question) => format!("{reason}. {question}"),
+        None => reason,
+    }
+}
+
+fn reason(change: &Change, fate: &Fate) -> String {
     let come = match fate.reached {
         0 => return "no test comes here".to_owned(),
         1 => "1 test comes here".to_owned(),

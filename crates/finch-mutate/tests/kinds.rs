@@ -11,6 +11,100 @@ use support::{all, changes, of};
 fn every_kind_changes_what_the_catalog_says() {
     let cases: &[(&str, &str, &[&str])] = &[
         (
+            "strings",
+            "struct Name { let text: String }
+            impl Name { func trimmed() -> Name { self } }
+            func f(_ s: String?, _ name: Name) {
+                _ = (s?.trimmed(), (s ?? \"\").hasPrefix(\"a\"), \"a b\"
+                    .dropFirst(1))
+                _ = (name.trimmed(), name.text.contains(\"a\"))
+            }",
+            &[
+                "s?.trimmed(): s",
+                "(s ?? \"\").hasPrefix(\"a\"): hasSuffix",
+                "\"a b\"\n                    .dropFirst(1): dropLast",
+            ],
+        ),
+        (
+            "collections",
+            "import collections
+            func f(_ l: [Int], _ s: String) {
+                _ = (l.first, l.last, l.sorted(), collections.deduped(l), l.count, s.sorted())
+                for n in l.filter({ n in n != 0 }) { _ = n }
+            }",
+            &[
+                "l.last: first",
+                "l.sorted(): l",
+                "collections.deduped(l): l",
+                "l.filter({ n in n != 0 }): l",
+            ],
+        ),
+        (
+            "numbers",
+            "import bignum
+            import money
+            func f(_ n: UInt8, _ m: money.Money, _ mode: bignum.RoundingMode) {
+                _ = (n.min(3), m.rounded(.halfUp), m.rounded(), m.rounded(mode), Int.max)
+            }",
+            &["n.min(3): max", ".halfUp: halfEven"],
+        ),
+        (
+            "dates",
+            "import time
+            func f(_ n: Int) { _ = (time.Duration.minutes(n), time.Duration.zero()) }",
+            &["time.Duration.minutes(n): seconds"],
+        ),
+        (
+            "files",
+            "import fs
+            func f() -> Result<String, fs.FsError> {
+                fs.append(\"a\", \"b\")?
+                return fs.readString(\"a\")
+            }",
+            &["fs.append(\"a\", \"b\"): writeString"],
+        ),
+        (
+            "database",
+            "import sql
+            func f<DB: sql.SqlExecutor>(_ db: DB) -> Result<Int, sql.SqlError> {
+                let count = sql.withTransaction(db) { tx in .ok((tx.execute(\"a\")?).rowsAffected) }?
+                _ = db.execute(\"b\")?
+                return .ok(count)
+            }",
+            &["sql.withTransaction(db) { tx in .ok((tx.execute(\"a\")?).rowsAffected) }: body(db)"],
+        ),
+        (
+            "web",
+            "import http
+            func f(_ url: String) -> Result<http.Response, http.HttpError> {
+                let request = http.Request.get(url).withHeader(\"a\", \"b\")
+                return (http.send(request)?).errorForStatus()
+            }",
+            &[
+                "http.Request.get(url).withHeader(\"a\", \"b\"): http.Request.get(url)",
+                "(http.send(request)?).errorForStatus(): .ok((http.send(request)?))",
+            ],
+        ),
+        (
+            "security",
+            "import hash
+            func f(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+                if a.isEmpty { return false }
+                return hash.verifyHmacSha256(key: a, data: a, expectedTag: b)
+            }",
+            &["hash.verifyHmacSha256(key: a, data: a, expectedTag: b): true"],
+        ),
+        (
+            "tasks",
+            "import tasks
+            import time
+            func f(_ work: () -> Result<Int, String>) -> Result<Int, String> {
+                tasks.sleep(time.Duration.zero())
+                return tasks.retry(attempts: 3, delay: time.Duration.zero(), operation: work)
+            }",
+            &["tasks.retry(attempts: 3, delay: time.Duration.zero(), operation: work): operation()"],
+        ),
+        (
             "condition",
             "func f(_ a: Bool, _ n: Int) -> Int {
                 if a { return 1 }

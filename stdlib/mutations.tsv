@@ -1,0 +1,123 @@
+# What `finch mutate` puts in place of a call of the library. The cells of a row:
+# the kind of change, the full name of what a person wrote, what stands there
+# instead, and the question for a test.
+#
+# The third cell is another declaration with the same types, or a value: `self`,
+# the name of a parameter, `true`, `.ok(value)`, or `body(db)`, which runs one
+# argument with others. A declaration may stop the program only where the written
+# one does. A test in crates/finch-mutate/tests/neighbors.rs has a call for each row.
+#
+# A row needs a difference that a test can see every time. So nothing here takes the
+# constant time from a comparison, the safety from `fs.atomicWrite` or the limit from
+# a permit.
+#
+# Rows that a trial showed to ask for nothing are left out too, such as `first` as
+# `last`: most arrays there had one item, or one that fits. The other way remains.
+
+strings	String.hasPrefix(_:)	String.hasSuffix(_:)	Try a text with this only at its start
+strings	String.hasSuffix(_:)	String.hasPrefix(_:)	Try a text with this only at its end
+strings	String.prefix(_:)	String.suffix(_:)	Try a text that is longer than this
+strings	String.suffix(_:)	String.prefix(_:)	Try a text that is longer than this
+strings	String.dropFirst(_:)	String.dropLast(_:)	Try a text with different ends
+strings	String.dropLast(_:)	String.dropFirst(_:)	Try a text with different ends
+strings	strings.splitOnce(_:separator:)	strings.splitLast(_:separator:)	Try a text with two separators
+strings	strings.splitLast(_:separator:)	strings.splitOnce(_:separator:)	Try a text with two separators
+strings	String.byteOffset(of:)	String.lastByteOffset(of:)	Try a text that has this twice
+strings	String.lastByteOffset(of:)	String.byteOffset(of:)	Try a text that has this twice
+strings	String.lowercased()	self	Try a text with a capital letter
+strings	String.uppercased()	self	Try a text with a small letter
+strings	String.trimmed()	self	Try a text with spaces around it
+strings	String.normalized(_:)	self	Try a letter with a separate accent, such as "e\u{301}"
+strings	String.replacing(_:with:)	self	Try a text that has what is replaced
+
+collections	Array.last	Array.first	Try more than one item
+collections	Array.last(where:)	Array.first(where:)	Try two items that fit
+collections	Array.firstIndex(of:)	Array.lastIndex(of:)	Try the same item twice
+collections	Array.lastIndex(of:)	Array.firstIndex(of:)	Try the same item twice
+collections	Array.lastIndex(where:)	Array.firstIndex(where:)	Try two items that fit
+collections	Array.prefix(_:)	Array.suffix(_:)	Try more items than this
+collections	Array.suffix(_:)	Array.prefix(_:)	Try more items than this
+collections	Array.dropFirst(_:)	Array.dropLast(_:)	Try items with different ends
+collections	Array.dropLast(_:)	Array.dropFirst(_:)	Try items with different ends
+collections	Array.min()	Array.max()	Try more than one item
+collections	Array.max()	Array.min()	Try more than one item
+collections	Array.allSatisfy(_:)	Array.contains(where:)	Try items of which only some fit
+collections	Array.contains(where:)	Array.allSatisfy(_:)	Try items of which only some fit
+collections	Array.hasPrefix(_:)	Array.hasSuffix(_:)	Try items with these only at the start
+collections	Array.hasSuffix(_:)	Array.hasPrefix(_:)	Try items with these only at the end
+collections	Array.sorted()	self	Try items in another order
+collections	Array.sorted(by:)	self	Try items in another order
+collections	Array.sorted(byKey:)	self	Try items in another order
+collections	Array.reversed()	self	Try more than one item
+collections	Array.filter(_:)	self	Try an item that does not fit
+collections	collections.deduped(_:)	items	Try the same item twice
+collections	Set.union(_:)	Set.intersection(_:)	Try sets that share only some items
+collections	Set.intersection(_:)	Set.union(_:)	Try sets that share only some items
+collections	Set.subtracting(_:)	self	Try sets that share an item
+collections	Set.isSubset(of:)	Set.isSuperset(of:)	Try a smaller set
+collections	Set.isSuperset(of:)	Set.isSubset(of:)	Try a larger set
+collections	Set.filter(_:)	self	Try an item that does not fit
+collections	Dictionary.filter(_:)	self	Try an entry that does not fit
+
+numbers	Int.min(_:)	Int.max(_:)	Try a value on each side of the limit
+numbers	Int.max(_:)	Int.min(_:)	Try a value on each side of the limit
+numbers	math.minFloat(_:_:)	math.maxFloat(_:_:)	Try a value on each side of the limit
+numbers	math.maxFloat(_:_:)	math.minFloat(_:_:)	Try a value on each side of the limit
+numbers	math.floor(_:)	math.ceil(_:)	Try a number with a fraction
+numbers	math.ceil(_:)	math.floor(_:)	Try a number with a fraction
+numbers	math.round(_:)	math.floor(_:)	Try a number that ends in .7
+numbers	Int.abs()	self	Try a negative number
+numbers	math.absFloat(_:)	value	Try a negative number
+numbers	decimal.Decimal.abs()	self	Try a negative number
+numbers	money.Money.abs()	self	Try a negative amount
+numbers	Int.clamped(to:)	self	Try a number outside of the range
+numbers	math.clamp(_:min:max:)	value	Try a number outside of the range
+numbers	bignum.RoundingMode.halfEven	bignum.RoundingMode.halfUp	Try a number that ends in half of the last digit, after an even one
+numbers	bignum.RoundingMode.halfUp	bignum.RoundingMode.halfEven	Try a number that ends in half of the last digit, after an even one
+numbers	bignum.RoundingMode.down	bignum.RoundingMode.halfUp	Try a number that is nearer to the next one
+numbers	bignum.RoundingMode.floor	bignum.RoundingMode.down	Try a negative number
+numbers	bignum.RoundingMode.ceiling	bignum.RoundingMode.down	Try a number that has to be rounded
+
+dates	time.Duration.milliseconds(_:)	time.Duration.seconds(_:)	Try a time just after this one
+dates	time.Duration.seconds(_:)	time.Duration.milliseconds(_:)	Try a time just before this one
+dates	time.Duration.minutes(_:)	time.Duration.seconds(_:)	Try a time just before this one
+dates	time.Duration.hours(_:)	time.Duration.minutes(_:)	Try a time just before this one
+dates	datetime.Span.years(_:)	datetime.Span.months(_:)	Check the date that comes out
+dates	datetime.Span.months(_:)	datetime.Span.weeks(_:)	Check the date that comes out
+dates	datetime.Span.weeks(_:)	datetime.Span.days(_:)	Check the date that comes out
+dates	datetime.Span.days(_:)	datetime.Span.hours(_:)	Check the date that comes out
+dates	datetime.CivilDate.addingMonths(_:)	datetime.CivilDate.addingDays(_:)	Check the date that comes out
+dates	datetime.CivilDate.addingDays(_:)	datetime.CivilDate.addingMonths(_:)	Check the date that comes out
+dates	datetime.CivilDate.addingYears(_:)	datetime.CivilDate.addingMonths(_:)	Check the date that comes out
+dates	datetime.Weekday.next()	datetime.Weekday.previous()	Check the day that comes out
+dates	datetime.Weekday.previous()	datetime.Weekday.next()	Check the day that comes out
+
+files	fs.append(_:_:)	fs.writeString(_:_:)	Write twice
+files	fs.appendBytes(_:_:)	fs.writeBytes(_:_:)	Write twice
+files	fs.write(_:_:)	fs.append(_:_:)	Write over a file that has something in it
+files	fs.writeString(_:_:)	fs.append(_:_:)	Write over a file that has something in it
+files	fs.writeBytes(_:_:)	fs.appendBytes(_:_:)	Write over a file that has something in it
+
+database	sql.withTransaction(_:outermost:body:)	body(db)	Let the second statement fail and look at what the first one wrote
+database	sql.withTransaction(_:outermost:mapError:body:)	body(db)	Let the second statement fail and look at what the first one wrote
+database	sql.withTransaction(_:attempts:body:)	body(db)	Let the second statement fail and look at what the first one wrote
+database	sql.withTransaction(_:attempts:mapError:tryAgainAfter:body:)	body(db)	Let the second statement fail and look at what the first one wrote
+
+web	http.Response.errorForStatus()	.ok(self)	Let the server answer 500
+web	http.Request.withHeader(_:_:)	self	Look at the headers that the server gets
+web	http.Request.addingHeader(_:_:)	self	Look at the headers that the server gets
+web	http.Request.withQueryParam(_:_:)	self	Look at the address that the server gets
+web	http.Url.withQueryParam(_:_:)	self	Look at the address that comes out
+web	http.Response.withHeader(_:_:)	self	Look at the headers of the answer
+web	http.Answer.withHeader(_:_:)	self	Look at the headers of the answer
+
+security	crypto.verifyPassword(_:against:)	.ok(true)	Try a wrong password
+security	crypto.Ed25519VerifyingKey.verifyChecked(message:signature:)	.ok	Try a signature of another message
+security	hash.verifyHmacSha256(key:data:expectedTag:)	true	Try a tag of other data
+security	hash.verifyHmacSha512(key:data:expectedTag:)	true	Try a tag of other data
+security	hash.verifyBlake3Keyed(key:data:expectedTag:)	true	Try a tag of other data
+security	crypto.SymmetricKey.constantTimeEquals(_:)	true	Try another key
+security	mem.constantTimeEq(_:_:)	true	Try other bytes
+
+tasks	tasks.retry(attempts:delay:operation:)	operation()	Let the first try fail
+tasks	tasks.retryWithPolicy(_:operation:)	operation()	Let the first try fail

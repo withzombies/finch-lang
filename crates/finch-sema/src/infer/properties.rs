@@ -57,7 +57,7 @@ fn is_string_view(ty: &Ty) -> bool {
 
 impl BuiltinProperty {
     /// Every property, in the order in which the reference lists them.
-    const ALL: [Self; 16] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::Count,
         Self::IsEmpty,
         Self::Utf8,

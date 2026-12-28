@@ -8,7 +8,7 @@ use std::fmt;
 /// One known way to change a program.
 pub trait Transform: Sync {
     /// `border`, as the report and `// finch-mutate: allow(border)` name it.
-    const NAME: &'static str;
+    fn name(&self) -> &'static str;
     /// Every other form of `here`. None if the transform has nothing to say.
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>);
     /// The reason in the report if `form` never gave another value in a test.
@@ -92,6 +92,19 @@ impl fmt::Display for Number {
     }
 }
 
+/// What else a person could have called in place of a declaration of the library.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Neighbor {
+    /// The kind of change that offers it.
+    pub kind: &'static str,
+    /// The full name of what a person wrote.
+    pub written: &'static str,
+    /// The full name of another declaration, or a value such as `self`.
+    pub instead: &'static str,
+    /// What a test could try.
+    pub question: &'static str,
+}
+
 /// What stands at a place.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum What {
@@ -107,7 +120,7 @@ pub(crate) enum What {
     Truth(bool),
     /// `12`
     Number(Number),
-    /// A condition of some other form, such as a call.
+    /// Something else that has other forms: a condition or a call.
     Other,
 }
 
@@ -117,6 +130,7 @@ pub struct Place<'a> {
     pub(crate) what: What,
     pub(crate) is_condition: bool,
     pub(crate) text: &'a str,
+    pub(crate) neighbors: &'a [&'static Neighbor],
 }
 
 impl<'a> Place<'a> {
@@ -167,6 +181,11 @@ impl<'a> Place<'a> {
         self.is_condition
     }
 
+    /// What could stand here in place of a call of the library.
+    pub fn neighbors(self) -> impl Iterator<Item = &'static Neighbor> {
+        self.neighbors.iter().copied()
+    }
+
     /// The source of the place.
     pub fn text(self) -> &'a str {
         self.text
@@ -187,6 +206,7 @@ pub(crate) enum Form {
     Number(Number),
     /// `x = e` in place of `x += e`.
     Store,
+    Neighbor(&'static Neighbor),
 }
 
 /// Collects the forms of one place. A form that the types do not allow is left
@@ -223,5 +243,10 @@ impl Make<'_> {
     /// `x = e` for `x += e`.
     pub fn store(&mut self) {
         (self.add)(Form::Store);
+    }
+
+    /// One of the [neighbors](Place::neighbors) of the place.
+    pub fn neighbor(&mut self, neighbor: &'static Neighbor) {
+        (self.add)(Form::Neighbor(neighbor));
     }
 }

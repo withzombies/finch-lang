@@ -14,10 +14,12 @@
 
 mod binary;
 mod lazy;
+mod neighbors;
 mod values;
 
 pub(crate) use binary::{operators, range, side_type, update};
 pub(crate) use lazy::{LazyForms, free_sides, lazy};
+pub(crate) use neighbors::{can_save, neighbors};
 pub(crate) use values::{Answers, answers, literals, unsigned};
 
 use finch_diagnostics::Span;

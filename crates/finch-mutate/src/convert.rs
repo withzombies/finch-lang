@@ -4,7 +4,7 @@ use finch_sema::Ty;
 use finch_sema::hir::{AssignOp, BinaryOp, HirExpr, HirExprKind, UnaryOp};
 use finch_sema::rewrite::Tools;
 
-use crate::build::side_type;
+use crate::build::{can_save, side_type};
 use crate::interface::{Form, Number, Operator, Sign, What};
 use crate::written::Source;
 
@@ -86,7 +86,7 @@ pub(crate) fn what(source: Source, expr: &HirExpr) -> Option<What> {
         },
         (Source::Truth, HirExprKind::BoolLit(value)) => Some(What::Truth(*value)),
         (Source::Number, _) => number(expr).map(What::Number),
-        (Source::Truth, _) => None,
+        (Source::Truth | Source::Named, _) => None,
     }
 }
 
@@ -120,6 +120,7 @@ pub(crate) fn fits(form: Form, what: What, expr: &HirExpr, tools: &dyn Tools) ->
     let is_answer = expr.ty == Ty::Bool;
     match (what, form) {
         (_, Form::Truth(_) | Form::Reversed) => is_answer,
+        (_, Form::Neighbor(_)) => can_save(expr),
         (_, Form::Number(number)) => literal(number, &expr.ty).is_some(),
         (What::Negative(number), Form::Only(_)) => {
             number.opposite() != number && literal(number.opposite(), &expr.ty).is_some()

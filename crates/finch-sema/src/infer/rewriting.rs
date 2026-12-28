@@ -1,17 +1,20 @@
 //! What a [`RewriteBodies`](crate::rewrite::RewriteBodies) can ask the checker
 //! of the function that it changes.
 
+use std::collections::HashMap;
+
 use finch_diagnostics::Span;
 use finch_syntax::ast::{BinaryOp, Block};
 
 use super::FnChecker;
 use super::methods::supports_operator;
+use super::properties::BuiltinProperty;
 use crate::collect::FuncSig;
 use crate::hir::{HirBlock, HirExpr, HirExprKind, HirLocal, HirStmt};
-use crate::ids::{ClosureId, DefId, LocalId, ModuleId, WellKnown};
-use crate::rewrite::{Tools, Written};
+use crate::ids::{ClosureId, DefId, LocalId, ModuleId, PackageId, WellKnown};
+use crate::rewrite::{Declared, DeclaredItem, Tools, Written};
 use crate::traits::satisfies_trait;
-use crate::ty::Ty;
+use crate::ty::{BuiltinOwner, Ty};
 use crate::visit::mutable::visit_stmt;
 
 impl FnChecker<'_> {
@@ -89,5 +92,52 @@ impl Tools for FnChecker<'_> {
             id => &self.ctx.modules.get(&id)?.name,
         };
         Some((module, &sig.name))
+    }
+
+    fn library(&self) -> Vec<Declared> {
+        let mut found = Vec::new();
+        for (owner, properties) in BuiltinOwner::ALL.map(|owner| (owner, BuiltinProperty::ALL)) {
+            found.extend(properties.map(|property| Declared {
+                name: format!("{}.{}", owner.type_name(), property.name()),
+                item: DeclaredItem::Property(owner, property),
+                parameters: Vec::new(),
+            }));
+        }
+        let builtin = self.ctx.builtin_methods.iter();
+        let owners: HashMap<DefId, &str> = builtin
+            .flat_map(|(owner, methods)| methods.iter().map(|def| (*def, owner.type_name())))
+            .collect();
+        let functions = self.ctx.funcs.values();
+        let functions = functions.filter(|sig| sig.package_id == PackageId::STD && !sig.is_test);
+        found.extend(functions.map(|sig| {
+            let owner = owners.get(&sig.def_id).map(|name| (*name).to_owned());
+            let owner = owner.or_else(|| Some(self.ctx.def_name(sig.owner_def?)));
+            let key = sig.callable_key.selector_string();
+            Declared {
+                name: self.full_name(sig.module_id, owner.as_deref(), &key),
+                item: DeclaredItem::Function(sig.def_id),
+                parameters: sig.params.iter().map(|p| p.int_name.clone()).collect(),
+            }
+        }));
+        let enums = self.ctx.enums.values();
+        for info in enums.filter(|info| info.package_id == PackageId::STD) {
+            found.extend((0..).zip(&info.cases).map(|(tag, case)| Declared {
+                name: self.full_name(info.module_id, Some(&info.name), &case.name),
+                item: DeclaredItem::Case(info.def_id, tag),
+                parameters: Vec::new(),
+            }));
+        }
+        found
+    }
+}
+
+impl FnChecker<'_> {
+    /// `module.Owner.name`. The prelude has no name.
+    fn full_name(&self, module: ModuleId, owner: Option<&str>, name: &str) -> String {
+        let module = self.ctx.modules.get(&module);
+        let module = module.filter(|module| module.id != ModuleId::PRELUDE);
+        let module = module.map(|module| module.name.as_str());
+        let parts = [module, owner, Some(name)].into_iter().flatten();
+        parts.collect::<Vec<_>>().join(".")
     }
 }

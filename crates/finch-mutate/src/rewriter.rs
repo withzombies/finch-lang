@@ -7,7 +7,6 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use finch_diagnostics::lines::FileLines;
 use finch_diagnostics::{BytePos, FileId, SourceMap, Span};
-use finch_sema::hir::HirBlock;
 use finch_sema::module_loader::LoadedPackage;
 use finch_sema::rewrite::{RewriteBodies, Tools, Written};
 use finch_sema::visit::mutable::visit_block;
@@ -16,6 +15,7 @@ use finch_syntax::allow_comments::AllowMap;
 use crate::catalog::Kind;
 use crate::change::{Change, ChangePlace, Scope, Selection};
 use crate::interface::{Form, Make, Place};
+use crate::neighbors::Known;
 use crate::places::Body;
 use crate::unchanged::UNCHANGED_TRAITS;
 use crate::written::WrittenNodes;
@@ -51,6 +51,7 @@ struct State {
     allowed: Option<AllowMap<Kind>>,
     sources: SourceMap,
     found: Found,
+    known: Option<Known>,
 }
 
 struct File {
@@ -105,6 +106,7 @@ impl RewriteBodies for Mutator {
             files,
             sources: loaded.source_map.clone(),
             found: Found::default(),
+            known: None,
         };
     }
 
@@ -117,6 +119,7 @@ impl RewriteBodies for Mutator {
         if written.trait_def.is_some_and(is_text) {
             return;
         }
+        let known = state.known.get_or_insert_with(|| Known::of(tools));
         let nodes = WrittenNodes::of(written.syntax);
         let mut forms = Forms {
             path: &file.path,
@@ -127,18 +130,9 @@ impl RewriteBodies for Mutator {
             sources: &state.sources,
             found: &mut state.found,
         };
-        change(written.body, written.module, nodes, &mut forms, tools);
+        let mut body = Body::new(written.module, nodes, known, &mut forms, tools);
+        visit_block(written.body, &mut body);
     }
-}
-
-fn change(
-    body: &mut HirBlock,
-    module: &str,
-    nodes: WrittenNodes,
-    forms: &mut Forms<'_>,
-    tools: &mut dyn Tools,
-) {
-    visit_block(body, &mut Body::new(module, nodes, forms, tools));
 }
 
 /// Asks the catalog about a place and gives each form its number.
@@ -204,7 +198,7 @@ impl Forms<'_> {
                 if !self.wanted.has(&change) {
                     continue;
                 }
-                let number = self.found.number(change, place.text(), || show(form));
+                let number = self.found.number(change, place.text(), form, || show(form));
                 numbered.push((number, form));
             }
         }
@@ -221,14 +215,18 @@ impl Forms<'_> {
 impl Found {
     /// The compiler can put one place of the source into a program twice. Both
     /// have the same number.
-    fn number(&mut self, place: ChangePlace, text: &str, form: impl FnOnce() -> String) -> u32 {
+    fn number(&mut self, place: ChangePlace, text: &str, form: Form, show: impl FnOnce() -> String) -> u32 {
         if let Some(number) = self.numbers.get(&place) {
             return *number;
         }
         self.changes.push(Change {
             place: place.clone(),
             text: text.to_owned(),
-            form: form(),
+            form: show(),
+            question: match form {
+                Form::Neighbor(neighbor) => Some(neighbor.question.to_owned()),
+                _ => None,
+            },
         });
         let number = u32::try_from(self.changes.len()).unwrap_or(u32::MAX);
         self.numbers.insert(place, number);

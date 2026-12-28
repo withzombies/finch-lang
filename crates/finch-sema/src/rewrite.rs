@@ -14,8 +14,8 @@ use finch_syntax::ast::Block;
 use crate::hir::{BinaryOp, FuncKind, HirBlock, HirLocal, HirStmt};
 use crate::ids::{DefId, LocalId};
 use crate::module_loader::{self, ImportGraph, LoadedPackage, PackageInput};
-use crate::ty::Ty;
-use crate::{SemaConfig, SemaOutput, analyze_changed, target_env_for};
+use crate::ty::{BuiltinOwner, Ty};
+use crate::{BuiltinProperty, SemaConfig, SemaOutput, analyze_changed, target_env_for};
 
 /// Gets each body that a person wrote, once and in a fixed order. A body with an
 /// error is left out.
@@ -40,6 +40,26 @@ pub struct Written<'a> {
     /// each expression there gives its span to the typed one.
     pub syntax: &'a Block,
     pub body: &'a mut HirBlock,
+}
+
+/// Something that a typed expression names, with what a list of declarations
+/// needs to know of it.
+pub struct Declared {
+    /// Its full name: `fs.append(_:_:)`, `time.Duration.seconds(_:)`,
+    /// `String.trimmed()`, `Array.first` or `bignum.RoundingMode.halfUp`.
+    pub name: String,
+    pub item: DeclaredItem,
+    /// The names of the parameters inside of a function.
+    pub parameters: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeclaredItem {
+    Function(DefId),
+    /// A property that the compiler supplies.
+    Property(BuiltinOwner, BuiltinProperty),
+    /// A case of an enum, by its tag.
+    Case(DefId, u32),
 }
 
 /// What the type checker knows inside of the function.
@@ -69,6 +89,10 @@ pub trait Tools {
     /// The module and the name of a function, such as `log` and `info`. A
     /// function of the prelude has no module.
     fn declared_name(&self, def: DefId) -> Option<(&str, &str)>;
+
+    /// Everything of the library in this program that has a name of its own. The
+    /// order is that of the declarations.
+    fn library(&self) -> Vec<Declared>;
 }
 
 /// [`crate::check_package_for`] with `rewriter` between the types and the other

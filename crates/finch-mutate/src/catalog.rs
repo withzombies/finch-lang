@@ -6,40 +6,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::interface::{Make, Place, Transform};
 use crate::transforms::{
-    Arithmetic, Bits, Border, Condition, Equal, Exact, Flag, Logic, Negate, OtherNumber, Plain,
-    Range, Side, Unsigned,
+    Arithmetic, Bits, Border, Condition, Equal, Exact, Flag, Library, Logic, Negate, OtherNumber,
+    Plain, Range, Side, Unsigned,
 };
 
-/// A transform behind its name.
-trait Named: Sync {
-    fn name(&self) -> &'static str;
-    fn forms(&self, here: Place<'_>, make: &mut Make<'_>);
-    fn unseen(&self, form: &str) -> &'static str;
-}
-
-impl<T: Transform> Named for T {
-    fn name(&self) -> &'static str {
-        T::NAME
-    }
-
-    fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
-        Transform::forms(self, here, make);
-    }
-
-    fn unseen(&self, form: &str) -> &'static str {
-        Transform::unseen(self, form)
-    }
-}
-
 struct Entry {
-    transform: &'static dyn Named,
+    transform: &'static dyn Transform,
     /// What it changes, in the words of the guide.
     change: &'static str,
     /// Without it, only `--also` or `--only` select the kind.
     runs: bool,
 }
 
-const fn runs(transform: &'static dyn Named, change: &'static str) -> Entry {
+const fn runs(transform: &'static dyn Transform, change: &'static str) -> Entry {
     Entry {
         transform,
         change,
@@ -47,7 +26,7 @@ const fn runs(transform: &'static dyn Named, change: &'static str) -> Entry {
     }
 }
 
-const fn asked(transform: &'static dyn Named, change: &'static str) -> Entry {
+const fn asked(transform: &'static dyn Transform, change: &'static str) -> Entry {
     Entry {
         transform,
         change,
@@ -56,7 +35,16 @@ const fn asked(transform: &'static dyn Named, change: &'static str) -> Entry {
 }
 
 /// The order decides which entry a line of source shows first.
-static CATALOG: [Entry; 14] = [
+static CATALOG: [Entry; 23] = [
+    runs(&Library("strings"), "`hasPrefix` and `hasSuffix`, `trimmed` left out, and the like"),
+    runs(&Library("collections"), "`first` and `last`, `sorted` left out, and the like"),
+    runs(&Library("numbers"), "`min` and `max`, another `RoundingMode`, `abs` left out, and the like"),
+    runs(&Library("dates"), "`.minutes` and `.hours`, `addingMonths` and `addingDays`, and the like"),
+    runs(&Library("files"), "`fs.append` and `fs.writeString`"),
+    runs(&Library("database"), "`sql.withTransaction` runs its block without a transaction"),
+    runs(&Library("web"), "A header, a query parameter or `errorForStatus` left out"),
+    runs(&Library("security"), "`verifyPassword` or the check of a signature always succeeds"),
+    runs(&Library("tasks"), "`tasks.retry` tries once"),
     runs(&Condition, "A condition is always true, or always false"),
     runs(&Negate, "A condition is reversed"),
     runs(&Border, "`<` and `<=`, `>` and `>=`"),

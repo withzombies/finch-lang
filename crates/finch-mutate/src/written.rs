@@ -27,6 +27,8 @@ pub(crate) enum Source {
     },
     Truth,
     Number,
+    /// A call, a property or a case, which has a name.
+    Named,
 }
 
 #[derive(Default)]
@@ -103,6 +105,10 @@ impl<'ast> Visitor<'ast> for WrittenNodes {
                 }
                 None
             }
+            ExprKind::Call { .. }
+            | ExprKind::FieldAccess { .. }
+            | ExprKind::OptionalChain { .. }
+            | ExprKind::ImplicitMember(_) => Some(Source::Named),
             // Only a test has one, and it is a claim of the test.
             ExprKind::Check { .. } => return,
             _ => None,
