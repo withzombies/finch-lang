@@ -8,7 +8,7 @@ use super::{Body, nothing};
 use crate::build;
 use crate::convert::{assignment, known};
 use crate::interface::{Form, Place, Statement, What};
-use crate::unchanged::can_leave_out;
+use crate::unchanged::{can_leave_out, is_part_of_hash};
 
 impl Body<'_, '_> {
     /// Whether the walk came to a copy of a statement that has its forms already.
@@ -30,7 +30,8 @@ impl Body<'_, '_> {
         };
         match &call.kind {
             HirExprKind::Call { target, .. } => {
-                !expr.ty.is_never() && can_leave_out(target, self.module, self.tools)
+                let stays = self.is_hash && is_part_of_hash(target);
+                !stays && !expr.ty.is_never() && can_leave_out(target, self.module, self.tools)
             }
             _ => false,
         }

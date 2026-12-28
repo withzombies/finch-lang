@@ -133,6 +133,7 @@ impl RewriteBodies for Mutator {
         let mut body = Body::new(
             written.module,
             written.kind,
+            written.trait_def,
             nodes,
             known,
             &mut forms,

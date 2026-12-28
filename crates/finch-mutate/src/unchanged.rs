@@ -69,6 +69,21 @@ pub const UNCHANGED_TRAITS: [WellKnown; 2] = [WellKnown::Display, WellKnown::Deb
 /// Calls that no kind leaves out. A pause shows only in the time that a test takes.
 pub const KEPT_CALLS: [(&str, &str); 2] = [("tasks", "sleep"), ("tasks", "yieldNow")];
 
+/// The trait whose method calls itself on each part of a value, and no kind leaves
+/// out one of those calls. With a part less, sets and dictionaries are only slower.
+/// Such a call anywhere else can make a number that somebody keeps.
+pub(crate) const KEPT_IN_ITSELF: WellKnown = WellKnown::Hashable;
+
+/// Whether `target` is the method of [`KEPT_IN_ITSELF`].
+pub(crate) fn is_part_of_hash(target: &CallTarget) -> bool {
+    match target {
+        CallTarget::TraitConformance { trait_def, .. }
+        | CallTarget::GenericTrait { trait_def, .. }
+        | CallTarget::ExistentialWitness { trait_def, .. } => *trait_def == KEPT_IN_ITSELF.def_id(),
+        _ => false,
+    }
+}
+
 /// Whether a test can be asked to notice that this call is gone.
 pub(crate) fn can_leave_out(target: &CallTarget, module: &str, tools: &dyn Tools) -> bool {
     if unchanged_arguments(target, module, tools) == Some(Arguments::All) {

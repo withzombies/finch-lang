@@ -8,14 +8,14 @@ use finch_diagnostics::Span;
 use finch_sema::hir::{BinaryOp, FuncKind, HirBlock, HirExpr, HirExprKind, HirStmt, HirStmtKind};
 use finch_sema::rewrite::Tools;
 use finch_sema::visit::mutable::{Visitor, visit_block, visit_expr, walk_expr};
-use finch_sema::{LocalId, Ty};
+use finch_sema::{DefId, LocalId, Ty};
 
 use crate::build::{self, Answers, Build, LazyForms};
 use crate::convert::{fits, literal, what, written};
 use crate::interface::{Form, Neighbor, Operand, Operator, Place, Sign, What};
 use crate::neighbors::{Instead, Known, Value};
 use crate::rewriter::Forms;
-use crate::unchanged::unchanged_arguments;
+use crate::unchanged::{KEPT_IN_ITSELF, unchanged_arguments};
 use crate::written::{Source, WrittenNodes};
 
 pub(crate) struct Body<'a, 'f> {
@@ -30,6 +30,8 @@ pub(crate) struct Body<'a, 'f> {
     /// Variables that get their first value later than their declaration.
     open: HashSet<LocalId>,
     is_init: bool,
+    /// It is the `hash(into:)` of a type.
+    is_hash: bool,
     /// The expressions around the walk. The compiler can put a node of its own
     /// around a written one, and both have one span.
     around: Vec<Span>,
@@ -39,6 +41,7 @@ impl<'a, 'f> Body<'a, 'f> {
     pub(crate) fn new(
         module: &'a str,
         kind: FuncKind,
+        trait_def: Option<DefId>,
         nodes: WrittenNodes,
         known: &'a Known,
         forms: &'a mut Forms<'f>,
@@ -53,6 +56,7 @@ impl<'a, 'f> Body<'a, 'f> {
             copies: HashMap::new(),
             open: HashSet::new(),
             is_init: kind == FuncKind::Init,
+            is_hash: trait_def == Some(KEPT_IN_ITSELF.def_id()),
             around: Vec::new(),
         }
     }

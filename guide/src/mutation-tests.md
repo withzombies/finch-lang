@@ -182,6 +182,8 @@ as they are:
 - the capacity in `buffer` of a stream or an array, `mem.withBuffer` and `mem.checkout`
 - the methods of `Display` and `Debug`
 - calls of `tasks.sleep` and `tasks.yieldNow`, which are never left out
+- calls of `hash(into:)` inside the `hash(into:)` of a type, since with one of them less a set
+  is only slower
 - everything in tests, in `*_tests.finch` files and in the `tests` folder
 
 `while true`, the constants of a module and the default values of fields and

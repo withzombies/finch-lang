@@ -28,6 +28,34 @@ func g<T: Addable>(_ a: T, _ b: T) -> T { a + b }
     );
 }
 
+/// A hash with a part less is right and only slower. Outside of `Hashable` the same
+/// call can make a number that somebody keeps.
+#[test]
+fn a_type_keeps_every_part_of_its_hash() {
+    let source = "struct Name: Equatable, Hashable { let text: String }
+func note() {}
+struct Bird<T: Hashable>: Equatable { let id: Int
+    let name: Name
+    let extra: T }
+impl<T: Hashable> Hashable for Bird<T> {
+    func hash(into hasher: Hasher) {
+        self.id.hash(into: hasher)
+        note()
+        self.name.hash(into: hasher)
+        self.extra.hash(into: hasher)
+    }
+}
+func key(_ id: Int, _ hasher: Hasher) {
+    id.hash(into: hasher)
+    print(id)
+}
+";
+    assert_eq!(
+        of(Kind::named("call").unwrap(), source),
+        ["note(): ", "id.hash(into: hasher): "]
+    );
+}
+
 /// The compiler writes code of its own, and a default argument stands at every
 /// call. None of that is a place, and a generic function has each place once.
 #[test]
