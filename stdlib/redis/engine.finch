@@ -495,5 +495,7 @@ func applyKv(
         }
         return (.unchanged, .array(sorted))
     }
-    return (.unchanged, .serverError("ERR unknown command '" + words[0] + "'"))
+    // An error is one line, so Redis writes a space for a line end too.
+    let shown = words[0].replacing("\r", with: " ").replacing("\n", with: " ")
+    return (.unchanged, .serverError(f"ERR unknown command '{shown}'"))
 }

@@ -248,6 +248,13 @@ func isHello(_ value: RespValue, _ version: Int) -> Bool {
     }
 }
 
+/// The name of an unknown command is in the error, and an error cannot have a line end.
+// https://github.com/redis/redis/blob/7.2.4/src/networking.c (addReplyErrorFormatInternal)
+@Test
+func aSessionGoesOnAfterAnUnknownCommand() {
+    #expect(session([["a\r\nb\n"], ["PING"]], password: nil) == [.serverError("ERR unknown command 'a  b '"), .simpleString("PONG")])
+}
+
 @Test
 func aSessionChecksTheLogin() {
     let denied = RespValue.serverError("NOAUTH Authentication required.")
