@@ -133,7 +133,9 @@ def mysql(image, extra, args, tool, tls=True):
     plain = [] if tls else ["--skip-ssl"]
     return Server(
         "mysql", image, 3306, uid=999, tls=tls, user="root", database="app",
-        args=[*certs, "--max-allowed-packet=256M", "--max-connections=60", *args],
+        # Some checks break hundreds of connections in a few seconds, and a slow host
+        # needs a moment to free each of them.
+        args=[*certs, "--max-allowed-packet=256M", "--max-connections=400", *args],
         env={f"{name}_ROOT_PASSWORD": PASSWORD, f"{name}_DATABASE": "app"},
         files={"/docker-entrypoint-initdb.d/finch.sql": MYSQL_INIT + extra},
         ready=["mariadb-admin" if tool == "mariadb" else "mysqladmin", "ping", "-h", "127.0.0.1", "--protocol=tcp", "-uroot", f"-p{PASSWORD}", *plain],
