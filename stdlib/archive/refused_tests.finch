@@ -1,0 +1,204 @@
+// What an archive may not name or hold, and what extraction leaves behind.
+
+import bytes
+
+// An archive in memory: entries with their bytes, read in pieces as large as asked.
+class Listed {
+    let items: [(Entry, [UInt8])]
+    var place: Int = -1
+    var used: Int = 0
+    var largest: Int = 0
+}
+
+impl ArchiveReader for Listed {
+    func next() -> Result<Entry?, ArchiveError> {
+        self.place += 1
+        self.used = 0
+        if self.place >= self.items.count { return .ok(nil) }
+        let (entry, _) = self.items[self.place]
+        return .ok(.some(entry))
+    }
+
+    func read(_ maxBytes: Int) -> Result<[UInt8], ArchiveError> {
+        let (_, body) = self.items[self.place]
+        let start = self.used
+        self.largest = self.largest.max(maxBytes)
+        self.used = (start + maxBytes).min(body.count)
+        return .ok(body.slice(start..<self.used))
+    }
+}
+
+func fileEntry(_ name: String, _ body: [UInt8]) -> (Entry, [UInt8]) {
+    (Entry(name: name, kind: .file, size: body.count), body)
+}
+
+func directoryEntry(_ name: String) -> (Entry, [UInt8]) {
+    (Entry(name: name, kind: .directory, size: 0), [])
+}
+
+@Test(arguments: [
+    // A mark that follows a separator changes how it looks, not what it does.
+    ("/\u{301}f", .some(.invalidName)),
+    ("../\u{301}f", .some(.invalidName)),
+    ("a/../\u{301}f", .some(.invalidName)),
+    ("a\\\u{301}b", .some(.invalidName)),
+    ("C:\u{301}f", .some(.invalidName)),
+    ("a//\u{301}f", .some(.invalidName)),
+    ("a\u{0}b", .some(.invalidName)),
+    ("..", .some(.invalidName)),
+    ("a/..", .some(.invalidName)),
+    ("a/.", .some(.invalidName)),
+    ("...", nil),
+    ("..a/b..", nil),
+    (".hidden", nil),
+])
+func aNameStaysBelowTheRoot(_ name: String, _ expected: Issue?) {
+    let index = Index.new(Limits())
+    #expect(issue(index.accept(name, kind: .file, size: 0)) == expected)
+}
+
+@Test(arguments: [
+    (Limits(), "a".repeating(255), .file, 0, nil),
+    (Limits(), "a".repeating(256), .file, 0, .some(.invalidName)),
+    (Limits(maxNameBytes: 3), "abc", .file, 0, nil),
+    (Limits(maxNameBytes: 3), "abcd", .file, 0, .some(.limit("name bytes"))),
+    (Limits(maxNameBytes: 3), "aä", .file, 0, nil),
+    (Limits(maxNameBytes: 3), "ää", .file, 0, .some(.limit("name bytes"))),
+    (Limits(maxDepth: 2), "a/b", .file, 0, nil),
+    (Limits(maxDepth: 2), "a/b/", .directory, 0, nil),
+    (Limits(maxDepth: 2), "a/b/c", .file, 0, .some(.limit("directory depth"))),
+    (Limits(maxEntryBytes: 5), "a", .file, 5, nil),
+    (Limits(maxEntryBytes: 5), "a", .file, 6, .some(.limit("expanded entry bytes"))),
+    (Limits(maxTotalBytes: 5), "a", .file, 5, nil),
+    (Limits(maxTotalBytes: 5), "a", .file, 6, .some(.limit("total expanded bytes"))),
+    (Limits(maxEntries: 0), "a", .file, 0, .some(.limit("entry count"))),
+    (Limits(), "a", .file, -1, .some(.malformed("entry size"))),
+    (Limits(), "a", .directory, 1, .some(.malformed("entry size"))),
+])
+func aLimitIsTheLargestValueAllowed(_ limits: Limits, _ name: String, _ kind: Kind, _ size: Int, _ expected: Issue?) {
+    #expect(issue(Index.new(limits).accept(name, kind: kind, size: size)) == expected)
+}
+
+@Test
+func extractionMakesEveryDirectoryAndFile() {
+    let root = #require(MemFs.empty().openRoot("/"))
+    let large = "finch".repeating(40_000).utf8.toArray()
+    let input = Listed(items: [
+        directoryEntry("empty/"),
+        fileEntry("a/b/large", large),
+        directoryEntry("a/b"),
+        fileEntry("a/none", []),
+    ])
+    #expect(extract(input, to: root, directory: "out") == .ok(()))
+    #expect(input.largest == 65_536)
+    #expect(root.readBytes("out/a/b/large") == .ok(large))
+    #expect(root.readBytes("out/a/none") == .ok([]))
+    #expect(root.readDir("out/empty").map { names in names.count } == .ok(0))
+}
+
+@Test
+func aDirectoryHasNoBytes() {
+    let root = #require(MemFs.empty().openRoot("/"))
+    let input = Listed(items: [fileEntry("a", [1]), (Entry(name: "d", kind: .directory, size: 0), [1])])
+    let failed = extract(input, to: root, directory: "out")
+    #expect(failed == .err(ArchiveError(entry: "d", issue: .malformed("directory payload"))))
+    #expect(root.readDir("out").isErr)
+}
+
+@Test(arguments: ["../out", "taken"])
+func anUnusableTargetIsAnErrorOfTheFileSystem(_ target: String) {
+    let root = #require(MemFs.empty().openRoot("/"))
+    #expect(root.createDirAll("taken").isOk)
+    let failed = extract(Listed(items: [fileEntry("a", [1])]), to: root, directory: target)
+    let error = #require(failed.err())
+    let ofFiles = match error.issue {
+        case .file(_) => true
+        case _ => false
+    }
+    #expect(ofFiles && error.entry == target)
+    #expect(root.readDir("taken").map { names in names.count } == .ok(0))
+}
+
+// Answers each read with the next chunk, whatever was asked.
+class Chunks {
+    var rest: [[UInt8]]
+    var asked: [Int] = []
+}
+
+impl io.ByteReader for Chunks {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> {
+        self.asked = self.asked.appending(maxBytes)
+        guard let first = self.rest.first else { return .err(.closed) }
+        self.rest = self.rest.dropFirst(1)
+        return .ok(first)
+    }
+}
+
+@Test(arguments: [
+    (3, [[1], [2, 3]], .ok([1, 2, 3])),
+    (0, [], .ok([])),
+    (3, [[1], []], .err(.truncated)),
+    (3, [[1]], .err(.io)),
+    (3, [[1], [2, 3, 4]], .err(.malformed("oversized read"))),
+    (-1, [], .err(.malformed("read size"))),
+])
+func exactlyTheBytesAskedFor(_ count: Int, _ chunks: [[UInt8]], _ expected: Result<[UInt8], Issue>) {
+    let read = readExact(Chunks(rest: chunks), count: count, entry: "bird")
+    #expect(read == expected.mapError { issue in ArchiveError(entry: "bird", issue: issue) })
+}
+
+@Test
+func aChunkHasAtMostSixtyFourKilobytes() {
+    let source = Chunks(rest: [[1], [2], [3]])
+    #expect(readChunk(source, count: 65_536, entry: "a") == .ok([1]))
+    #expect(readChunk(source, count: 65_537, entry: "a") == .ok([2]))
+    #expect(readChunk(source, count: 1, entry: "a") == .ok([3]))
+    #expect(source.asked == [65_536, 65_536, 1])
+    #expect(readChunk(source, count: 0, entry: "a") == .err(ArchiveError(entry: "a", issue: .malformed("read size"))))
+}
+
+struct Refusing {}
+
+impl io.ByteWriter for Refusing {
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { .err(.closed) }
+}
+
+@Test
+func aFailedWriteNamesTheEntry() {
+    #expect(write(Refusing(), [1], entry: "bird") == .err(ArchiveError(entry: "bird", issue: .io)))
+    let sink = bytes.ByteWriter.empty()
+    #expect(write(sink, [1, 2], entry: "bird") == .ok(()) && sink.toBytes() == [1, 2])
+}
+
+@Test(arguments: [
+    (.invalidName, "a: unsafe archive path"),
+    (.duplicate, "a: duplicate or conflicting destination"),
+    (.truncated, "a: truncated data"),
+    (.checksum, "a: checksum mismatch"),
+    (.malformed("size"), "a: malformed archive: size"),
+    (.unsupported("ZIP64"), "a: unsupported archive feature: ZIP64"),
+    (.limit("name bytes"), "a: archive limit exceeded: name bytes"),
+    (.io, "a: archive I/O failure"),
+    (.closed, "a: closed archive"),
+])
+func anErrorNamesTheEntryAndTheReason(_ issue: Issue, _ expected: String) {
+    #expect(ArchiveError(entry: "a", issue: issue).description() == expected)
+}
+
+@Test
+func theBudgetsCountEveryEntry() {
+    let index = Index.new(Limits(maxTotalBytes: 5, maxTotalNameBytes: 6))
+    #expect(index.accept("aa", kind: .file, size: 2).isOk && index.accept("bb", kind: .file, size: 2).isOk)
+    #expect(issue(index.accept("c", kind: .file, size: 2)) == .some(.limit("total expanded bytes")))
+    #expect(issue(index.accept("ccc", kind: .file, size: 1)) == .some(.limit("name bytes")))
+    #expect(index.accept("cc", kind: .file, size: 1).isOk)
+    #expect(issue(index.accept("d", kind: .file, size: 0)) == .some(.limit("name bytes")))
+}
+
+@Test
+func aNamedDirectoryHoldsFiles() {
+    let index = Index.new(Limits())
+    #expect(index.accept("d/", kind: .directory, size: 0) == .ok(Entry(name: "d", kind: .directory, size: 0)))
+    #expect(index.accept("d/f", kind: .file, size: 0).isOk)
+    #expect(issue(index.accept("d", kind: .file, size: 0)) == .some(.duplicate))
+}
