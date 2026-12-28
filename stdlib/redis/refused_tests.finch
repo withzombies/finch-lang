@@ -1,0 +1,334 @@
+// Answers that no server should send, and requests that the server in memory refuses. The
+// frames follow the RESP specification, and the texts of the errors are those of Redis.
+
+// Answers one request with `answer`, and then closes the connection.
+func answered<T>(_ answer: String, _ body: (RedisConn) -> Result<T, RedisError>) -> Result<T, RedisError> {
+    let (client, server) = connections.WireStream.memoryPair()
+    #expect(server.writeText(answer).isOk && server.finish().isOk)
+    return body(RedisConn.over(client))
+}
+
+func isWrongType<T>(_ result: Result<T, RedisError>, _ what: String) -> Bool {
+    match result { case let .err(.typeMismatch(why)) => why.hasPrefix(what) case _ => false }
+}
+
+// Each call gets an answer of a type that its command never has.
+@Test(arguments: [
+    ("PING", ":1\r\n", { db in db.ping().map { _ in () } }),
+    ("GET", ":1\r\n", { db in db.get("k").map { _ in () } }),
+    ("GET", "*1\r\n$1\r\na\r\n", { db in db.get("k").map { _ in () } }),
+    ("GET", ":1\r\n", { db in db.getBytes("k").map { _ in () } }),
+    ("SET", "+QUEUED\r\n", { db in db.set("k", value: "v") }),
+    ("SET", "$2\r\nOK\r\n", { db in db.set("k", value: "v") }),
+    ("SET", "$-1\r\n", { db in db.set("k", bytes: [255]) }),
+    ("PSETEX", ":1\r\n", { db in db.setEx("k", value: "v", expiringAfter: time.Duration.seconds(1)) }),
+    ("PSETEX", ":1\r\n", { db in db.setEx("k", bytes: [255], expiringAfter: time.Duration.seconds(1)) }),
+    ("SETNX", "+OK\r\n", { db in db.setNx("k", value: "v").map { _ in () } }),
+    ("DEL", "+OK\r\n", { db in db.del(["k"]).map { _ in () } }),
+    ("EXISTS", "$1\r\n1\r\n", { db in db.exists(["k"]).map { _ in () } }),
+    ("INCRBY", "$1\r\n1\r\n", { db in db.incrBy("k", by: 1).map { _ in () } }),
+    ("HSET", "_\r\n", { db in db.hset("k", field: "f", value: "v").map { _ in () } }),
+    ("HGET", "*0\r\n", { db in db.hget("k", field: "f").map { _ in () } }),
+    ("HGETALL", "+OK\r\n", { db in db.hgetall("k").map { _ in () } }),
+    ("HGETALL", "%1\r\n:1\r\n$1\r\nv\r\n", { db in db.hgetall("k").map { _ in () } }),
+    ("HGETALL", "%1\r\n$1\r\nf\r\n_\r\n", { db in db.hgetall("k").map { _ in () } }),
+    ("HGETALL", "*2\r\n:1\r\n$1\r\nv\r\n", { db in db.hgetall("k").map { _ in () } }),
+    ("HGETALL", "*2\r\n$1\r\nf\r\n:1\r\n", { db in db.hgetall("k").map { _ in () } }),
+    ("LPUSH", "+OK\r\n", { db in db.lpush("k", values: ["v"]).map { _ in () } }),
+    ("RPUSH", "+OK\r\n", { db in db.rpush("k", values: ["v"]).map { _ in () } }),
+    ("LPOP", ":1\r\n", { db in db.lpop("k").map { _ in () } }),
+    ("RPOP", ":1\r\n", { db in db.rpop("k").map { _ in () } }),
+    ("LRANGE", "$1\r\nv\r\n", { db in db.lrange("k", start: 0, stop: 1).map { _ in () } }),
+    ("LRANGE", "*2\r\n$1\r\nv\r\n$-1\r\n", { db in db.lrange("k", start: 0, stop: 1).map { _ in () } }),
+    ("SADD", "+OK\r\n", { db in db.sadd("k", members: ["v"]).map { _ in () } }),
+    ("SMEMBERS", "%0\r\n", { db in db.smembers("k").map { _ in () } }),
+    ("SMEMBERS", "~1\r\n:1\r\n", { db in db.smembers("k").map { _ in () } }),
+])
+func anAnswerOfAnotherTypeIsRefused(_ what: String, _ answer: String, _ call: (RedisConn) -> Result<Void, RedisError>) {
+    #expect(isWrongType(answered(answer, call), what))
+    // An error of the server, and a connection that ends, stay what they are.
+    #expect(answered("-ERR no\r\n", call) == .err(.server("ERR no")))
+    #expect(answered("", call) == .err(.closed))
+}
+
+@Test
+func anOddNumberOfFieldsIsNoMap() {
+    let read = answered("*3\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n") { db in db.hgetall("k") }
+    #expect(read == .err(.protocolError("HGETALL returned an odd number of elements")))
+    #expect(answered("*0\r\n") { db in db.hgetall("k") } == .ok([:]))
+}
+
+// The connection cannot know where the next answer starts.
+@Test(arguments: [
+    ("$5\r\nhel", .err(.closed)),
+    ("$5\r\nhello", .err(.closed)),
+    ("$5\r\nhello\r", .err(.closed)),
+    ("*2\r\n$1\r\na\r\n", .err(.closed)),
+    ("+OK", .err(.closed)),
+    ("%1\r\n+a\r\n", .err(.closed)),
+    ("|1\r\n+a\r\n+b\r\n", .err(.closed)),
+    (">1\r\n+a\r\n", .err(.closed)),
+    ("$3\r\nhello\r\n", .err(.protocolError("bulk payload is not terminated by CRLF"))),
+    ("$-2\r\n", .err(.protocolError("bulk length -2 out of range"))),
+    ("$536870913\r\n", .err(.protocolError("bulk length 536870913 out of range"))),
+    ("$9223372036854775808\r\n", .err(.protocolError("malformed bulk length"))),
+    ("*-2\r\n", .err(.protocolError("aggregate length -2 out of range"))),
+    ("*1073741825\r\n", .err(.protocolError("aggregate length 1073741825 out of range"))),
+    (":1.5\r\n", .err(.protocolError("malformed integer reply"))),
+    (":9223372036854775808\r\n", .err(.protocolError("malformed integer reply"))),
+    ("#1\r\n", .err(.protocolError("boolean must be #t or #f"))),
+    ("_x\r\n", .err(.protocolError("null must have an empty payload"))),
+    ("(1.5\r\n", .err(.protocolError("malformed big number"))),
+    ("(\u{e9}\r\n", .err(.protocolError("malformed big number"))),
+    ("=3\r\ntxt\r\n", .err(.protocolError("verbatim string lacks a 3-byte format prefix"))),
+    ("=5\r\n\u{e9}t:a\r\n", .err(.protocolError("verbatim format is not ASCII"))),
+    ("HTTP/1.1 400 Bad Request\r\n", .err(.protocolError("unknown RESP type byte 72"))),
+])
+func aDamagedAnswerEndsTheConnection(_ answer: String, _ expected: Result<RespValue, RedisError>) {
+    let (client, server) = connections.WireStream.memoryPair()
+    #expect(server.writeText(answer).isOk && server.finish().isOk)
+    let db = RedisConn.over(client)
+    #expect(db.command(["GET", "k"]) == expected)
+    #expect(client.isClosed() && db.command(["GET", "k"]) == .err(.closed))
+}
+
+@Test(arguments: ["1_000", "0x10", " 1", "1 ", "--1", "+-1", "1e", "e1", "1,5", "", "-", "."])
+func aDoubleIsADecimalNumber(_ text: String) {
+    #expect(parseDouble(text).isNone)
+    #expect(parseResp(wireOf("," + text + "\r\n"), from: 0) == .invalid("malformed double"))
+}
+
+@Test
+func aDoubleCanBeWithoutEnd() {
+    for text in ["inf", "+inf", "INF"] { #expect(parseDouble(text) == .some(1.0 / 0.0)) }
+    #expect(parseDouble("-inf") == .some(-1.0 / 0.0))
+    for text in ["nan", "-nan", "NaN"] { #expect(parseDouble(text).map { n in n != n } == .some(true)) }
+}
+
+// A line cannot hold its own end, or its text would become the next value.
+@Test(arguments: ["a\r\n+b", "a\nb", "a\rb", "\r", "\n", "\r\n", "a\r\u{301}", "a\n\u{301}"])
+func aLineCannotHoldItsEnd(_ text: String) {
+    for version in [2, 3] {
+        #expect(encodeResp(.simpleString(text), protocolVersion: version) == .err(.protocolError("simple string must not contain CR or LF")))
+        #expect(encodeResp(.serverError(text), protocolVersion: version) == .err(.protocolError("error must not contain CR or LF")))
+        #expect(encodeResp(.array([.integer(1), .simpleString(text)]), protocolVersion: version).isErr)
+        #expect(encodeResp(.bigNumber("1" + text), protocolVersion: version) == .err(.protocolError("big number must be an optionally signed decimal integer")))
+    }
+    let bulk = encodeResp(.bulkString(text)).unwrapOr([])
+    #expect(parseResp(bulk, from: 0) == .complete(.bulkString(text), bulk.count))
+}
+
+// How Redis writes the types of RESP3 for a client that speaks RESP2.
+@Test(arguments: [
+    (.boolean(true), ":1\r\n", "#t\r\n"),
+    (.boolean(false), ":0\r\n", "#f\r\n"),
+    (.nullValue, "$-1\r\n", "_\r\n"),
+    (.double(1.5), "$3\r\n1.5\r\n", ",1.5\r\n"),
+    (.bigNumber("-12"), "$3\r\n-12\r\n", "(-12\r\n"),
+    (.verbatim("txt", "ab"), "$2\r\nab\r\n", "=6\r\ntxt:ab\r\n"),
+    (.set([.integer(1)]), "*1\r\n:1\r\n", "~1\r\n:1\r\n"),
+    (.push([.integer(1)]), "*1\r\n:1\r\n", ">1\r\n:1\r\n"),
+    (.map([RespEntry(key: .integer(1), value: .integer(2))]), "*2\r\n:1\r\n:2\r\n", "%1\r\n:1\r\n:2\r\n"),
+])
+func aValueHasAFormForEachVersion(_ value: RespValue, _ old: String, _ new: String) {
+    #expect(encodeResp(value, protocolVersion: 2) == .ok(wireOf(old)))
+    #expect(encodeResp(value, protocolVersion: 3) == .ok(wireOf(new)))
+}
+
+// Every command with one argument too few and one too many.
+@Test(arguments: [
+    ["ping", "a", "b"], ["echo"], ["echo", "a", "b"], ["get"], ["get", "a", "b"], ["set", "a"], ["setex", "a", "1"],
+    ["setex", "a", "1", "b", "c"], ["psetex", "a", "1"], ["setnx", "a"], ["setnx", "a", "b", "c"], ["del"], ["exists"],
+    ["incr"], ["incr", "a", "1"], ["decr"], ["incrby", "a"], ["decrby", "a", "1", "2"], ["hset", "a", "f"],
+    ["hset", "a", "f", "v", "g"], ["hget", "a"], ["hget", "a", "f", "g"], ["hgetall"], ["hgetall", "a", "b"], ["lpush", "a"],
+    ["rpush", "a"], ["lpop"], ["rpop"], ["lrange", "a", "0"], ["lrange", "a", "0", "1", "2"], ["sadd", "a"], ["smembers"],
+    ["smembers", "a", "b"], ["publish", "a"], ["publish", "a", "b", "c"],
+])
+func aCommandHasItsNumberOfArguments(_ args: [String]) {
+    let reply = KvEngine.create().execute(args, database: 0, protocolVersion: 2)
+    #expect(reply == .serverError(f"ERR wrong number of arguments for '{args[0]}' command"))
+}
+
+// Runs the commands and returns the last answer.
+func lastAnswer(_ commands: [[String]], version: Int = 2) -> RespValue {
+    let engine = KvEngine.create()
+    return commands.reduce(.nullValue) { _, args in engine.execute(args, database: 0, protocolVersion: version) }
+}
+
+@Test(arguments: [
+    ([["incr", "n"], ["decr", "n"], ["decrby", "n", "5"]], .integer(-5)),
+    ([["set", "n", "9223372036854775806"], ["incr", "n"]], .integer(Int.max)),
+    ([["set", "n", "9223372036854775807"], ["incr", "n"]], .serverError("ERR increment or decrement would overflow")),
+    ([["set", "n", "-9223372036854775807"], ["decr", "n"]], .integer(Int.min)),
+    ([["set", "n", "-9223372036854775808"], ["decr", "n"]], .serverError("ERR increment or decrement would overflow")),
+    ([["set", "n", "-9223372036854775808"], ["decr", "n"], ["get", "n"]], .bulkString("-9223372036854775808")),
+    ([["decrby", "n", "-9223372036854775808"]], .serverError("ERR decrement would overflow")),
+    ([["incrby", "n", "9223372036854775808"]], .serverError("ERR value is not an integer or out of range")),
+    ([["incrby", "n", "+5"]], .serverError("ERR value is not an integer or out of range")),
+    ([["set", "n", "1.5"], ["incr", "n"]], .serverError("ERR value is not an integer or out of range")),
+    ([["set", "n", " 1"], ["incr", "n"]], .serverError("ERR value is not an integer or out of range")),
+    ([["set", "k", "v", "ex", "0"]], .serverError("ERR invalid expire time in 'set' command")),
+    ([["set", "k", "v", "ex", "-1"]], .serverError("ERR invalid expire time in 'set' command")),
+    ([["set", "k", "v", "ex", "9223372036854775807"]], .serverError("ERR invalid expire time in 'set' command")),
+    ([["set", "k", "v", "ex", "a"]], .serverError("ERR value is not an integer or out of range")),
+    ([["set", "k", "v", "ex"]], .serverError("ERR syntax error")),
+    ([["set", "k", "v", "what"]], .serverError("ERR syntax error")),
+    ([["set", "k", "v", "NX", "EX", "5"], ["set", "k", "w", "nx"]], .nullValue),
+    ([["set", "k", "v", "nx"], ["set", "k", "w", "nx"], ["get", "k"]], .bulkString("v")),
+    ([["setex", "k", "0", "v"]], .serverError("ERR invalid expire time in 'setex' command")),
+    ([["setex", "k", "9223372036854775807", "v"]], .serverError("ERR invalid expire time in 'setex' command")),
+    ([["psetex", "k", "-1", "v"]], .serverError("ERR invalid expire time in 'psetex' command")),
+    ([["psetex", "k", "a", "v"]], .serverError("ERR value is not an integer or out of range")),
+    ([["lrange", "l", "a", "1"]], .serverError("ERR value is not an integer or out of range")),
+    ([["ping"]], .simpleString("PONG")),
+    ([["PING", "a"]], .bulkString("a")),
+    ([["ECHO", "a"]], .bulkString("a")),
+    ([["nosuch", "a"]], .serverError("ERR unknown command 'nosuch'")),
+    ([[]], .serverError("ERR empty command")),
+])
+func aNumberStaysInItsRange(_ commands: [[String]], _ expected: RespValue) {
+    #expect(lastAnswer(commands) == expected)
+}
+
+// https://redis.io/docs/latest/commands/lrange/
+@Test(arguments: [
+    ("0", "0", ["a"]),
+    ("-3", "2", ["a", "b", "c"]),
+    ("-100", "100", ["a", "b", "c"]),
+    ("5", "10", []),
+    ("3", "3", []),
+    ("2", "1", []),
+    ("-1", "-1", ["c"]),
+    ("0", "-4", []),
+    ("-9223372036854775808", "9223372036854775807", ["a", "b", "c"]),
+])
+func aRangeStopsAtTheEndsOfTheList(_ start: String, _ stop: String, _ expected: [String]) {
+    let items = expected.map { text in RespValue.bulkString(text) }
+    #expect(lastAnswer([["rpush", "l", "a", "b", "c"], ["lrange", "l", start, stop]]) == .array(items))
+    #expect(lastAnswer([["lrange", "none", start, stop]]) == .array([]))
+}
+
+@Test
+func aKeyKeepsItsKind() {
+    let kinds = [["set", "k", "1"], ["hset", "k", "f", "v"], ["rpush", "k", "v"], ["sadd", "k", "v"]]
+    let uses = [[["get", "k"], ["incr", "k"]], [["hset", "k", "f", "v"], ["hget", "k", "f"], ["hgetall", "k"]],
+        [["lpush", "k", "v"], ["lpop", "k"], ["lrange", "k", "0", "1"]], [["sadd", "k", "v"], ["smembers", "k"]]]
+    let wrong = RespValue.serverError("WRONGTYPE Operation against a key holding the wrong kind of value")
+    for (kind, make) in kinds.enumerated() {
+        for (other, commands) in uses.enumerated() {
+            for command in commands { #expect((lastAnswer([make, command]) == wrong) == (kind != other)) }
+        }
+        #expect(lastAnswer([make, ["set", "k", "v"], ["get", "k"]]) == .bulkString("v"))
+    }
+}
+
+// Asks the server in memory each request and collects its answers.
+func session(_ requests: [[String]], password: String?) -> [RespValue] {
+    let (client, server) = connections.WireStream.memoryPair()
+    var replies: [RespValue] = []
+    withScope { scope in
+        scope.spawn { serveRedisSession(server, engine: KvEngine.create(), password: password) }
+        for request in requests {
+            guard client.writeAll(encodeCommand(request)).isOk, let reply = readValue(from: client).ok() else { break }
+            replies = replies.appending(reply)
+        }
+        client.close()
+    }
+    return replies
+}
+
+func isHello(_ value: RespValue, _ version: Int) -> Bool {
+    let proto = RespEntry(key: .bulkString("proto"), value: .integer(version))
+    return match value {
+        case let .map(entries) => entries.contains(proto) && version == 3
+        case let .array(items) => items.contains(.bulkString("proto")) && items.contains(.integer(version)) && version == 2
+        case _ => false
+    }
+}
+
+@Test
+func aSessionChecksTheLogin() {
+    let denied = RespValue.serverError("NOAUTH Authentication required.")
+    let wrong = RespValue.serverError("WRONGPASS invalid username-password pair or user is disabled.")
+    let ok = RespValue.simpleString("OK")
+    #expect(session([
+        ["GET", "k"], ["SELECT", "1"], ["AUTH", "no"], ["AUTH", "ann", "pw"], ["AUTH"], ["AUTH", "a", "b", "c"],
+        ["HELLO", "3", "AUTH", "default", "no"], ["GET", "k"], ["AUTH", "default", "pw"], ["GET", "k"], ["AUTH", "no"], ["GET", "k"],
+    ], password: .some("pw")) == [
+        denied, denied, wrong, wrong, wrongArgs("auth"), wrongArgs("auth"), wrong, denied, ok, .nullValue, wrong, .nullValue,
+    ])
+    let open = session([["AUTH", "pw"], ["HELLO", "2", "AUTH", "default", "pw"]], password: nil)
+    #expect(open == [.serverError("ERR AUTH <password> called without any password configured for the default user"), wrong])
+    #expect(session([["HELLO", "3"]], password: .some("pw")) == [.serverError("NOAUTH HELLO must be called with the client already authenticated")])
+}
+
+@Test
+func aSessionChangesItsVersionAndDatabase() {
+    let replies = session([["HELLO"], ["HELLO", "3"], ["HELLO"], ["GET", "k"], ["HELLO", "2"], ["HELLO", "4"], ["HELLO", "1"], ["HELLO", "x"]], password: nil)
+    let refused = RespValue.serverError("NOPROTO unsupported protocol version")
+    #expect(replies.count == 8)
+    #expect(isHello(replies[0], 2) && isHello(replies[1], 3) && isHello(replies[2], 3) && isHello(replies[4], 2))
+    #expect(replies[3] == .nullValue && replies.slice(5..<8) == [refused, refused, refused])
+    let range = RespValue.serverError("ERR DB index is out of range")
+    let ok = RespValue.simpleString("OK")
+    #expect(session([["SET", "k", "v"], ["SELECT", "15"], ["GET", "k"], ["SELECT", "0"], ["GET", "k"], ["SELECT", "16"], ["SELECT", "-1"],
+        ["SELECT", "a"], ["SELECT"], ["QUIT"], ["GET", "k"]], password: nil)
+            == [ok, ok, .nullValue, ok, .bulkString("v"), range, range, .serverError(notIntegerMessage()), wrongArgs("select"), ok])
+}
+
+@Test(arguments: ["+PING\r\n", "*0\r\n", "*1\r\n:1\r\n", "*1\r\n*1\r\n$4\r\nPING\r\n", "$4\r\nPING\r\n"])
+func aRequestIsAListOfStrings(_ request: String) {
+    let (client, server) = connections.WireStream.memoryPair()
+    #expect(client.writeText(request + "*1\r\n$4\r\nPING\r\n").isOk && client.finish().isOk)
+    serveRedisSession(server, engine: KvEngine.create(), password: nil)
+    #expect(readValue(from: client) == .ok(.serverError("ERR Protocol error: expected an array of bulk strings")))
+    #expect(readValue(from: client) == .ok(.simpleString("PONG")))
+    #expect(readValue(from: client) == .err(.closed))
+}
+
+@Test(arguments: [
+    ("*2\r\n$7\r\nmessage\r\n$1\r\na\r\n", .other(24)),
+    ("*4\r\n$7\r\nmessage\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n", .other(38)),
+    ("*0\r\n", .other(4)),
+    ("*1\r\n:1\r\n", .other(8)),
+    (":1\r\n", .other(4)),
+    ("%0\r\n", .other(4)),
+    ("$7\r\nmessage\r\n", .other(13)),
+    ("*3\r\n$7\r\nmessage\r\n:1\r\n$1\r\nb\r\n", .message(channel: "", text: .some("b"), 28)),
+    ("*3\r\n$7\r\nmess", .incomplete),
+])
+func onlyAWholeMessageIsAMessage(_ sent: String, _ expected: pubsub.Arrived) {
+    #expect(dbConfig().messageParser()(wireOf(sent), 0) == expected)
+}
+
+@Test(arguments: [
+    (.busy("b"), "redis pool is busy: b"),
+    (.unsupported("u"), "redis command not supported here: u"),
+    (.transaction("t"), "redis transaction failed: t"),
+])
+func anErrorSaysWhatItMeans(_ error: RedisError, _ expected: String) {
+    #expect(error.description() == expected)
+}
+
+@Test(arguments: [
+    (.closed, .closed),
+    (.limitExceeded, .connection("byte limit exceeded")),
+    (.notFound, .connection("not found")),
+    (.unsupported, .connection("unsupported operation")),
+    (.other("reset"), .connection("reset")),
+])
+func anErrorOfTheConnectionKeepsItsReason(_ error: IOError, _ expected: RedisError) {
+    #expect(ioToRedis(error) == expected)
+}
+
+// The groups of https://redis.io/docs/latest/commands/ that change a connection.
+@Test(arguments: [
+    (["unsubscribe"], .otherReplies), (["PUNSUBSCRIBE", "a"], .otherReplies), (["MONITOR"], .otherReplies),
+    (["CLIENT", "reply", "off"], .otherReplies), (["READONLY"], .changesSettings), (["asking"], .changesSettings),
+    (["CLIENT", "no-evict", "on"], .changesSettings), (["CLIENT", "SETNAME", "a"], .changesSettings), (["CLIENT", "ID"], .nothing),
+    (["CLIENT"], .nothing), (["SCRIPT", "DEBUG", "YES"], .changesSettings), (["SCRIPT", "LOAD", "x"], .nothing),
+    (["DISCARD", "x"], .nothing), ([], .nothing),
+])
+func aCommandSaysWhatItLeavesBehind(_ args: [String], _ expected: ConnectionEffect) {
+    #expect(effectOf(args) == expected)
+}

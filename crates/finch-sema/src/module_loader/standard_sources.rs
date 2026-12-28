@@ -425,6 +425,7 @@ standard_modules! {
         "redis/wire_tests",
         "redis/exchange_tests",
         "redis/bytes_tests",
+        "redis/refused_tests",
     ],
     "postgres" = 32 => STD_POSTGRES [
         "postgres/postgres",
