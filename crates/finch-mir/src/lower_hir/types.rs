@@ -920,21 +920,19 @@ impl<'pkg> LowerCtx<'pkg> {
 
     /// Whether a type is `Send` for these arguments.
     fn arguments_are_send(&self, facts: &TypeFacts, args: &[Ty]) -> bool {
-        let mut conditions = facts
-            .send_conditional_params
-            .iter()
-            .filter_map(|&index| args.get(index));
-        facts.is_send && conditions.all(|ty| self.is_ty_send(ty))
+        facts.is_send_for(args, |ty| self.is_ty_send(ty))
     }
 
     /// Quick semantic check whether a concrete `Ty` is `Send`.
     pub fn is_ty_send(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
-            Ty::Array(t) | Ty::Set(t) | Ty::Optional(t) => self.is_ty_send(t),
-            Ty::Dict(k, v) => self.is_ty_send(k) && self.is_ty_send(v),
-            Ty::Result { ok, err } => self.is_ty_send(ok) && self.is_ty_send(err),
-            Ty::Tuple(fs) => fs.iter().all(|f| self.is_ty_send(&f.ty)),
+            Ty::Array(_)
+            | Ty::Set(_)
+            | Ty::Optional(_)
+            | Ty::Dict(..)
+            | Ty::Result { .. }
+            | Ty::Tuple(_) => ty.all_children(|part| self.is_ty_send(part)),
             Ty::Existential { is_send, .. } | Ty::Fn { is_send, .. } => *is_send,
             Ty::Struct { def, args }
             | Ty::Enum { def, args }
