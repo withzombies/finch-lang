@@ -933,3 +933,51 @@ fn a_type_that_touches_an_equals_sign_gets_a_space() {
     let outcome = format_source("a.finch", source, &FormatConfig::default()).unwrap();
     assert!(outcome.changed && outcome.unified_diff.unwrap().contains("-x>>=2"));
 }
+
+/// Arguments inside brackets and parentheses close there, and the pair around
+/// them stays a pair.
+#[test]
+fn generic_arguments_nest_in_every_kind_of_type() {
+    let types = [
+        "Result<[String: Set<Int>], E>",
+        "Result<[Set<Int>], E>",
+        "Box<(Int, Set<Int>)>",
+        "Box<[Int: Box<Box<Int>>]>",
+        "Box<Box<[Box<Int>]>>",
+        "Box<([Set<Int>]) -> [Set<Int>]>",
+        "Box<((Box<Int>) -> Box<Int>)?>",
+        "Result<[String: [Box<Int>?]]?, E>?",
+    ];
+    for ty in types {
+        let source = format!(
+            "typealias Work = {ty}\n\nfunc f(a: {ty}, b: [{ty}]) -> {ty} {{\n    let n: {ty} = g()\n    return n\n}}\n"
+        );
+        assert_eq!(fmt_default(&source), source);
+        let spaced = source.replace('<', " < ").replace(", ", " ,  ");
+        assert_eq!(fmt_default(&spaced), source);
+    }
+}
+
+#[test]
+fn comparisons_beside_brackets_stay_comparisons() {
+    let source = "\
+func f(a: Int, b: Int) -> Bool {
+    let x = a<b
+    let y = [a<b, c>d]
+    let z = MAX<items[b] && c>d
+    let w = [MAX<b, c<MAX]
+    return a < b && (a<b) == (b>a) && a>>b<c
+}
+";
+    let expected = "\
+func f(a: Int, b: Int) -> Bool {
+    let x = a < b
+    let y = [a < b, c > d]
+    let z = MAX < items[b] && c > d
+    let w = [MAX < b, c < MAX]
+    return a < b && (a < b) == (b > a) && a >> b < c
+}
+";
+    assert_eq!(fmt_default(source), expected);
+    assert_eq!(fmt_default(expected), expected);
+}

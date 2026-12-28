@@ -66,7 +66,11 @@ impl Encoder for CborWriter {
     func endList() -> Result<Void, EncodeError> { .ok(()) }
 
     func integer(_ value: Int) -> Result<Void, EncodeError> {
-        if value < 0 { self.head(1, -1 - value) } else { self.head(0, value) }
+        if value < 0 {
+            self.head(1, -1 - value)
+        } else {
+            self.head(0, value)
+        }
     }
 
     func string(_ value: String) -> Result<Void, EncodeError> {
@@ -103,7 +107,11 @@ class CborParser {
 impl CborParser {
     func whole(_ maxDepth: Int) -> Result<CborValue, DecodeError> {
         let value = self.value(maxDepth)?
-        return if self.input.isAtEnd() { .ok(value) } else { .err(.invalidValue("bytes after the value")) }
+        return if self.input.isAtEnd() {
+            .ok(value)
+        } else {
+            .err(.invalidValue("bytes after the value"))
+        }
     }
 
     func value(_ depth: Int) -> Result<CborValue, DecodeError> {
@@ -111,7 +119,11 @@ impl CborParser {
         let kind = first >> 5
         if kind == 7 { return self.simple(first) }
         // 31 opens a list or a record that has an end mark instead of a count.
-        let count: Int? = if first & 31 == 31 && kind >= 4 { nil } else { .some(self.number(first & 31)?) }
+        let count: Int? = if first & 31 == 31 && kind >= 4 {
+            nil
+        } else {
+            .some(self.number(first & 31)?)
+        }
         return match (kind, count) {
             case let (0, .some(number)) => .ok(.integer(number))
             case let (1, .some(number)) => .ok(.integer(-1 - number))
@@ -211,19 +223,35 @@ impl Decoder for CborReader {
     }
 
     func integer() -> Result<Int, DecodeError> {
-        if case let .integer(number) = self.value { .ok(number) } else { .err(.invalidValue("Int")) }
+        if case let .integer(number) = self.value {
+            .ok(number)
+        } else {
+            .err(.invalidValue("Int"))
+        }
     }
 
     func string() -> Result<String, DecodeError> {
-        if case let .text(text) = self.value { .ok(text) } else { .err(.invalidValue("String")) }
+        if case let .text(text) = self.value {
+            .ok(text)
+        } else {
+            .err(.invalidValue("String"))
+        }
     }
 
     func boolean() -> Result<Bool, DecodeError> {
-        if case let .boolean(flag) = self.value { .ok(flag) } else { .err(.invalidValue("Bool")) }
+        if case let .boolean(flag) = self.value {
+            .ok(flag)
+        } else {
+            .err(.invalidValue("Bool"))
+        }
     }
 
     func float() -> Result<Float64, DecodeError> {
-        if case let .float(number) = self.value { .ok(number) } else { .err(.invalidValue("Float64")) }
+        if case let .float(number) = self.value {
+            .ok(number)
+        } else {
+            .err(.invalidValue("Float64"))
+        }
     }
 
     func optional<T: Decode>() -> Result<T?, DecodeError> {

@@ -68,7 +68,11 @@ impl Decode for Label {
     static func decode<D: Decoder>(from decoder: D) -> Result<Label, DecodeError> {
         let text = decoder.string()?
         let wrong: Result<Label, DecodeError> = .err(.invalidValue("Label"))
-        return if text.isEmpty { ErrorPaths().inside(.key("inner"), wrong) } else { .ok(Label(text: text)) }
+        return if text.isEmpty {
+            ErrorPaths().inside(.key("inner"), wrong)
+        } else {
+            .ok(Label(text: text))
+        }
     }
 }
 

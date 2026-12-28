@@ -155,7 +155,7 @@ func unsupportedFieldsFailInsteadOfWritingPartialJson() {
 
     // A missing optional payload only needs the encoder's null operation.
     #expect(encodeWithJsonWriter(packet.copy(items: nil))
-        == .ok(#"{"title":"letters","items":null,"sizes":{},"share":null}"#))
+            == .ok(#"{"title":"letters","items":null,"sizes":{},"share":null}"#))
 }
 
 @Test

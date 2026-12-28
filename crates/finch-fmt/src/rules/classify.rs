@@ -172,57 +172,41 @@ fn try_match_generic(
     let lt_item_idx = *code_indices.get(lt_code_pos)?;
     let mut matches = vec![(lt_item_idx, AngleRole::GenericOpen)];
 
-    let mut angle_depth: usize = 1;
-    let mut paren_depth: usize = 0;
-    let mut bracket_depth: usize = 0;
+    // What is open, from the outside in. A `>` closes the innermost one only, so
+    // the arguments inside brackets and parentheses are matched there.
+    let mut open = vec![PunctKind::Lt];
     let mut prev_kind: Option<ItemKind> = None;
-    let mut count_inside: usize = 0;
 
     let mut pos = lt_code_pos.saturating_add(1);
     while let Some(&item_idx) = code_indices.get(pos) {
         let item = *items.get(item_idx)?;
 
         match item.kind {
-            ItemKind::Punct(PunctKind::LParen) => {
-                paren_depth = paren_depth.saturating_add(1);
-            }
+            ItemKind::Punct(kind @ (PunctKind::LParen | PunctKind::LBracket)) => open.push(kind),
             ItemKind::Punct(PunctKind::RParen) => {
-                paren_depth = paren_depth.checked_sub(1)?;
-            }
-            ItemKind::Punct(PunctKind::LBracket) => {
-                bracket_depth = bracket_depth.saturating_add(1);
+                open.pop_if(|top| *top == PunctKind::LParen)?;
             }
             ItemKind::Punct(PunctKind::RBracket) => {
-                bracket_depth = bracket_depth.checked_sub(1)?;
+                open.pop_if(|top| *top == PunctKind::LBracket)?;
             }
             ItemKind::Punct(PunctKind::Lt) => {
-                angle_depth = angle_depth.saturating_add(1);
+                open.push(PunctKind::Lt);
                 matches.push((item_idx, AngleRole::GenericOpen));
             }
-            ItemKind::Punct(PunctKind::Gt) => {
-                if count_inside == 0 || paren_depth != 0 || bracket_depth != 0 {
-                    return None;
-                }
-                angle_depth = angle_depth.checked_sub(1)?;
-                matches.push((item_idx, AngleRole::GenericClose));
-                if angle_depth == 0 {
-                    if valid_after_generic_close(items, code_indices, pos, opener_kind) {
-                        return Some(matches);
-                    }
-                    return None;
-                }
-            }
-            ItemKind::Punct(PunctKind::GtGt) => {
-                if count_inside == 0 || paren_depth != 0 || bracket_depth != 0 || angle_depth < 2 {
-                    return None;
-                }
-                angle_depth = angle_depth.checked_sub(2)?;
-                matches.push((item_idx, AngleRole::GenericDoubleClose));
-                if angle_depth == 0 {
-                    if valid_after_generic_close(items, code_indices, pos, opener_kind) {
-                        return Some(matches);
-                    }
-                    return None;
+            ItemKind::Punct(kind @ (PunctKind::Gt | PunctKind::GtGt)) => {
+                // Generic arguments are never empty.
+                prev_kind.filter(|kind| *kind != ItemKind::Punct(PunctKind::Lt))?;
+                open.pop_if(|top| *top == PunctKind::Lt)?;
+                let role = if kind == PunctKind::GtGt {
+                    open.pop_if(|top| *top == PunctKind::Lt)?;
+                    AngleRole::GenericDoubleClose
+                } else {
+                    AngleRole::GenericClose
+                };
+                matches.push((item_idx, role));
+                if open.is_empty() {
+                    return valid_after_generic_close(items, code_indices, pos, opener_kind)
+                        .then_some(matches);
                 }
             }
             kind if is_valid_generic_interior(kind) => {
@@ -234,7 +218,6 @@ fn try_match_generic(
         }
 
         prev_kind = Some(item.kind);
-        count_inside = count_inside.saturating_add(1);
         pos = pos.saturating_add(1);
     }
 
