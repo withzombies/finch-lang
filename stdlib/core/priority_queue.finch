@@ -77,9 +77,8 @@ impl<T: Comparable> Equatable for PriorityQueue<T> {
                 at += 1
                 if at == right.count || left[i].compare(to: right[at]) != .equal { return false }
             }
-            let found = right[at]
+            // `right[at]` is taken, and nobody looks at the place `i` again.
             right[at] = right[i]
-            right[i] = found
         }
         return true
     }

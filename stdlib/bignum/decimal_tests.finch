@@ -127,6 +127,7 @@ func bignumDecimalRoundingModesHalfEvenBankersAndDirected() {
     #expect(mustDec("1.245").round(scale: 2, mode: .halfEven).toString() == "1.24")
 
     // Half-up (ties away from zero)
+    #expect(mustDec("2.49").round(scale: 0, mode: .halfUp).toString() == "2" && mustDec("-2.51").round(scale: 0, mode: .halfUp).toString() == "-3")
     #expect(mustDec("2.5").round(scale: 0, mode: .halfUp).toString() == "3")
     #expect(mustDec("-2.5").round(scale: 0, mode: .halfUp).toString() == "-3")
 

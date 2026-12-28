@@ -210,6 +210,7 @@ func traitsHashCombineDeterminismAndAvalanche() {
     let h4 = hashCombine(h1, 7)
 
     #expect(h1 == h2)
+    #expect(hashCombine(1, 2) == 1_099_511_628_211 + 2 + 0x9e3779b9)
     #expect(h1 != h3)
     #expect(h4 != h1)
 }

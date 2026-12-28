@@ -53,6 +53,16 @@ func equalRanksDoNotHideADifference() {
     #expect(f"{PriorityQueue<Int>.from(items: [3, 1, 2])!r}" == "[1, 2, 3]")
 }
 
+@Test(tries: 200) func aQueueMadeOfManyItemsIsInOrder(_ draw: testing.Draw) {
+    let items = draw.list(upTo: 40) { draw.int(in: 0...20) }
+    var queue = PriorityQueue<Int>.from(items: items)
+    for item in items.sorted() {
+        #require(queue.first == .some(item))
+        queue = queue.removingFirst()
+    }
+    #require(queue.isEmpty)
+}
+
 @Test
 func changesOfAPriorityQueueStayInPlace() {
     testing.expectInPlace {
