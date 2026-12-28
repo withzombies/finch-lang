@@ -61,11 +61,25 @@ func passwordsSurviveTheKeyExchange() {
     #expect(sealPassword(strings.repeatString("x", count: 86), nonce: nonce, pem: pem).isErr)
 }
 
+/// `openWithTestKey` uses `mgf1` itself, so check that against another implementation.
+@Test(arguments: [
+    ("foo", 3, "1ac907"), ("foo", 5, "1ac9075cd4"),
+    ("bar", 50, "bc0c655e016bc2931d85a2e675181adcef7f581f76df2739da74faac41627be2f7f415c89e983fd0ce80ced9878641cb4876"),
+    ("bar", 0, ""),
+])
+func masksAreTheKnownOnes(_ seed: String, _ count: Int, _ want: String) {
+    #expect(encoding.encodeHex(mgf1(seed.utf8.toArray(), count)) == want)
+}
+
 @Test
 func brokenServerKeysAreRefused() {
     let nonce: [UInt8] = [1]
     let lines = TEST_KEY.split(separator: "\n")
-    for text in ["", "secret", lines[0] + "\n!!\n" + lines[lines.count - 2], TEST_KEY.replacing("MIGf", with: "MIGg")] {
+    for text in [
+        "", "secret", lines[0] + "\n!!\n" + lines[lines.count - 2], TEST_KEY.replacing("MIGf", with: "MIGg"),
+        // Another kind of PEM, and the same numbers as a key of another method.
+        TEST_KEY.replacing("PUBLIC KEY", with: "CERTIFICATE"), TEST_KEY.replacing("DQEBAQUA", with: "DQEBAgUA"),
+    ] {
         #expect(sealPassword("p", nonce: nonce, pem: text.utf8.toArray()).isErr)
     }
     #expect(sealPassword("p", nonce: [], pem: TEST_KEY.utf8.toArray()).isErr)

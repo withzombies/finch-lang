@@ -94,6 +94,38 @@ func myGreetingsThatAreNotForThisDriver() {
     #expect(error == .some(.protocolError("mysql login challenge has 21 bytes and not 20")) && seen.isEmpty)
 }
 
+/// The answer to a greeting, byte for byte. Only a login with a database names one.
+// https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_connection_phase_packets_protocol_handshake_response.html
+@Test
+func myLoginNamesTheDatabase() {
+    let done = myPacket(2, myBuildOkPacket(affected: 0, lastId: 0))
+    for (database, flag, name) in [("", 0, ""), ("app", 8, "app\u{0}")] {
+        let (error, seen) = myLogsIn(myGreeting(myAbilities()), [done], password: "", database: database)
+        #expect(error.isNone && (seen[0][0] & 8) == UInt8(flag))
+        #expect(seen[0].dropFirst(32) == f"u\u{0}\u{0}{name}mysql_native_password\u{0}".utf8.toArray())
+    }
+}
+
+/// The numbers of the packets go on through a whole login, and the server counts them too.
+@Test
+func myLoginCountsItsPackets() {
+    let (client, server) = connections.WireStream.memoryPair()
+    par let numbers = { () -> [UInt8] in
+        var seen: [UInt8] = []
+        for answer in [myPacket(0, myGreeting(myAbilities())), mySwitch(2, mySha2, myNonce.utf8.toArray()), myPacket(4, myRaw("01 03"))] {
+            _ = server.writeAll(answer)
+            if seen.count < 2, case let .ok((number, _)) = readPacket(server) { seen = seen.appending(number) }
+        }
+        _ = server.writeAll(myPacket(5, myBuildOkPacket(affected: 0, lastId: 0)))
+        return seen
+    }()
+    let config = MySqlConfig.connect(host: "db", port: 3306, user: "u", password: "pw", database: "")
+        .withDialer(connections.WireDialer.custom(MyOneStream(stream: client)))
+    let db = MySqlConn.connect(config)
+    #expect(db.isOk && numbers == [1, 3])
+    if case let .ok(db) = db { db.close() }
+}
+
 @Test
 func myNamesWithANulAreNotSent() {
     let (client, server) = connections.WireStream.memoryPair()
@@ -243,6 +275,35 @@ func myViolationsWithoutTheirNames() {
     }
     let check = myViolation(4025, "CONSTRAINT `t.n` failed for `t`")
     #expect(check.sort == .check && check.name == .some("t.n") && check.table.isNone)
+}
+
+/// A transaction that the program began itself is a mistake for a pool. Without autocommit every
+/// statement leaves one open.
+@Test
+func myOpenTransactionHasItsReason() {
+    let config = MySqlConfig.connect(host: "db", port: 3306, user: "u", password: "", database: "")
+    let pool = MySqlServer(config: config)
+    for (status, reason, depth) in [(3, "a transaction", 1), (1, "a transaction (autocommit is off in this session)", 0)] {
+        let (found, commands) = onReplies([myOk(myIdle)]) { db in
+            db.wire.state.keep(status)
+            let isRight = match pool.readiness(db) { case let .leftOpen(what) => what == reason case _ => false }
+            var inside = -1
+            let result = db.pinned { held in
+                inside = held.transactionDepth()
+                return .ok(1)
+            }
+            return (isRight, inside, result.isOk)
+        }
+        #expect(found == (true, depth, depth == 0))
+        // Only the first kind is undone after the block, and the call says so. The program ends the other.
+        #expect(commands == if depth == 1 { [myCommand(COM_QUERY, "ROLLBACK"), [COM_QUIT]] } else { [[COM_QUIT]] })
+    }
+}
+
+/// A `FLOAT` has the shortest decimal that means it, which can need all 9 digits.
+@Test(arguments: [("446fce42", 103.217316), ("8ba3e147", 115527.086), ("bbba2d41", 10.8580885), ("0000c03f", 1.5), ("01000000", 1e-45)])
+func myFloatHasItsShortestForm(_ hex: String, _ want: Float64) {
+    #expect(binaryValue(myColumn(MYSQL_TYPE_FLOAT), myRaw(hex)) == .ok([.float(want), .int(77)]))
 }
 
 @Test
