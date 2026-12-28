@@ -824,6 +824,50 @@ fn a_build_on_a_terminal_colours_its_warnings() {
     assert!(!piped.contains('\u{1b}'), "{piped:?}");
 }
 
+/// The warnings of a finished suite are kept for the next run. That run shows
+/// them in its own colour, whatever the run that compiled the suite printed to.
+#[cfg(unix)]
+#[test]
+fn a_finished_test_suite_colours_its_warnings_for_each_run() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    // A suite without a test is checked and kept, and nothing links.
+    write_sample_package(
+        root,
+        "main.finch",
+        "import process\nfunc main() {\n    let name = \"May notes\"\n    let _ = process.run(f\"echo {name}\")\n}\n",
+    );
+    let test = || {
+        let mut command = Command::new(finch_bin());
+        command
+            .args(["test", "--verbose"])
+            .current_dir(root)
+            .env("TERM", "xterm-256color")
+            .env_remove("NO_COLOR");
+        command
+    };
+    let plain_warning = "warning[W0001]: interpolation can change the command's arguments\n";
+    let piped = || {
+        let output = test().output().expect("spawn finch CLI");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+
+    let compiled = piped();
+    assert!(compiled.contains("   Compiling "), "{compiled}");
+    assert!(compiled.contains(plain_warning), "{compiled}");
+
+    let coloured = stderr_of_a_terminal(&mut test());
+    assert!(coloured.contains("       Fresh "), "{coloured:?}");
+    assert!(coloured.contains("W0001"), "{coloured:?}");
+    assert!(coloured.contains('\u{1b}'), "{coloured:?}");
+    assert!(!coloured.contains(plain_warning), "{coloured:?}");
+
+    let again = piped();
+    assert!(again.contains("       Fresh "), "{again}");
+    assert!(again.contains(plain_warning), "{again}");
+    assert!(!again.contains('\u{1b}'), "{again:?}");
+}
+
 fn write_sample_package(root: &Path, file: &str, contents: &str) {
     fs::create_dir(root.join("src")).expect("src");
     fs::write(
