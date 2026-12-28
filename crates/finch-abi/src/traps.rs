@@ -133,11 +133,12 @@ mod tests {
     /// The rows of the two registries name exactly the seventeen functions of
     /// the list that they replace.
     #[test]
-    fn seventeen_runtime_functions_name_their_caller() {
+    fn only_these_runtime_functions_name_their_caller() {
         let mut expected = [
             "rt_array_get",
             "rt_array_set",
             "rt_semaphore_new",
+            "rt_semaphore_release",
             "rt_mutex_lock",
             "rt_mutex_lock_multi",
             "rt_atomic_add",
