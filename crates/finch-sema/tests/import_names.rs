@@ -152,8 +152,7 @@ fn a_compiled_library_follows_the_same_rule() {
     input.external_modules.push(ExternalModuleSummary {
         package_name: "kit".into(),
         module_name: "kit.pages".into(),
-        is_rust_binding: false,
-        rust_abi: None,
+        origin: finch_sema::ExternalOrigin::Declared,
         types: Vec::new(),
         traits: Vec::new(),
         functions: Vec::new(),
