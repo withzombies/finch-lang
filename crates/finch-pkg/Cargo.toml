@@ -30,6 +30,7 @@ finch-project.workspace = true
 finchc = { path = "../finchc" }
 finch-fmt = { path = "../finch-fmt" }
 finch-lint.workspace = true
+finch-mutate.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

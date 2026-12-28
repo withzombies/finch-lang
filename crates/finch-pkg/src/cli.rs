@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use crate::edit::{AddArgs, UpdateArgs};
 use crate::fetch::Pick;
 use crate::scaffold::TemplateKind;
+use crate::test_runner::mutate::{self, args::MutateArgs};
 
 /// Parsed top-level `finch` subcommand.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +21,7 @@ pub enum Command {
     Run(RunArgs),
     Interpret(finchc::interpret::InterpretArgs),
     Test(TestArgs),
+    Mutate(MutateArgs),
     Doctest(DoctestArgs),
     Fmt(FmtArgs),
     Lint(LintArgs),
@@ -283,6 +285,7 @@ where
             Command::Interpret,
         ),
         "test" => finish("test", parse_test(rest), Command::Test),
+        "mutate" => finish("mutate", mutate::args::parse(rest), Command::Mutate),
         "doctest" => finish("doctest", DoctestArgs::parse(rest), Command::Doctest),
         "fmt" => finish("fmt", parse_fmt(rest), Command::Fmt),
         "lint" => finish("lint", parse_lint(rest), Command::Lint),
@@ -310,6 +313,7 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("build") => "Usage: finch build [-p <pkg>] [--workspace] [--bin <name>] [--bins] [--lib] [--release] [--target <name>] [--offline] [--manifest-path <path>] [-v|--verbose]\n\nCompile shared Finch libraries (`deps/lib<pkg>.a` + `.meta`) and executables (`target/{debug,release}/<bin>`).\n".to_string(),
         Some("run") => "Usage: finch run [-p <pkg>] [--bin <name>] [--release] [--target <name>] [--offline] [--manifest-path <path>] [-- <args...>]\n\nBuild and execute a Finch binary target.\n".to_string(),
         Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--target <name>] [--lib] [--test <name>] [--jobs <count>] [--repeat <count>] [--tries <count>] [--seed <number>] [--deny-skips] [--release] [--offline] [--manifest-path <path>] [-v|--verbose] [names...]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites. Give parts of names, such as `parses` or `rows[2]`, to run only those tests. A suite that did not change since the last run is not compiled again, and -v names it.\n\nEach test case runs in a process of its own, with a temporary folder of its own and a limit of 60 seconds unless it names another one. Up to one case for each core runs at a time, or as many as --jobs says. With --repeat each case runs that often and fails if one run does. A test that takes a `testing.Draw` runs 1,000 times with other values. They are the same in each run, unless --seed names another number, and --tries makes more or fewer tries. A test that skips itself with `testing.skip` counts as a success unless you pass --deny-skips.\n".to_string(),
+        Some("mutate") => mutate::args::help(),
         Some("interpret") => finchc::interpret::help("finch"),
         Some("doctest") => finchc::doctest::command::help("finch"),
         Some("fmt") => "Usage: finch fmt [--check] [-v] [-p <pkg>] [--workspace] [--manifest-path <path>] [paths...]\n\nFormat Finch files in place. Explicit file or directory paths override package discovery.\n  --check        Print a unified diff and exit 1 if any file would change. Writes nothing.\n  -v, --verbose  List the files formatted in place\n".to_string(),
@@ -334,6 +338,7 @@ pub fn render_help(topic: Option<&str>) -> String {
             "  interpret  Run verified MIR or compare optimizations\n",
             "  run      Build and execute a binary target\n",
             "  test     Run scoped unit and integration `@Test` suites\n",
+            "  mutate   Change the code and tell what no test notices\n",
             "  doctest  Verify (and optionally `--run`) Markdown ` ```finch ` doctests\n",
             "  fmt      Format `.finch` source files (`--check` for CI diffs)\n",
             "  lint     Run static lint checks (`--deny-warnings` for CI gates)\n",

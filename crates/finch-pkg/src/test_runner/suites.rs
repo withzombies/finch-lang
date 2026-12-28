@@ -7,17 +7,18 @@ use std::sync::{Mutex, PoisonError};
 use std::{fs, thread};
 
 use finch_diagnostics::ColorMode;
+use finch_mutate::{Change, Dropped, Scope, check_changed};
 use finch_sema::hir::is_selected;
-use finch_sema::{ImportGraph, PackageInput, SemaOutput};
+use finch_sema::{ImportGraph, PackageInput, SemaConfig, SemaOutput};
 use finchc::DriverError;
 use finchc::backend::Product as BackendProduct;
-use finchc::driver::render_warnings;
+use finchc::driver::{render_warnings, require_ok};
 use finchc::live::ScopedDir;
 use finchc::testing::TestCase;
 use serde::{Deserialize, Serialize};
 
 use super::Suite;
-use crate::linker::fingerprint;
+use crate::linker::fingerprint::{self, Mutants};
 use crate::linker::program::{Compiled, Plan, Programs, Progress};
 use crate::linker::{
     BuildConfig, BuildError, ResolvedRustBinding, assemble_binary_package_input,
@@ -41,6 +42,7 @@ struct SuitePlan {
     selected: Option<Product>,
     graph: ImportGraph,
     is_integration: bool,
+    package: String,
     /// Names the suite after `Running`, and in the list of failures.
     label: String,
     /// Names it after `Compiling`.
@@ -67,11 +69,13 @@ pub(super) struct About {
     pub(super) hash_seed: Option<u64>,
     /// Each run shows them, also one that compiles nothing.
     warnings: Warnings,
+    /// What the program holds of itself, in the order of the numbers.
+    pub(super) changes: Vec<Change>,
 }
 
 /// The warnings of a suite as text. The next run may print to a pipe instead of
 /// a terminal, so both forms are kept.
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Warnings {
     plain: String,
     ansi: String,
@@ -98,6 +102,7 @@ pub(super) struct Suites<'a> {
     ws: &'a Workspace,
     config: &'a BuildConfig,
     name_filters: &'a [String],
+    mutants: Option<&'a Mutants>,
     jobs: usize,
     rust_cache: BTreeMap<String, ResolvedRustBinding>,
     programs: Programs<'a>,
@@ -119,11 +124,18 @@ impl<'a> Suites<'a> {
             ws,
             config,
             name_filters,
+            mutants: None,
             jobs: jobs.unwrap_or_else(cores).min(MOST_BUILDS),
             rust_cache: BTreeMap::new(),
             folder: ScopedDir::create_in(programs.deps_dir(), ".finch-test-")?,
             programs,
         })
+    }
+
+    /// Put changes of the package into its test programs.
+    pub(super) fn with_mutants(mut self, mutants: &'a Mutants) -> Self {
+        self.mutants = Some(mutants);
+        self
     }
 
     /// Build all suites of `pkg`. What this prints is the same for any number
@@ -207,11 +219,16 @@ impl<'a> Suites<'a> {
                 assemble_integration_test_input(ws, pkg, test, cache)?,
             ),
         };
+        let executable = match self.mutants {
+            Some(_) => format!("{executable}--mutants"),
+            None => executable,
+        };
         let product = |executable: String, name_filters| {
             let suite = fingerprint::Suite {
                 name: &executable,
                 graph,
                 name_filters,
+                mutants: self.mutants,
             };
             let source_key = fingerprint::compute(
                 pkg,
@@ -234,6 +251,7 @@ impl<'a> Suites<'a> {
             names => Some(product(format!("{executable}--selected"), names)?),
         };
         Ok(SuitePlan {
+            package: name.clone(),
             label: format!("{described} ({name})"),
             described: format!("{name} ({described})"),
             graph,
@@ -307,8 +325,21 @@ impl<'a> Suites<'a> {
     /// Check every test of the suite, then generate code for the selected ones.
     fn compile(&self, plan: &SuitePlan, say: &dyn Fn(&str)) -> Result<Compiled<About>, BuildError> {
         let target = self.ws.target;
-        let mut sema = run_sema_checked(&plan.input, target, plan.graph)?;
-        let warnings = Warnings::new(&sema);
+        let (mut sema, changes) = match self.mutants {
+            Some(mutants) => {
+                let (sema, changes, _) = self.change(plan, mutants)?;
+                (sema, changes)
+            }
+            None => (
+                run_sema_checked(&plan.input, target, plan.graph)?,
+                Vec::new(),
+            ),
+        };
+        // A change can be worth a warning, and nobody wrote it.
+        let warnings = match self.mutants {
+            Some(_) => Warnings::default(),
+            None => Warnings::new(&sema),
+        };
         say(warnings.text(self.config.color));
         if plan.is_integration {
             test_support::refuse_tests(&sema)?;
@@ -318,7 +349,11 @@ impl<'a> Suites<'a> {
         let object = if tests.is_empty() {
             None
         } else {
-            let program = BackendProduct::Tests.lower(sema, target, self.config.release)?;
+            let release = self.config.release;
+            let program = match self.mutants {
+                Some(_) => BackendProduct::lower_changed_tests(sema, target, release)?,
+                None => BackendProduct::Tests.lower(sema, target, release)?,
+            };
             Some(program.emit()?)
         };
         let hash_seed = object.as_ref().and_then(|object| object.hash_seed);
@@ -328,8 +363,44 @@ impl<'a> Suites<'a> {
                 tests,
                 hash_seed,
                 warnings,
+                changes,
             },
         })
+    }
+
+    /// Check a suite with all changes of its package.
+    fn change(
+        &self,
+        plan: &SuitePlan,
+        mutants: &Mutants,
+    ) -> Result<(SemaOutput, Vec<Change>, Vec<Dropped>), BuildError> {
+        let config = SemaConfig {
+            target: self.ws.target,
+        };
+        let scope = Scope {
+            package: plan.package.clone(),
+            within: mutants.within.clone(),
+        };
+        let changed = check_changed(&plan.input, config, plan.graph, &scope, &mutants.selection);
+        Ok((require_ok(changed.sema)?, changed.changes, changed.dropped))
+    }
+
+    /// The changes that the suites of `pkg` would hold, and those that are no
+    /// program. Nothing is built.
+    pub(super) fn list(
+        &mut self,
+        pkg: &PackageInfo,
+        suites: &[Suite<'_>],
+        mutants: &Mutants,
+    ) -> Result<(Vec<Change>, Vec<Dropped>), BuildError> {
+        let (mut changes, mut dropped) = (Vec::new(), Vec::new());
+        for suite in suites {
+            let plan = self.plan(pkg, suite)?;
+            let (_, more, refused) = self.change(&plan, mutants)?;
+            changes.extend(more);
+            dropped.extend(refused);
+        }
+        Ok((changes, dropped))
     }
 
     /// Give this command its own name for the program. Another command can

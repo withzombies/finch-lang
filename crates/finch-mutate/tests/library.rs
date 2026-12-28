@@ -1,8 +1,9 @@
 //! Every change that the catalog offers in the whole library is a Finch program:
 //! it passes the type checker and the checks after it, and its MIR verifies.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -23,7 +24,7 @@ fn modules() -> Vec<PathBuf> {
 }
 
 /// The changes of one module, and the forms that were no program.
-fn check(module: &PathBuf) -> (usize, Vec<String>) {
+fn check(module: &Path) -> (usize, Vec<String>) {
     let name = module.file_name().unwrap().to_str().unwrap();
     let input = load_directory_input(module, name).unwrap();
     let selection = Selection::of(Kind::all());

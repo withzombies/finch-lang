@@ -3,6 +3,7 @@
 //! filter can never hide an error in a test that it leaves out. A suite that did
 //! not change since the last command is not compiled again.
 
+pub mod mutate;
 mod suites;
 
 use finch_diagnostics::{DiagnosticBag, FileId};
@@ -40,6 +41,25 @@ pub fn run_workspace_tests(
     options: &TestRunOptions,
     config: &BuildConfig,
 ) -> Result<bool, BuildError> {
+    let packages = find_suites(ws, selected_packages, options)?;
+    let folder = ScopedDir::create()?;
+    let mut builds = Suites::new(ws, config, &options.name_filters, options.run.jobs)?;
+    let mut total = Tally::default();
+    for (pkg, suites) in packages {
+        for suite in builds.build(pkg, &suites)? {
+            total.append(run(&suite, &folder, &options.run)?);
+        }
+    }
+    print!("{}", total.repeated());
+    Ok(total.is_ok(options.run.deny_skips))
+}
+
+/// The suites of all `selected_packages` that the options ask for.
+fn find_suites<'a>(
+    ws: &'a Workspace,
+    selected_packages: &[String],
+    options: &TestRunOptions,
+) -> Result<Vec<(&'a PackageInfo, Vec<Suite<'a>>)>, BuildError> {
     let mut packages = Vec::new();
     for name in selected_packages {
         let pkg = ws.package(name)?;
@@ -62,17 +82,7 @@ pub fn run_workspace_tests(
             available,
         }));
     }
-
-    let folder = ScopedDir::create()?;
-    let mut builds = Suites::new(ws, config, &options.name_filters, options.run.jobs)?;
-    let mut total = Tally::default();
-    for (pkg, suites) in packages {
-        for suite in builds.build(pkg, &suites)? {
-            total.append(run(&suite, &folder, &options.run)?);
-        }
-    }
-    print!("{}", total.repeated());
-    Ok(total.is_ok(options.run.deny_skips))
+    Ok(packages)
 }
 
 fn select_suites<'a>(

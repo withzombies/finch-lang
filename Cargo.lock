@@ -749,6 +749,7 @@ dependencies = [
  "finch-diagnostics",
  "finch-fmt",
  "finch-lint",
+ "finch-mutate",
  "finch-project",
  "finch-sema",
  "finch-syntax",

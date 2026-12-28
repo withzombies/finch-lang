@@ -2,10 +2,11 @@
 //! Reopening a file here can cache old machine code under the key for a new edit.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use finch_abi::{ABI_VERSION, SupportedTarget};
 use finch_codegen::LinkOptions;
+use finch_mutate::Selection;
 use finch_sema::{ImportGraph, PackageInput};
 use finchc::DriverError;
 
@@ -28,6 +29,15 @@ pub(crate) struct Suite<'a> {
     pub(crate) graph: ImportGraph,
     /// A test that no name selects is not in the program.
     pub(crate) name_filters: &'a [String],
+    pub(crate) mutants: Option<&'a Mutants>,
+}
+
+/// Which changes of itself a test program holds.
+#[derive(Debug, Clone)]
+pub(crate) struct Mutants {
+    pub(crate) selection: Selection,
+    /// Only the code in this file or folder changes.
+    pub(crate) within: Option<PathBuf>,
 }
 
 impl Product<'_> {
@@ -83,6 +93,15 @@ pub(crate) fn compute(
             hash.update_u64(suite.name_filters.len() as u64);
             for part in suite.name_filters {
                 hash.update_str(part);
+            }
+            if let Some(mutants) = suite.mutants {
+                hash.update_str("mutants");
+                hash.update_u64(mutants.selection.iter().count() as u64);
+                for kind in mutants.selection.iter() {
+                    hash.update_str(kind.name());
+                }
+                let within = mutants.within.as_deref().unwrap_or(Path::new(""));
+                hash.update_bytes(within.as_os_str().as_encoded_bytes());
             }
         }
     }

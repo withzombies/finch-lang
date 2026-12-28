@@ -1,4 +1,5 @@
 //! Each kind with the places that it changes and those that it leaves alone.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod support;
 

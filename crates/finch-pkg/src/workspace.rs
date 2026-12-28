@@ -2,6 +2,8 @@
 //! layout resolution (`src/lib.finch`, `src/main.finch`, `src/bin/*.finch`,
 //! `tests/*.finch`), diamond deduplication, cycle detection, and topological sorting.
 
+mod folder;
+
 use core::fmt;
 use std::collections::BTreeMap;
 use std::fs;
