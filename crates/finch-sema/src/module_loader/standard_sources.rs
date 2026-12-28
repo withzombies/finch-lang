@@ -606,6 +606,7 @@ standard_modules! {
         "websocket/accept",
         "websocket/frames",
         "websocket/frames_tests",
+        "websocket/refused_tests",
         "websocket/connection_tests",
         "websocket/accept_tests",
         "websocket/slow_tests",

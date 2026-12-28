@@ -1,0 +1,176 @@
+// What a peer may not send, checked with the exact error. The rules are those of RFC 6455 section 5,
+// and the lists of codes and sizes are those of https://github.com/crossbario/autobahn-testsuite
+// (cases 2, 3, 4, 5 and 7).
+
+import encoding
+
+func hexFrame(_ hex: String, fromClient: Bool = false, limit: Int = 1024, fragmented: Bool = false) -> Result<Frame, WebSocketError> {
+    let (client, peer) = io.MemoryDuplexTransport.pair()
+    _ = peer.writeAll(encoding.decodeHex(hex.replacing(" ", with: "")).unwrapOr([]))
+    peer.close()
+    return client.use { stream in
+        FrameInput(wire: stream, pending: [], fromClient: fromClient).next(limit, fragmented: fragmented)
+    }
+}
+
+/// The first two bytes of a frame, from a server and from a client.
+@Test
+func eachBitOfAFrameIsChecked() {
+    for first in 0..<256 {
+        let (isLast, extra, code) = (first >= 128, (first / 16) % 8, first % 16)
+        let want: WebSocketError? = if extra != 0 { .some(.protocolError("unexpected extension bits")) }
+        else if ![0, 1, 2, 8, 9, 10].contains(code) { .some(.protocolError("unknown opcode")) }
+        else if code >= 8 && !isLast { .some(.protocolError("invalid control frame")) }
+        else if code == 0 { .some(.protocolError("invalid continuation sequence")) }
+        else { nil }
+        #expect(readFrame([UInt8(first), 0]).err() == want)
+        // After the first part of a message, only the next part may come, and control frames.
+        let later: WebSocketError? = if code == 0 && extra == 0 {
+            nil
+        } else if want.isNone && code < 8 {
+            .some(.protocolError("invalid continuation sequence"))
+        } else {
+            want
+        }
+        #expect(readFrame([UInt8(first), 0], fragmented: true).err() == later)
+    }
+}
+
+/// A client masks every frame and a server none.
+// https://www.rfc-editor.org/rfc/rfc6455#section-5.1
+@Test
+func onlyAClientMasks() {
+    #expect(hexFrame("8185 37fa213d 7f9f4d5158", fromClient: true).map { frame in frame.data } == .ok("Hello".utf8.toArray()))
+    #expect(hexFrame("8105 48656c6c6f").map { frame in frame.data } == .ok("Hello".utf8.toArray()))
+    #expect(hexFrame("8105 48656c6c6f", fromClient: true).err() == .some(.protocolError("unmasked frame from client")))
+    #expect(hexFrame("8185 37fa213d 7f9f4d5158").err() == .some(.protocolError("masked frame from server")))
+    // The mask is there also for an empty frame, and all zeros are a mask.
+    #expect(hexFrame("8980", fromClient: true).err() == .some(.transport(.closed)))
+    #expect(hexFrame("8980 00000000", fromClient: true).map { frame in frame.data } == .ok([]))
+    #expect(hexFrame("8900", fromClient: true).err() == .some(.protocolError("unmasked frame from client")))
+}
+
+/// Each size has one form, the shortest.
+// https://www.rfc-editor.org/rfc/rfc6455#section-5.2
+@Test(arguments: [
+    ("827e 0000", .protocolError("invalid 16-bit length")), ("827e 007d", .protocolError("invalid 16-bit length")), ("827e 0401", .tooLarge), ("827e ffff", .tooLarge),
+    ("827f 0000000000000000", .protocolError("invalid 64-bit length")), ("827f 000000000000ffff", .protocolError("invalid 64-bit length")),
+    ("827f 0000000000010000", .tooLarge), ("827f 7fffffffffffffff", .tooLarge),
+    ("827f 8000000000000000", .protocolError("invalid 64-bit length")), ("827f ffffffffffffffff", .protocolError("invalid 64-bit length")),
+    // A control frame has only the short form.
+    ("897e 007e", .protocolError("invalid control frame")), ("8a7f 0000000000010000", .protocolError("invalid control frame")), ("887e 0002", .protocolError("invalid control frame")),
+    // The peer leaves in the middle.
+    ("", .transport(.closed)), ("82", .transport(.closed)), ("827e", .transport(.closed)), ("827e 01", .transport(.closed)), ("827f 00000000000100", .transport(.closed)), ("8202 61", .transport(.closed)),
+])
+func aFrameSaysItsSize(_ hex: String, _ want: WebSocketError) { #expect(hexFrame(hex).err() == .some(want)) }
+
+@Test
+func aMessageHasALimit() {
+    let whole = "827e 0400" + "61".repeating(1024)
+    #expect(hexFrame(whole).map { frame in frame.data.count } == .ok(1024))
+    #expect(hexFrame(whole, limit: 1023).err() == .some(.tooLarge))
+    #expect(hexFrame("8200", limit: 0).isOk && hexFrame("8201 61", limit: 0).err() == .some(.tooLarge))
+}
+
+/// The codes that a peer may send. The others are kept for reports inside a program, or not given out.
+// https://www.iana.org/assignments/websocket/websocket.xhtml#close-code-number
+@Test
+func aCloseHasACodeThatIsGivenOut() {
+    let codes = [0, 1, 999, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014, 1015, 1016, 1100, 1999, 2000, 2999, 3000, 3999, 4000, 4999, 5000, 65535]
+    let fromServer = codes.filter { code in closeMessage([UInt8(code / 256), UInt8(code % 256)]).isOk }
+    #expect(fromServer == [1000, 1001, 1002, 1003, 1007, 1008, 1009, 1011, 1012, 1013, 1014, 3000, 3999, 4000, 4999])
+    let fromClient = codes.filter { code in closeMessage([UInt8(code / 256), UInt8(code % 256)], fromClient: true).isOk }
+    #expect(fromClient == [1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014, 3000, 3999, 4000, 4999])
+    #expect(codes.filter { code in closePayload(code, "").isOk } == fromClient)
+    #expect(closeMessage([3]).err() == .some(.protocolError("invalid closing status")))
+    #expect(closeMessage([3, 237]).err() == .some(.protocolError("invalid closing status")))
+    // The reason is text, and cannot end inside a character.
+    #expect(closeMessage([3, 232, 0xe2, 0x82]).err() == .some(.invalidUtf8) && closeMessage([3, 232, 0xed, 0xa0, 0x80]).err() == .some(.invalidUtf8))
+}
+
+/// The answer of a server that a client refuses.
+// https://www.rfc-editor.org/rfc/rfc6455#section-4.1
+@Test(arguments: [
+    ([], "missing WebSocket upgrade"), ([("Upgrade", "h2c")], "missing WebSocket upgrade"), ([("Upgrade", "websocket"), ("Upgrade", "websocket")], "missing WebSocket upgrade"),
+    ([("Upgrade", "websocket, h2c")], "missing WebSocket upgrade"), ([("Upgrade", "websocket")], "unexpected Sec-WebSocket-Accept"),
+    ([("Upgrade", "websocket"), ("Sec-WebSocket-Accept", "KEY=")], "unexpected Sec-WebSocket-Accept"),
+    ([("Upgrade", "websocket"), ("Sec-WebSocket-Accept", "key="), ("Sec-WebSocket-Extensions", "")], "unsolicited WebSocket extensions"),
+    ([("Upgrade", "websocket"), ("Sec-WebSocket-Accept", "key="), ("Sec-WebSocket-Protocol", "b")], "server selected an unoffered or ambiguous subprotocol"),
+    ([("Upgrade", "websocket"), ("Sec-WebSocket-Accept", "key="), ("Sec-WebSocket-Protocol", "a, a")], "server selected an unoffered or ambiguous subprotocol"),
+    ([("Upgrade", "websocket"), ("Sec-WebSocket-Accept", "key="), ("Sec-WebSocket-Protocol", "")], "server selected an unoffered or ambiguous subprotocol"),
+])
+func aClientChecksTheUpgrade(_ headers: [(String, String)], _ want: String) {
+    #expect(checkUpgrade(http.Headers.of(headers), "key=", ["a"]) == .err(.handshake(want)))
+}
+
+/// The request of a client that a server refuses, each with one header changed.
+// https://www.rfc-editor.org/rfc/rfc6455#section-4.2.1
+@Test(arguments: [
+    ("Host", "", 101), ("Connection", "upgrade", 101), ("Upgrade", "h2c, WebSocket", 101), ("Origin", "https://BIRDS.test", 101), ("Origin", "http://birds.test", 101),
+    ("Upgrade", "", 426), ("Upgrade", "websocket/13", 426), ("Upgrade", "web socket", 426), ("Connection", "close", 400), ("Connection", "", 400),
+    ("Sec-WebSocket-Version", "", 426), ("Sec-WebSocket-Version", "8", 426), ("Sec-WebSocket-Version", "013", 426), ("Sec-WebSocket-Version", "13, 8", 426),
+    ("Sec-WebSocket-Key", "", 400), ("Sec-WebSocket-Key", "AAAA", 400), ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ", 400), ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZWU=", 400),
+    ("Sec-WebSocket-Key", "dGhlIHNhbXBs*SBub25jZQ==", 400), ("Sec-WebSocket-Protocol", "a, a", 400), ("Sec-WebSocket-Protocol", "a b", 400), ("Sec-WebSocket-Protocol", ",", 101),
+    ("Origin", "null", 403), ("Origin", "", 403), ("Origin", "birds.test", 403), ("Origin", "https://birds.test.other", 403), ("Origin", "https://birds.test:444", 403),
+    ("Origin", "https://birds.test/", 403), ("Origin", "https://other@birds.test", 403),
+])
+func aServerChecksTheRequest(_ name: String, _ value: String, _ want: Int) {
+    let good = http.Request.get("/live")
+        .withHeader("Host", "birds.test")
+        .withHeader("Upgrade", "websocket")
+        .withHeader("Connection", "Upgrade")
+        .withHeader("Sec-WebSocket-Version", "13")
+        .withHeader("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+    let answer = checkOpening(good.withHeader(name, value), AcceptOptions())
+    #expect((answer.err().map { response in response.status } ?? 101) == want)
+}
+
+@Test
+func aServerTakesEachHeaderOnce() {
+    let good = http.Request.get("/live")
+        .withHeader("Host", "birds.test")
+        .withHeader("Upgrade", "websocket")
+        .withHeader("Connection", "Upgrade")
+        .withHeader("Sec-WebSocket-Version", "13")
+        .withHeader("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .withHeader("Origin", "https://birds.test")
+    let status = { (request: http.Request) -> Int in checkOpening(request, AcceptOptions()).err().map { response in response.status } ?? 101 }
+    #expect(status(good) == 101)
+    for (name, value, want) in [("Host", "birds.test", 400), ("Sec-WebSocket-Version", "13", 426), ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==", 400), ("Origin", "https://birds.test", 403)] {
+        #expect(status(good.addingHeader(name, value)) == want)
+    }
+    #expect(status(good.copy(method: .post)) == 400)
+    let headers = checkOpening(good.withHeader("Sec-WebSocket-Version", "8"), AcceptOptions()).err().map { response in response.headers.getAll("sec-websocket-version") }
+    #expect(headers == .some(["13"]))
+}
+
+@Test
+func everyErrorHasItsText() {
+    let texts: [(WebSocketError, String)] = [
+        (.invalidRequest("x"), "invalid websocket request: x"), (.handshake("x"), "websocket handshake failed: x"), (.transport(.other("x")), "websocket transport error: x"),
+        (.tls("x"), "websocket TLS error: x"), (.timeout, "websocket handshake timed out"), (.protocolError("x"), "websocket protocol error: x"),
+        (.invalidUtf8, "websocket text is not valid UTF-8"), (.tooLarge, "websocket message is too large"), (.closed, "websocket is closed"), (.randomSource, "no secure random bytes available"),
+    ]
+    for (error, text) in texts { #expect(error.description() == text) }
+}
+
+/// What a program cannot send, and what is still possible after a request to close.
+@Test
+func aSenderKeepsTheRules() {
+    let route = { (r: http.RoutedRequest) -> http.UpgradeReply in
+        accept(r.request, options: AcceptOptions(maxMessageBytes: 5, pingInterval: nil)) { channel in
+            let line = channel.sender()?
+            #expect(line.send("sixsix") == .err(.tooLarge) && line.send(bytes: fixture(6)) == .err(.tooLarge) && channel.send("sixsix") == .err(.tooLarge))
+            #expect(channel.ping(fixture(126)) == .err(.tooLarge) && channel.ping(fixture(125)).isOk)
+            #expect(line.requestClose(code: 1005).isErr && line.requestClose(reason: "a".repeating(124)).isErr)
+            #expect(line.requestClose(code: 4000, reason: "done").isOk && line.requestClose(code: 4001).isOk)
+            #expect(line.send("a") == .err(.closed) && channel.ping() == .err(.closed) && !line.isClosed())
+            #expect(channel.receive() == .ok(.closed(.some(4000), "done")))
+            #expect(line.isClosed() && line.send("a") == .err(.closed) && channel.receive() == .err(.closed) && channel.sender().isErr)
+            #expect(line.requestClose().isOk && channel.close().isOk)
+            return .ok(())
+        }
+    }
+    let passed = withServer(route) { port, _ in dial(port) { channel in channel.receive() } }
+    #expect(passed == .some(.ok(.closed(.some(4000), "done"))))
+}
