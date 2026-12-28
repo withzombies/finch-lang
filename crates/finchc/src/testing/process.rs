@@ -7,8 +7,11 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use finch_abi::changes::ChangeRun;
 use finch_abi::draws::Plan;
-use finch_abi::symbols::{TEST_CASE_INDEX_ENV, TEST_CASE_PROGRESS_ENV, TEST_DRAWS_ENV};
+use finch_abi::symbols::{
+    TEST_CASE_INDEX_ENV, TEST_CASE_PROGRESS_ENV, TEST_CHANGE_ENV, TEST_DRAWS_ENV,
+};
 use finch_abi::test_case::limit_text;
 
 use super::outcome::{Outcome, Tried};
@@ -21,6 +24,14 @@ pub(super) struct Case<'a> {
     pub index: usize,
     /// The folder of the whole run.
     pub folder: &'a Path,
+}
+
+/// What a run of a case does besides the case.
+#[derive(Clone, Copy)]
+enum Orders<'a> {
+    Once,
+    Tries(&'a Plan),
+    Change(ChangeRun),
 }
 
 /// What a process of a case left behind.
@@ -45,12 +56,23 @@ impl Case<'_> {
     /// Run the case once. Its files are gone afterwards. A case that cannot even
     /// start has failed.
     pub(super) fn run(self, limit_ms: u64) -> Ended {
-        self.start(limit_ms, Duration::from_millis(limit_ms), None, None)
+        self.start(
+            limit_ms,
+            Duration::from_millis(limit_ms),
+            Orders::Once,
+            None,
+        )
     }
 
     /// Make the tries of `plan`, which take no longer than `time`.
     pub(super) fn run_tries(self, plan: &Plan, time: Duration, place: Option<Place>) -> Ended {
-        self.start(plan.limit_ms, time, Some(plan), place)
+        self.start(plan.limit_ms, time, Orders::Tries(plan), place)
+    }
+
+    /// Run a program that holds changes of itself. A test that draws values makes
+    /// all of its tries in this one process.
+    pub(super) fn run_changed(self, change: ChangeRun, limit_ms: u64, time: Duration) -> Ended {
+        self.start(limit_ms, time, Orders::Change(change), None)
     }
 
     /// `limit_ms` is only for the message.
@@ -58,11 +80,11 @@ impl Case<'_> {
         self,
         limit_ms: u64,
         time: Duration,
-        plan: Option<&Plan>,
+        orders: Orders<'_>,
         place: Option<Place>,
     ) -> Ended {
         let files = CaseFiles::new(self.folder);
-        let ended = files.run(self, limit_ms, time, plan, place);
+        let ended = files.run(self, limit_ms, time, orders, place);
         ended.unwrap_or_else(|error| Ended {
             outcome: Outcome::Failed(vec![format!("could not run the test: {error}")]),
             output: String::new(),
@@ -99,7 +121,7 @@ impl CaseFiles {
         case: Case<'_>,
         limit_ms: u64,
         time: Duration,
-        plan: Option<&Plan>,
+        orders: Orders<'_>,
         place: Option<Place>,
     ) -> io::Result<Ended> {
         fs::create_dir(&self.temporary)?;
@@ -111,9 +133,15 @@ impl CaseFiles {
             .create_new(true)
             .open(&self.output)?;
         let mut command = Command::new(case.program);
-        if let Some(plan) = plan {
-            fs::write(&self.plan, plan.to_bytes())?;
-            command.env(TEST_DRAWS_ENV, &self.plan);
+        match orders {
+            Orders::Once => {}
+            Orders::Tries(plan) => {
+                fs::write(&self.plan, plan.to_bytes())?;
+                command.env(TEST_DRAWS_ENV, &self.plan);
+            }
+            Orders::Change(change) => {
+                command.env(TEST_CHANGE_ENV, change.to_text());
+            }
         }
         command
             .env(TEST_CASE_INDEX_ENV, (case.index + 1).to_string())

@@ -2,6 +2,7 @@
 //! so it can never see what another one left behind, and it can crash alone.
 //! A program is linked once for all of its cases.
 
+pub mod changes;
 mod outcome;
 mod process;
 mod queue;
@@ -96,6 +97,10 @@ pub struct CaseReport<'a> {
     pub failed_runs: usize,
 }
 
+fn cores() -> usize {
+    thread::available_parallelism().map_or(1, usize::from)
+}
+
 /// Run `cases`, which can be some of those in `program`, and report them in their order, each as soon as all before it
 /// have ended. The report is the same for any number of jobs.
 pub fn run_cases(
@@ -105,7 +110,6 @@ pub fn run_cases(
     options: &RunOptions,
     report: impl FnMut(CaseReport<'_>) -> io::Result<()>,
 ) -> io::Result<()> {
-    let cores = || thread::available_parallelism().map_or(1, usize::from);
     let jobs = options.jobs.unwrap_or_else(cores);
     let repeat = options.repeat.unwrap_or(1);
     let mut results = Results {
@@ -140,19 +144,23 @@ pub fn run_cases(
                 None => case.run(limits.limit_ms).into(),
             }
         };
-        run_beside(folder.path(), Queue::new(runs), jobs, &mut results, run)?;
+        let queue = Queue::new(runs);
+        run_beside(folder.path(), queue, jobs, run, |index, finished| {
+            results.add(index, finished)
+        })?;
     }
     Ok(())
 }
 
-/// Call `run` for each case in `queue`, up to `jobs` at a time. It gets the jobs
-/// that are free, since one case can use several.
-fn run_beside<R: FnMut(CaseReport<'_>) -> io::Result<()>>(
+/// Call `run` for each case in `queue`, up to `jobs` at a time, and `add` with each
+/// result as it comes. `run` gets the jobs that are free, since one case can use
+/// several.
+fn run_beside<T: Send>(
     folder: &Path,
     queue: Queue,
     jobs: usize,
-    results: &mut Results<'_, R>,
-    run: impl Fn(usize, &Slots) -> Finished + Sync,
+    run: impl Fn(usize, &Slots) -> T + Sync,
+    mut add: impl FnMut(usize, T) -> io::Result<()>,
 ) -> io::Result<()> {
     let workers = jobs.min(queue.len());
     let slots = Slots::new(jobs - workers);
@@ -187,15 +195,16 @@ fn run_beside<R: FnMut(CaseReport<'_>) -> io::Result<()>>(
         if done.is_ok() {
             done = receive
                 .iter()
-                .try_for_each(|(index, finished)| results.add(index, finished));
+                .try_for_each(|(index, result)| add(index, result));
         }
         if done.is_err() {
             // Nobody reads the other results. A worker may be about to start
             // one more case, so ask again until all workers have ended.
             queue().clear();
-            while receive.recv_timeout(Duration::from_millis(10))
-                != Err(RecvTimeoutError::Disconnected)
-            {
+            while !matches!(
+                receive.recv_timeout(Duration::from_millis(10)),
+                Err(RecvTimeoutError::Disconnected)
+            ) {
                 live::stop_cases(folder);
             }
         }

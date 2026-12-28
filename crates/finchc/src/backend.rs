@@ -94,13 +94,36 @@ impl Product {
         target: SupportedTarget,
         release: bool,
     ) -> Result<LoweredProgram, LoweringError> {
+        self.lower_with(sema, target, release, &self.lower_options(release))
+    }
+
+    /// A test program that holds changes of itself. All else is as in the usual
+    /// one, also the order of its dictionaries.
+    pub fn lower_changed_tests(
+        sema: SemaOutput,
+        target: SupportedTarget,
+        release: bool,
+    ) -> Result<LoweredProgram, LoweringError> {
+        let options = LowerOptions {
+            count_rounds: true,
+            ..Self::Tests.lower_options(release)
+        };
+        Self::Tests.lower_with(sema, target, release, &options)
+    }
+
+    fn lower_with(
+        self,
+        sema: SemaOutput,
+        target: SupportedTarget,
+        release: bool,
+        lower: &LowerOptions,
+    ) -> Result<LoweredProgram, LoweringError> {
         let sema = if self == Self::Binary {
             require_entry(sema)?
         } else {
             sema
         };
-        let lower = self.lower_options(release);
-        let mir = match lower_typed_package(&sema.package, &lower) {
+        let mir = match lower_typed_package(&sema.package, lower) {
             Ok(module) => module,
             Err(diagnostics) => {
                 return Err(LoweringError {
