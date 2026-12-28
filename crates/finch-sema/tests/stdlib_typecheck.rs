@@ -513,7 +513,7 @@ func bad(_ m: Mutex<Int>) -> Int {
 
 #[test]
 fn codec_encoder_decoder_record_decoder_contracts() {
-    // Minimal `Tiny` encoder implementing beginRecord, field, endRecord, integer (defaulting string/boolean/null)
+    // A format says itself what it does with every kind of value.
     assert_ok(
         r#"
 class MiniWriter { var out: String }
@@ -527,6 +527,10 @@ impl Encoder for MiniWriter {
     func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> { .ok(()) }
     func endList() -> Result<Void, EncodeError> { .ok(()) }
     func integer(_ value: Int) -> Result<Void, EncodeError> { .ok(()) }
+    func string(_ value: String) -> Result<Void, EncodeError> { .ok(()) }
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> { .ok(()) }
+    func float(_ value: Float64) -> Result<Void, EncodeError> { .ok(()) }
+    func null() -> Result<Void, EncodeError> { .ok(()) }
 }
 struct Port { let raw: Int }
 impl Encode for Port {
@@ -544,9 +548,15 @@ impl Decode for Port {
 "#,
     );
 
-    // Reject `Encoder` impl missing required `integer(_:)`
-    assert_reject(
-        r#"
+    // Every kind of value that is left out is an error of its own.
+    for (omitted, requirement) in [
+        ("integer(_ value: Int)", "integer(_:)"),
+        ("string(_ value: String)", "string(_:)"),
+        ("boolean(_ value: Bool)", "boolean(_:)"),
+        ("float(_ value: Float64)", "float(_:)"),
+        ("null()", "null()"),
+    ] {
+        let writer = r"
 class BadWriter {}
 impl Encoder for BadWriter {
     func beginRecord(_ name: String) -> Result<Void, EncodeError> { .ok(()) }
@@ -555,10 +565,44 @@ impl Encoder for BadWriter {
     func beginList(count: Int) -> Result<Void, EncodeError> { .ok(()) }
     func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> { .ok(()) }
     func endList() -> Result<Void, EncodeError> { .ok(()) }
+    func integer(_ value: Int) -> Result<Void, EncodeError> { .ok(()) }
+    func string(_ value: String) -> Result<Void, EncodeError> { .ok(()) }
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> { .ok(()) }
+    func float(_ value: Float64) -> Result<Void, EncodeError> { .ok(()) }
+    func null() -> Result<Void, EncodeError> { .ok(()) }
 }
-"#,
-        "missing required method `integer(_:)`",
-    );
+";
+        let line = format!("    func {omitted} -> Result<Void, EncodeError> {{ .ok(()) }}\n");
+        assert!(writer.contains(&line));
+        assert_reject(
+            &writer.replace(&line, ""),
+            &format!("missing required method `{requirement}`"),
+        );
+    }
+    for (kind, ok) in [("boolean", "Bool"), ("float", "Float64")] {
+        let reader = r#"
+class BadDec {}
+impl Decoder for BadDec {
+    func record(_ name: String) -> Result<Never, DecodeError> { .err(.invalidValue(name)) }
+    func list() -> Result<Never, DecodeError> { .err(.invalidValue("Array")) }
+    func integer() -> Result<Int, DecodeError> { .ok(0) }
+    func string() -> Result<String, DecodeError> { .ok("") }
+    func boolean() -> Result<Bool, DecodeError> { .ok(false) }
+    func float() -> Result<Float64, DecodeError> { .ok(0.0) }
+    func optional<T: Decode>() -> Result<T?, DecodeError> { .ok(nil) }
+}
+"#;
+        let omitted = format!("    func {kind}() -> Result<{ok}, DecodeError>");
+        let kept: Vec<_> = reader
+            .lines()
+            .filter(|line| !line.starts_with(&omitted))
+            .collect();
+        assert_eq!(kept.len() + 1, reader.lines().count());
+        assert_reject(
+            &kept.join("\n"),
+            &format!("missing required method `{kind}()`"),
+        );
+    }
 
     // Reject `Decode` impl with non-static `decode`
     assert_reject(
@@ -588,6 +632,8 @@ impl Decoder for BadDec {
     func list() -> Result<Never, DecodeError> { .err(.invalidValue("Array")) }
     func integer() -> Result<Int, DecodeError> { .ok(0) }
     func string() -> Result<String, DecodeError> { .ok("") }
+    func boolean() -> Result<Bool, DecodeError> { .ok(false) }
+    func float() -> Result<Float64, DecodeError> { .ok(0.0) }
 }
 "#,
         "missing required method `optional()`",
@@ -602,6 +648,10 @@ impl Encoder for BadWriter {
     func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> { .ok(()) }
     func endRecord() -> Result<Void, EncodeError> { .ok(()) }
     func integer(_ value: Int) -> Result<Void, EncodeError> { .ok(()) }
+    func string(_ value: String) -> Result<Void, EncodeError> { .ok(()) }
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> { .ok(()) }
+    func float(_ value: Float64) -> Result<Void, EncodeError> { .ok(()) }
+    func null() -> Result<Void, EncodeError> { .ok(()) }
 }
 "#,
         "missing required method `beginList(count:)`",
@@ -613,6 +663,8 @@ impl Decoder for BadDec {
     func record(_ name: String) -> Result<Never, DecodeError> { .err(.invalidValue(name)) }
     func integer() -> Result<Int, DecodeError> { .ok(0) }
     func string() -> Result<String, DecodeError> { .ok("") }
+    func boolean() -> Result<Bool, DecodeError> { .ok(false) }
+    func float() -> Result<Float64, DecodeError> { .ok(0.0) }
     func optional<T: Decode>() -> Result<T?, DecodeError> { .ok(nil) }
 }
 "#,

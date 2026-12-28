@@ -192,7 +192,7 @@ func writeFlag<E: Encoder>(_ writer: E) -> Result<Void, EncodeError> {
 }
 
 @Test
-func encoderDefaultsExplainUnsupportedScalars() {
+func anEncoderExplainsWhatItDoesNotSupport() {
     let absent: Int? = nil
     #expect(encodeWithTinyWriter("name").isErr)
     #expect(encodeWithTinyWriter(true).isErr)
@@ -216,6 +216,10 @@ impl Decoder for NumberOnlyReader {
 
     func string() -> Result<String, DecodeError> { .err(.invalidValue("String")) }
 
+    func boolean() -> Result<Bool, DecodeError> { .err(.invalidValue("Bool")) }
+
+    func float() -> Result<Float64, DecodeError> { .err(.invalidValue("Float64")) }
+
     func optional<T: Decode>() -> Result<T?, DecodeError> { .err(.invalidValue("Optional")) }
 }
 
@@ -224,7 +228,7 @@ func readFlag<D: Decoder>(_ reader: D) -> Result<Bool, DecodeError> {
 }
 
 @Test
-func decoderDefaultRejectsUnsupportedBooleans() {
+func aDecoderRefusesWhatItDoesNotSupport() {
     #expect(readFlag(NumberOnlyReader()) == .err(.invalidValue("Bool")))
     #expect(readFlag(MemoryReader(value: .boolean(true))) == .ok(true))
 }

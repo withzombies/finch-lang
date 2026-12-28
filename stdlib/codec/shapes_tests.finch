@@ -31,6 +31,8 @@ impl Decoder for NumberReader {
     func list() -> Result<Never, DecodeError> { .err(.invalidValue("Array")) }
     func integer() -> Result<Int, DecodeError> { .ok(4) }
     func string() -> Result<String, DecodeError> { .err(.invalidValue("String")) }
+    func boolean() -> Result<Bool, DecodeError> { .err(.invalidValue("Bool")) }
+    func float() -> Result<Float64, DecodeError> { .err(.invalidValue("Float64")) }
     func optional<T: Decode>() -> Result<T?, DecodeError> { T.decode(from: self).map { value in .some(value) } }
 }
 

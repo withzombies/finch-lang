@@ -134,6 +134,11 @@ impl Encoder for TinyFormatWriter {
         self.text = self.text + f"{value}"
         return .ok(())
     }
+
+    func string(_ value: String) -> Result<Void, EncodeError> { .err(.failed("encoder does not support String")) }
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> { .err(.failed("encoder does not support Bool")) }
+    func float(_ value: Float64) -> Result<Void, EncodeError> { .err(.failed("encoder does not support Float64")) }
+    func null() -> Result<Void, EncodeError> { .err(.failed("encoder does not support null")) }
 }
 
 class JsonFormatWriter {
@@ -185,6 +190,7 @@ impl Encoder for JsonFormatWriter {
     func integer(_ value: Int) -> Result<Void, EncodeError> { self.write(f"{value}") }
     func string(_ value: String) -> Result<Void, EncodeError> { self.write(json.quote(value)) }
     func boolean(_ value: Bool) -> Result<Void, EncodeError> { self.write(f"{value}") }
+    func float(_ value: Float64) -> Result<Void, EncodeError> { .err(.failed("encoder does not support Float64")) }
     func null() -> Result<Void, EncodeError> { self.write("null") }
 }
 
@@ -259,6 +265,8 @@ impl Decoder for MemoryReader {
             case _ => .err(.invalidValue("Bool"))
         }
     }
+
+    func float() -> Result<Float64, DecodeError> { .err(.invalidValue("Float64")) }
 
     func optional<T: Decode>() -> Result<T?, DecodeError> {
         let isNull = match self.value {

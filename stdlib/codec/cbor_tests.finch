@@ -533,6 +533,8 @@ impl Decoder for TwiceReader {
     func list() -> Result<Never, DecodeError> { .err(.invalidValue("no lists here")) }
     func integer() -> Result<Int, DecodeError> { .err(.invalidValue("Int")) }
     func string() -> Result<String, DecodeError> { .err(.invalidValue("String")) }
+    func boolean() -> Result<Bool, DecodeError> { .err(.invalidValue("Bool")) }
+    func float() -> Result<Float64, DecodeError> { .err(.invalidValue("Float64")) }
     func optional<T: Decode>() -> Result<T?, DecodeError> { .err(.invalidValue("Optional")) }
 }
 

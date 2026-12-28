@@ -141,6 +141,9 @@ impl Encoder for Asn1Encoder {
         return .ok(())
     }
 
+    // Only whole numbers and text have an ASN.1 type here.
+    func float(_ value: Float64) -> Result<Void, EncodeError> { .err(.failed("encoder does not support Float64")) }
+
     func null() -> Result<Void, EncodeError> {
         self.lastValue = .some(.nullValue)
         return .ok(())
@@ -208,6 +211,8 @@ impl Decoder for Asn1Decoder {
             case _ => .err(.invalidValue("Bool"))
         }
     }
+
+    func float() -> Result<Float64, DecodeError> { .err(.invalidValue("Float64")) }
 
     func optional<T: Decode>() -> Result<T?, DecodeError> {
         let isNull = match self.value {

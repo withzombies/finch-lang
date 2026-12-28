@@ -178,10 +178,10 @@ pub trait Encoder {
     func item<T: Encode>(_ value: T) -> Result<Void, EncodeError>
     func endList() -> Result<Void, EncodeError>
     func integer(_ value: Int) -> Result<Void, EncodeError>
-    func string(_ value: String) -> Result<Void, EncodeError>    // default provided
-    func boolean(_ value: Bool) -> Result<Void, EncodeError>     // default provided
-    func float(_ value: Float64) -> Result<Void, EncodeError>    // default provided
-    func null() -> Result<Void, EncodeError>                     // default provided
+    func string(_ value: String) -> Result<Void, EncodeError>
+    func boolean(_ value: Bool) -> Result<Void, EncodeError>
+    func float(_ value: Float64) -> Result<Void, EncodeError>
+    func null() -> Result<Void, EncodeError>
 }
 ```
 
@@ -195,11 +195,9 @@ PostgreSQL arrays write it before the items. A format that does not need it
 ignores it. A record tells no count, since a handwritten `encode` may leave
 fields out. A format that needs one keeps the fields until `endRecord()`.
 
-An encoder must implement the record and list operations and `integer(_:)`.
-The defaults for `string(_:)`, `boolean(_:)`, `float(_:)` and `null()` return
-`.err(.failed(...))`. Override each operation your format supports.
-An unsupported field fails the enclosing record when the writer
-propagates the error with `?`.
+An encoder implements every method. For a value that your format cannot
+hold, return `.err(.failed(...))` and say so there. The record or list around
+it then fails too, because `?` passes the error on.
 
 ```finch,compile_fail
 struct IncompleteWriter {}
@@ -213,10 +211,15 @@ impl Encoder for IncompleteWriter {
     func beginList(count: Int) -> Result<Void, EncodeError> { .ok(()) }
     func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> { value.encode(to: self) }
     func endList() -> Result<Void, EncodeError> { .ok(()) }
+    func integer(_ value: Int) -> Result<Void, EncodeError> { .ok(()) }
+    func string(_ value: String) -> Result<Void, EncodeError> { .ok(()) }
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> { .ok(()) }
+    func null() -> Result<Void, EncodeError> { .ok(()) }
 }
 ```
 
-**Reject** `IncompleteWriter` because `Encoder.integer(_:)` has no default.
+**Reject** `IncompleteWriter` because it does not say what happens to a
+`Float64`: ``missing required method `float(_:)` ``.
 
 ### `Decoder`, `RecordDecoder` and `ListDecoder`
 
@@ -228,8 +231,8 @@ pub trait Decoder {
     func list() -> Result<List, DecodeError>
     func integer() -> Result<Int, DecodeError>
     func string() -> Result<String, DecodeError>
-    func boolean() -> Result<Bool, DecodeError>                  // default provided
-    func float() -> Result<Float64, DecodeError>                 // default provided
+    func boolean() -> Result<Bool, DecodeError>
+    func float() -> Result<Float64, DecodeError>
     func optional<T: Decode>() -> Result<T?, DecodeError>
 }
 
@@ -244,9 +247,8 @@ pub trait ListDecoder {
 }
 ```
 
-The defaults for `Decoder.boolean()` and `Decoder.float()` return
-`.err(.invalidValue("Bool"))` and `.err(.invalidValue("Float64"))`.
-The default `RecordDecoder.required(_:)` calls `field(_:)` once. It
+A decoder implements every method too. For a kind of value that your format
+does not have, return `.err(.invalidValue(...))`. The default `RecordDecoder.required(_:)` calls `field(_:)` once. It
 returns the field's value, propagates a decoding error, or reports
 `.missingKey(name)` if the key is absent. A key can be required even
 when its value is optional.
@@ -277,6 +279,8 @@ struct OneNumber {
 impl Decoder for OneNumber {
     func integer() -> Result<Int, DecodeError> { .ok(self.number) }
     func string() -> Result<String, DecodeError> { .err(.invalidValue("String")) }
+    func boolean() -> Result<Bool, DecodeError> { .err(.invalidValue("Bool")) }
+    func float() -> Result<Float64, DecodeError> { .err(.invalidValue("Float64")) }
     func record(_ name: String) -> Result<Never, DecodeError> { .err(.invalidValue(name)) }
     func list() -> Result<Never, DecodeError> { .err(.invalidValue("Array")) }
     func optional<T: Decode>() -> Result<T?, DecodeError> {
@@ -623,8 +627,7 @@ pub enum CodecValue {
 Use `json.encode` for application JSON. The two writers in `codec`
 show how to implement the public `Encoder` trait in Finch. Tiny writes
 integers, records and lists. The example JSON writer adds strings, booleans
-and null. Both return `EncodeError.failed` for a `Float64`, because they
-leave out that method.
+and null. Both return `EncodeError.failed` for a `Float64`.
 
 ```finch
 import codec

@@ -82,8 +82,8 @@ DecodeError.case.unknownKey	The input contains a field that the destination type
 Decoder	Reads typed values, named records and lists from an input format.
 Decoder.List	The reader returned by `list` for the items of one list. Use `Never` for a format without lists.
 Decoder.Record	The reader returned by `record` for the fields of one record.
-Decoder.boolean	Reads one Boolean. A decoder that uses the default implementation reports `.invalidValue("Bool")`.
-Decoder.float	Reads a `Float64`. The default rejects the value.
+Decoder.boolean	Reads one Boolean.
+Decoder.float	Reads a `Float64`.
 Decoder.integer	Reads an integer representable as a Finch `Int`.
 Decoder.list	Opens a list. Its reader starts at the first item.
 Decoder.optional	Decodes an explicit null as `nil` and a non-null value as the requested type.
@@ -119,7 +119,7 @@ Encoder.boolean	Writes one Boolean value.
 Encoder.endList	Finishes the current list after its items have been written.
 Encoder.endRecord	Finishes the current record after its fields have been written.
 Encoder.field	Encodes a value under the given field name in the current record.
-Encoder.float	Writes a `Float64`. The default reports that this format does not support it.
+Encoder.float	Writes a `Float64`.
 Encoder.integer	Writes a Finch `Int` using the output format's integer representation.
 Encoder.item	Encodes a value as the next item of the current list. Items can have different types.
 Encoder.null	Writes an explicit null value.

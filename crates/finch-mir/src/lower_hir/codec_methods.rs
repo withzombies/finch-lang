@@ -1,8 +1,8 @@
-//! Dispatch and error paths shared by synthesized codecs. A Finch reader or
-//! writer inherits typed defaults for the prelude's optional methods. The
+//! Dispatch and error paths shared by synthesized codecs. A Finch reader
+//! inherits `required`, and a type with its own `decode` has no field list. The
 //! runtime implements its methods separately on its opaque handles.
 
-use finch_abi::prelude_cases::{DecodeErrorCase, EncodeErrorCase, FieldCase, PreludeCase};
+use finch_abi::prelude_cases::{DecodeErrorCase, FieldCase, PreludeCase};
 use finch_diagnostics::Span;
 use finch_sema::{DefId, Ty, WellKnown};
 
@@ -12,8 +12,6 @@ use crate::builder::MirBuilder;
 use crate::ir::{LocalId, MirCallee, MirType, Operand, Place};
 
 pub(super) enum DefaultMethod {
-    UnsupportedEncoding(&'static str),
-    UnsupportedDecoding(&'static str),
     RequiredField,
     NoFieldList,
 }
@@ -26,12 +24,6 @@ pub(super) fn is_format(known: WellKnown) -> bool {
 
 pub(super) fn default_method(method: DefId) -> Option<DefaultMethod> {
     Some(match WellKnown::from_def_id(method)? {
-        WellKnown::EncoderStringMethod => DefaultMethod::UnsupportedEncoding("String"),
-        WellKnown::EncoderBooleanMethod => DefaultMethod::UnsupportedEncoding("Bool"),
-        WellKnown::EncoderNullMethod => DefaultMethod::UnsupportedEncoding("null"),
-        WellKnown::EncoderFloatMethod => DefaultMethod::UnsupportedEncoding("Float64"),
-        WellKnown::DecoderBooleanMethod => DefaultMethod::UnsupportedDecoding("Bool"),
-        WellKnown::DecoderFloatMethod => DefaultMethod::UnsupportedDecoding("Float64"),
         WellKnown::RecordDecoderRequiredMethod => DefaultMethod::RequiredField,
         WellKnown::DecodeVisitFieldsMethod => DefaultMethod::NoFieldList,
         _ => return None,
@@ -65,13 +57,6 @@ impl LowerCtx<'_> {
         span: Span,
     ) {
         match (default_method(method), args) {
-            (Some(DefaultMethod::UnsupportedEncoding(kind)), []) => {
-                self.reject_encoding(b, kind, span);
-            }
-            (Some(DefaultMethod::UnsupportedDecoding(kind)), []) => {
-                let detail = Operand::const_str(kind);
-                self.codec_error(b, DecodeErrorCase::InvalidValue, detail, span);
-            }
             (Some(DefaultMethod::RequiredField), [inner]) => {
                 self.emit_required_field(b, target, inner, span);
             }
@@ -81,11 +66,6 @@ impl LowerCtx<'_> {
             }
             _ => self.emit_internal_error("invalid codec default method", span),
         }
-    }
-
-    pub(super) fn reject_encoding(&mut self, b: &mut MirBuilder, kind: &str, span: Span) {
-        let detail = Operand::const_str(format!("encoder does not support {kind}"));
-        self.codec_error(b, EncodeErrorCase::Failed, detail, span);
     }
 
     /// Return `.err` of a case of `EncodeError` or `DecodeError`, with the

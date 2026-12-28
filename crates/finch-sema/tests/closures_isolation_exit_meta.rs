@@ -2324,12 +2324,18 @@ impl Encoder for Format {
     func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> { .ok(()) }
     func endList() -> Result<Void, EncodeError> { .ok(()) }
     func integer(_ value: Int) -> Result<Void, EncodeError> { .ok(()) }
+    func string(_ value: String) -> Result<Void, EncodeError> { .ok(()) }
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> { .ok(()) }
+    func float(_ value: Float64) -> Result<Void, EncodeError> { .ok(()) }
+    func null() -> Result<Void, EncodeError> { .ok(()) }
 }
 impl Decoder for Format {
     func record(_ name: String) -> Result<Format, DecodeError> { RECORD return .ok(self) }
     func list() -> Result<Never, DecodeError> { .err(.invalidValue("Array")) }
     func integer() -> Result<Int, DecodeError> { .ok(0) }
     func string() -> Result<String, DecodeError> { .ok("") }
+    func boolean() -> Result<Bool, DecodeError> { .ok(false) }
+    func float() -> Result<Float64, DecodeError> { .ok(0.0) }
     func optional<T: Decode>() -> Result<T?, DecodeError> { .ok(nil) }
 }
 impl RecordDecoder for Format {

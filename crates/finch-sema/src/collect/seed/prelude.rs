@@ -131,8 +131,6 @@ impl SemaContext {
             EncoderItemMethod "item"(arg("value", item.ty())) -> encoded(), generic([item]);
             EncoderEndListMethod "endList"() -> encoded();
             EncoderIntegerMethod "integer"(arg("value", Ty::int())) -> encoded();
-        }
-        declare! { self, Owner::DefaultMethod(Encoder);
             EncoderStringMethod "string"(arg("value", Ty::String)) -> encoded();
             EncoderBooleanMethod "boolean"(arg("value", Ty::Bool)) -> encoded();
             EncoderFloatMethod "float"(arg("value", Ty::Float64)) -> encoded();
@@ -151,12 +149,8 @@ impl SemaContext {
             DecoderListMethod "list"() -> decoded(associated(Decoder, "List"));
             DecoderIntegerMethod "integer"() -> decoded(Ty::int());
             DecoderStringMethod "string"() -> decoded(Ty::String);
-        }
-        declare! { self, Owner::DefaultMethod(Decoder);
             DecoderFloatMethod "float"() -> decoded(Ty::Float64);
             DecoderBooleanMethod "boolean"() -> decoded(Ty::Bool);
-        }
-        declare! { self, Owner::Requirement(Decoder);
             DecoderOptionalMethod "optional"() -> decoded(Ty::optional(value.ty())),
                 generic([value]);
         }

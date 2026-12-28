@@ -3984,7 +3984,6 @@ synth$Int$Decode$decode(decoder: Decoder) -> Result<Int, DecodeError>
 synth$Int$Display$description(self: Int) -> String
 synth$Int$Encode$encode(self: Int, encoder: Encoder) -> Result<Void, EncodeError>
 synth$Int$Encode$encode(self: Int, encoder: JsonFormatWriter) -> Result<Void, EncodeError>
-synth$JsonFormatWriter$Encoder$float(self: JsonFormatWriter, value: Float64) -> Result<Void, EncodeError>
 synth$Point$Decode$visitFields(visitor: Count) -> Bool
 synth$RecordDecoder$RecordDecoder$field(self: RecordDecoder, name: String) -> Result<Field<Bool>, DecodeError>
 synth$RecordDecoder$RecordDecoder$field(self: RecordDecoder, name: String) -> Result<Field<Float64>, DecodeError>
@@ -4168,6 +4167,10 @@ impl Encoder for Writer {
     func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> { .ok(()) }
     func endList() -> Result<Void, EncodeError> { .ok(()) }
     func integer(_ value: Int) -> Result<Void, EncodeError> { .ok(()) }
+    func string(_ value: String) -> Result<Void, EncodeError> { .ok(()) }
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> { .ok(()) }
+    func float(_ value: Float64) -> Result<Void, EncodeError> { .ok(()) }
+    func null() -> Result<Void, EncodeError> { .ok(()) }
 }
 class Fields {}
 impl RecordDecoder for Fields {
@@ -4180,6 +4183,8 @@ impl Decoder for Reader {
     func list() -> Result<Never, DecodeError> { .err(.invalidValue("Array")) }
     func integer() -> Result<Int, DecodeError> { .ok(1) }
     func string() -> Result<String, DecodeError> { .ok("") }
+    func boolean() -> Result<Bool, DecodeError> { .ok(false) }
+    func float() -> Result<Float64, DecodeError> { .ok(0.0) }
     func optional<T: Decode>() -> Result<T?, DecodeError> { .ok(nil) }
 }
 class Count { var seen: Int }
