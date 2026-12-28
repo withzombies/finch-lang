@@ -130,7 +130,14 @@ impl RewriteBodies for Mutator {
             sources: &state.sources,
             found: &mut state.found,
         };
-        let mut body = Body::new(written.module, nodes, known, &mut forms, tools);
+        let mut body = Body::new(
+            written.module,
+            written.kind,
+            nodes,
+            known,
+            &mut forms,
+            tools,
+        );
         visit_block(written.body, &mut body);
     }
 }
@@ -215,7 +222,13 @@ impl Forms<'_> {
 impl Found {
     /// The compiler can put one place of the source into a program twice. Both
     /// have the same number.
-    fn number(&mut self, place: ChangePlace, text: &str, form: Form, show: impl FnOnce() -> String) -> u32 {
+    fn number(
+        &mut self,
+        place: ChangePlace,
+        text: &str,
+        form: Form,
+        show: impl FnOnce() -> String,
+    ) -> u32 {
         if let Some(number) = self.numbers.get(&place) {
             return *number;
         }

@@ -62,6 +62,9 @@ list is `BuiltinProperty` in the checker, which later stages also match.
   for a constructor the checker handles itself and the name of the page for
   a type without a declaration, such as `Array`. A test rejects a row that
   names nothing.
+- [mutations.tsv](mutations.tsv) lists functions that are easy to confuse or to
+  forget, for [`finch mutate`](../guide/src/mutation-tests.md). Add a row if a test
+  can see the difference every time.
 - When adding an import, create a short chapter like
   [strings.md](../guide/src/api/strings.md) with the module marker, then
   link it from [the index](../guide/src/api/index.md) and

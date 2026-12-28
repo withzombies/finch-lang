@@ -624,14 +624,16 @@ while nobody checks its result.
 `finch mutate` changes the package in small ways and runs the tests that come to each
 changed place. `finch mutate src/ports` changes one folder or file.
 
-- An entry such as ``src/lib.finch:1: `port < 1024` could be `<=` `` with
-  `both sides are never equal` asks for a test with the value at the border. Add the
-  test, and the entry is gone.
+- An entry such as ``src/lib.finch:1: `asRoot || port >= 1024` could be `port >= 1024` `` with
+  `it never gives another value` asks for a test in which the two differ, here one with
+  `asRoot`. Add the test, and the entry is gone.
 - `no test comes here` asks for the first test of that code.
 - Some changes make no difference to anybody. Leave these entries, or write
-  `// finch-mutate: allow(border)` with a reason above the line. There is no score to reach.
+  `// finch-mutate: allow(side)` with a reason above the line. There is no score to reach.
+- `` `sql.withTransaction(db) { ... }` could be `body(db)` `` ends with the missing test, such as
+  `Let the second statement fail`. `could be left out` means that no test needs the statement.
 - `--all` shows every entry of a line, `--list` runs nothing, and `--only border,equal`
-  picks kinds. `--also number` adds the one that does not run by default. `--deny-missed` fails.
+  picks kinds. `--also border,number` adds kinds that do not run by default. `--deny-missed` fails.
 
 ## Read next
 

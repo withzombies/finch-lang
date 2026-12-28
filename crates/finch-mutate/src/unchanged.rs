@@ -3,7 +3,7 @@
 //! is guessed from a name or a text.
 
 use finch_sema::rewrite::Tools;
-use finch_sema::{CallTarget, WellKnown};
+use finch_sema::{CallTarget, DefId, WellKnown};
 
 /// A function of the library, and the arguments of its calls that stay.
 pub struct UnchangedCall {
@@ -46,8 +46,11 @@ const fn at(module: &'static str, function: &'static str, position: usize) -> Un
 }
 
 /// The guide shows this list, and a test compares the two.
-pub const UNCHANGED_CALLS: [UnchangedCall; 10] = [
+pub const UNCHANGED_CALLS: [UnchangedCall; 12] = [
     all("", "print"),
+    // Only a program that stops can show another check.
+    all("", "precondition"),
+    all("", "assert"),
     all("log", "log"),
     all("log", "trace"),
     all("log", "debug"),
@@ -63,6 +66,28 @@ pub const UNCHANGED_CALLS: [UnchangedCall; 10] = [
 /// The traits whose methods only make text for people.
 pub const UNCHANGED_TRAITS: [WellKnown; 2] = [WellKnown::Display, WellKnown::Debug];
 
+/// Calls that no kind leaves out. A pause shows only in the time that a test takes.
+pub const KEPT_CALLS: [(&str, &str); 2] = [("tasks", "sleep"), ("tasks", "yieldNow")];
+
+/// Whether a test can be asked to notice that this call is gone.
+pub(crate) fn can_leave_out(target: &CallTarget, module: &str, tools: &dyn Tools) -> bool {
+    if unchanged_arguments(target, module, tools) == Some(Arguments::All) {
+        return false;
+    }
+    let name = declared(target).and_then(|def| tools.declared_name(def));
+    name.is_none_or(|name| !KEPT_CALLS.contains(&name))
+}
+
+fn declared(target: &CallTarget) -> Option<DefId> {
+    match target {
+        CallTarget::Direct { def_id, .. } => Some(*def_id),
+        CallTarget::TraitConformance { method_def, .. }
+        | CallTarget::GenericTrait { method_def, .. }
+        | CallTarget::ExistentialWitness { method_def, .. } => Some(*method_def),
+        _ => None,
+    }
+}
+
 /// The arguments of this call that stay as they are. `module` is the one with
 /// the call: a library still tests what it does itself.
 pub(crate) fn unchanged_arguments(
@@ -70,13 +95,7 @@ pub(crate) fn unchanged_arguments(
     module: &str,
     tools: &dyn Tools,
 ) -> Option<Arguments> {
-    let def = match target {
-        CallTarget::Direct { def_id, .. } => *def_id,
-        CallTarget::TraitConformance { method_def, .. }
-        | CallTarget::GenericTrait { method_def, .. }
-        | CallTarget::ExistentialWitness { method_def, .. } => *method_def,
-        _ => return None,
-    };
+    let def = declared(target)?;
     let (owner, name) = tools.declared_name(def)?;
     if owner == module {
         return None;

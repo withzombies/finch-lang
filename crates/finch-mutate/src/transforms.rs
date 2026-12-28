@@ -4,7 +4,7 @@ use crate::interface::Operator::{
     Add, And, BitAnd, BitOr, BitXor, Closed, Div, Eq, Ge, Gt, HalfOpen, Le, Lt, Mul, Ne, Or, Rem,
     Shl, Shr, Sub, WrapAdd, WrapSub,
 };
-use crate::interface::{Make, Number, Operator, Place, Sign, Transform};
+use crate::interface::{Make, Number, Operator, Place, Sign, Statement, Transform};
 
 /// A kind whose changes are rows of `stdlib/mutations.tsv`.
 pub struct Library(pub &'static str);
@@ -25,6 +25,96 @@ impl Transform for Library {
 fn operator(here: Place<'_>) -> Option<Operator> {
     let binary = here.binary().map(|(operator, ..)| operator);
     binary.or_else(|| here.update())
+}
+
+/// A statement that is left out.
+pub struct LeftOut {
+    pub name: &'static str,
+    pub statement: Statement,
+}
+
+impl Transform for LeftOut {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
+        if here.statement() == Some(self.statement) {
+            make.left_out();
+        }
+    }
+
+    fn unseen(&self, _form: &str) -> &'static str {
+        "it runs no round"
+    }
+}
+
+/// `continue` as `break`. The other way mostly asks for nothing: the rest of the
+/// rounds changes nothing, or never ends.
+pub struct Jump;
+
+impl Transform for Jump {
+    fn name(&self) -> &'static str {
+        "jump"
+    }
+
+    fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
+        if here.statement() == Some(Statement::Continue) {
+            make.ends_loop();
+        }
+    }
+}
+
+pub struct Ignore;
+
+impl Transform for Ignore {
+    fn name(&self) -> &'static str {
+        "ignore"
+    }
+
+    fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
+        if here.is_try() {
+            make.ignored();
+        }
+    }
+
+    fn unseen(&self, _form: &str) -> &'static str {
+        "it never fails"
+    }
+}
+
+pub struct Missing;
+
+impl Transform for Missing {
+    fn name(&self) -> &'static str {
+        "missing"
+    }
+
+    fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
+        if here.is_unwrapped() {
+            make.nil();
+        }
+    }
+
+    fn unseen(&self, _form: &str) -> &'static str {
+        "it is always `nil`"
+    }
+}
+
+/// `a ?? b` as `b`. The rows for `unwrapOr` belong to the same kind.
+pub struct Fallback;
+
+impl Transform for Fallback {
+    fn name(&self) -> &'static str {
+        "fallback"
+    }
+
+    fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
+        if let Some((Operator::Fallback, _, second)) = here.binary() {
+            make.only(second);
+        }
+        Library(self.name()).forms(here, make);
+    }
 }
 
 pub struct Condition;

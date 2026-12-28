@@ -45,6 +45,8 @@ pub enum Operator {
     HalfOpen,
     /// `a...b`
     Closed,
+    /// `a ?? b`
+    Fallback,
 }
 
 /// An operator before one value.
@@ -54,6 +56,18 @@ pub enum Sign {
     Minus,
     /// `!a`
     Not,
+}
+
+/// A statement that can be left out or replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Statement {
+    /// A call whose result nobody uses.
+    Call,
+    /// `x = e`
+    Store,
+    /// `for x in items { .. }`
+    Loop,
+    Continue,
 }
 
 /// A value that the program computes at a place. It stays where it is, so it
@@ -116,6 +130,9 @@ pub(crate) enum What {
     Negative(Number),
     /// `x += e`
     Update(Operator),
+    Statement(Statement),
+    /// `save()?`, which has no value
+    Try,
     /// `true`
     Truth(bool),
     /// `12`
@@ -129,11 +146,22 @@ pub(crate) enum What {
 pub struct Place<'a> {
     pub(crate) what: What,
     pub(crate) is_condition: bool,
+    pub(crate) is_unwrapped: bool,
     pub(crate) text: &'a str,
     pub(crate) neighbors: &'a [&'static Neighbor],
 }
 
 impl<'a> Place<'a> {
+    pub(crate) fn new(what: What, text: &'a str) -> Self {
+        Self {
+            what,
+            is_condition: false,
+            is_unwrapped: false,
+            text,
+            neighbors: &[],
+        }
+    }
+
     /// `a < b`: an operator and its two sides. The types of the sides do not
     /// matter, so `price + tax` is one too.
     pub fn binary(self) -> Option<(Operator, Operand, Operand)> {
@@ -186,6 +214,24 @@ impl<'a> Place<'a> {
         self.neighbors.iter().copied()
     }
 
+    pub fn statement(self) -> Option<Statement> {
+        match self.what {
+            What::Statement(statement) => Some(statement),
+            _ => None,
+        }
+    }
+
+    /// `save()?`, where only an error counts.
+    pub fn is_try(self) -> bool {
+        self.what == What::Try
+    }
+
+    /// Whether an `if let`, a `guard let`, a `while let` or a `?.` asks this
+    /// optional for its value.
+    pub fn is_unwrapped(self) -> bool {
+        self.is_unwrapped
+    }
+
     /// The source of the place.
     pub fn text(self) -> &'a str {
         self.text
@@ -207,6 +253,14 @@ pub(crate) enum Form {
     /// `x = e` in place of `x += e`.
     Store,
     Neighbor(&'static Neighbor),
+    /// Nothing in place of a statement.
+    LeftOut,
+    /// `nil` in place of an optional.
+    Nil,
+    /// `break` in place of a statement.
+    Break,
+    /// `_ = f()` in place of `f()?`.
+    Ignored,
 }
 
 /// Collects the forms of one place. A form that the types do not allow is left
@@ -243,6 +297,26 @@ impl Make<'_> {
     /// `x = e` for `x += e`.
     pub fn store(&mut self) {
         (self.add)(Form::Store);
+    }
+
+    /// The program goes on without the statement.
+    pub fn left_out(&mut self) {
+        (self.add)(Form::LeftOut);
+    }
+
+    /// The loop ends here.
+    pub fn ends_loop(&mut self) {
+        (self.add)(Form::Break);
+    }
+
+    /// An optional has no value.
+    pub fn nil(&mut self) {
+        (self.add)(Form::Nil);
+    }
+
+    /// The error of `f()?` does not end the function.
+    pub fn ignored(&mut self) {
+        (self.add)(Form::Ignored);
     }
 
     /// One of the [neighbors](Place::neighbors) of the place.

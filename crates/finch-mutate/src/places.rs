@@ -1,15 +1,17 @@
 //! Finds the places of one body, asks for their other forms and builds them.
 
-use std::collections::HashMap;
+mod statements;
+
+use std::collections::{HashMap, HashSet};
 
 use finch_diagnostics::Span;
-use finch_sema::Ty;
-use finch_sema::hir::{AssignOp, BinaryOp, HirExpr, HirExprKind, HirStmt, HirStmtKind};
+use finch_sema::hir::{BinaryOp, FuncKind, HirBlock, HirExpr, HirExprKind, HirStmt, HirStmtKind};
 use finch_sema::rewrite::Tools;
 use finch_sema::visit::mutable::{Visitor, visit_block, visit_expr, walk_expr};
+use finch_sema::{LocalId, Ty};
 
 use crate::build::{self, Answers, Build, LazyForms};
-use crate::convert::{assignment, fits, known, literal, what, written};
+use crate::convert::{fits, literal, what, written};
 use crate::interface::{Form, Neighbor, Operand, Operator, Place, Sign, What};
 use crate::neighbors::{Instead, Known, Value};
 use crate::rewriter::Forms;
@@ -22,9 +24,12 @@ pub(crate) struct Body<'a, 'f> {
     known: &'a Known,
     forms: &'a mut Forms<'f>,
     tools: &'a mut dyn Tools,
-    /// Compound assignments that already stand in a form of their own. The walk
+    /// Statements that already stand beside their forms. The walk
     /// comes to each of these copies once.
     copies: HashMap<Span, usize>,
+    /// Variables that get their first value later than their declaration.
+    open: HashSet<LocalId>,
+    is_init: bool,
     /// The expressions around the walk. The compiler can put a node of its own
     /// around a written one, and both have one span.
     around: Vec<Span>,
@@ -33,6 +38,7 @@ pub(crate) struct Body<'a, 'f> {
 impl<'a, 'f> Body<'a, 'f> {
     pub(crate) fn new(
         module: &'a str,
+        kind: FuncKind,
         nodes: WrittenNodes,
         known: &'a Known,
         forms: &'a mut Forms<'f>,
@@ -45,6 +51,8 @@ impl<'a, 'f> Body<'a, 'f> {
             forms,
             tools,
             copies: HashMap::new(),
+            open: HashSet::new(),
+            is_init: kind == FuncKind::Init,
             around: Vec::new(),
         }
     }
@@ -58,58 +66,28 @@ impl<'a, 'f> Body<'a, 'f> {
 }
 
 impl Visitor for Body<'_, '_> {
-    /// `x += e`. The values inside of it change afterwards, in each copy.
+    fn enter_block(&mut self, block: &mut HirBlock) {
+        if let Some(tail) = &mut block.tail_expr {
+            self.last_call(tail);
+        }
+    }
+
+    /// The values inside of a statement change afterwards, in each copy.
     fn statement(&mut self, stmt: &mut HirStmt) {
-        let HirStmtKind::Assign { op, value, .. } = &stmt.kind else {
-            return;
-        };
-        if let Some(left) = self.copies.get_mut(&stmt.span)
-            && *left > 0
-        {
-            *left -= 1;
-            return;
+        match &stmt.kind {
+            HirStmtKind::Let {
+                pattern,
+                init: None,
+            }
+            | HirStmtKind::Var {
+                pattern,
+                init: None,
+            } => pattern.for_each_binding(&mut |local, _| {
+                self.open.insert(local);
+            }),
+            HirStmtKind::Assign { op, .. } if op.binary().is_some() => self.update(stmt),
+            _ => self.other_statement(stmt),
         }
-        let Some(operator) = op.binary().and_then(known) else {
-            return;
-        };
-        if self.nodes.update(stmt.span) != Some(*op) {
-            return;
-        }
-        let text = self.forms.text(stmt.span);
-        let place = Place {
-            what: What::Update(operator),
-            is_condition: false,
-            text: &text,
-            neighbors: &[],
-        };
-        let tools = &self.tools;
-        let ty = &value.ty;
-        let forms = self.forms.of(
-            stmt.span,
-            place,
-            |form| {
-                assignment(form)
-                    .is_some_and(|op| op.binary().is_none_or(|op| tools.has_operator(op, ty)))
-            },
-            |form| assignment(form).map_or("", AssignOp::text).to_owned(),
-        );
-        let others: Vec<_> = forms
-            .into_iter()
-            .filter_map(|(number, form)| Some((number, assignment(form)?)))
-            .collect();
-        if others.is_empty() {
-            return;
-        }
-        *self.copies.entry(stmt.span).or_default() += others.len() + 1;
-        let span = stmt.span;
-        let written = std::mem::replace(
-            stmt,
-            HirStmt {
-                kind: HirStmtKind::Break,
-                span,
-            },
-        );
-        *stmt = build::update(self.build(span), written, others);
     }
 
     fn expression(&mut self, expr: &mut HirExpr) -> bool {
@@ -166,6 +144,15 @@ impl Visitor for Body<'_, '_> {
     }
 }
 
+/// Stands where an expression was taken out.
+fn nothing(span: Span) -> HirExpr {
+    HirExpr {
+        kind: HirExprKind::Error,
+        ty: Ty::Error,
+        span,
+    }
+}
+
 /// The other forms of an expression, found before anything in it changed.
 struct Found {
     what: What,
@@ -188,9 +175,10 @@ impl Body<'_, '_> {
             _ => &[],
         };
         let is_condition = expr.ty == Ty::Bool && self.nodes.is_condition(span);
+        let is_unwrapped = self.nodes.is_unwrapped(span);
         let what = match source.and_then(|source| what(source, expr)) {
             Some(what) => what,
-            None if is_condition || !rows.is_empty() => What::Other,
+            None if is_condition || is_unwrapped || !rows.is_empty() => What::Other,
             None => return None,
         };
         let neighbors: Vec<_> = rows.iter().map(|(row, _)| *row).collect();
@@ -215,6 +203,7 @@ impl Body<'_, '_> {
         let place = Place {
             what,
             is_condition,
+            is_unwrapped,
             text: &text,
             neighbors: &neighbors,
         };
@@ -231,7 +220,12 @@ impl Body<'_, '_> {
                 Form::Reversed => format!("!{text}"),
                 Form::Number(number) => number.to_string(),
                 Form::Store => "=".to_owned(),
-                Form::Neighbor(row) => find(row).map_or_else(String::new, |(.., text)| text.clone()),
+                Form::Nil => "nil".to_owned(),
+                Form::Ignored => format!("_ = {}", text.trim_end_matches('?')),
+                Form::LeftOut | Form::Break => String::new(),
+                Form::Neighbor(row) => {
+                    find(row).map_or_else(String::new, |(.., text)| text.clone())
+                }
             },
         );
         let neighbors = forms.iter().filter_map(|&(number, form)| match form {
@@ -274,18 +268,20 @@ impl Body<'_, '_> {
                 });
                 let before = before.trim_end();
                 let before = before.strip_suffix('.').unwrap_or(before);
-                before.strip_suffix('?').unwrap_or(before).trim_end().to_owned()
+                before
+                    .strip_suffix('?')
+                    .unwrap_or(before)
+                    .trim_end()
+                    .to_owned()
             }
             Value::Argument(position) => {
                 let arg = args.get(*position);
                 arg.map_or_else(String::new, |arg| self.forms.text(arg.span))
             }
-            Value::Ok(inner) if **inner != Value::Nothing => {
-                format!(".ok({})", self.shown_value(expr, row, inner))
-            }
-            Value::True | Value::Nothing | Value::Ok(_) | Value::Run(..) => {
-                row.instead.to_owned()
-            }
+            Value::Ok(inner) => format!(".ok({})", self.shown_value(expr, row, inner)),
+            Value::True => "true".to_owned(),
+            Value::Nothing => "()".to_owned(),
+            Value::Run(..) => row.instead.to_owned(),
         }
     }
 }
@@ -296,8 +292,17 @@ impl Found {
         let mut operators = Vec::new();
         let mut lazy = LazyForms::default();
         let mut literals = Vec::new();
+        let mut missing = Vec::new();
         for (number, form) in self.forms {
             match (self.what, form) {
+                (_, Form::Nil) => missing.push(number),
+                (_, Form::Ignored) => return build::ignored(build, expr, number),
+                (What::Binary(Operator::Fallback), Form::Only(_)) => {
+                    if let HirExprKind::Binary { lhs, .. } = &mut expr.kind {
+                        let written = std::mem::replace(&mut **lhs, nothing(build.span));
+                        **lhs = build::missing(build.again(), written, vec![number]);
+                    }
+                }
                 (What::Truth(_), Form::Truth(value)) => {
                     literals.push((number, HirExprKind::BoolLit(value)));
                 }
@@ -320,7 +325,10 @@ impl Found {
                 (_, Form::Number(value)) => {
                     literals.extend(literal(value, &expr.ty).map(|kind| (number, kind)));
                 }
-                (_, Form::Store | Form::Only(_) | Form::Neighbor(_)) => {}
+                (
+                    _,
+                    Form::Store | Form::Only(_) | Form::Neighbor(_) | Form::LeftOut | Form::Break,
+                ) => {}
             }
         }
         if !literals.is_empty() {
@@ -337,6 +345,9 @@ impl Found {
         }
         if !self.neighbors.is_empty() {
             expr = build::neighbors(build.again(), expr, self.neighbors);
+        }
+        if !missing.is_empty() {
+            expr = build::missing(build.again(), expr, missing);
         }
         if answers.is_some() {
             expr = build::answers(build, expr, answers, self.is_free);

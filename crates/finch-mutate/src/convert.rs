@@ -9,7 +9,7 @@ use crate::interface::{Form, Number, Operator, Sign, What};
 use crate::written::Source;
 
 /// One row for each operator, read in both directions.
-const OPERATORS: [(Operator, BinaryOp); 23] = [
+const OPERATORS: [(Operator, BinaryOp); 24] = [
     (Operator::Add, BinaryOp::Add),
     (Operator::Sub, BinaryOp::Sub),
     (Operator::Mul, BinaryOp::Mul),
@@ -33,6 +33,7 @@ const OPERATORS: [(Operator, BinaryOp); 23] = [
     (Operator::Shr, BinaryOp::Shr),
     (Operator::HalfOpen, BinaryOp::RangeHalfOpen),
     (Operator::Closed, BinaryOp::RangeClosed),
+    (Operator::Fallback, BinaryOp::Coalesce),
 ];
 
 const ASSIGNMENTS: [AssignOp; 13] = [
@@ -51,7 +52,7 @@ const ASSIGNMENTS: [AssignOp; 13] = [
     AssignOp::ShrAssign,
 ];
 
-/// The word of the interface. `??` has none yet.
+/// The word of the interface.
 pub(crate) fn known(op: BinaryOp) -> Option<Operator> {
     let row = OPERATORS.iter().find(|(_, written)| *written == op);
     row.map(|(operator, _)| *operator)
@@ -84,9 +85,13 @@ pub(crate) fn what(source: Source, expr: &HirExpr) -> Option<What> {
             (UnaryOp::Not, _) => Some(What::Unary(Sign::Not)),
             (UnaryOp::BitNot, _) => None,
         },
+        (Source::Try, HirExprKind::Propagate(inner)) => {
+            let is_result = matches!(inner.ty, Ty::Result { .. });
+            (is_result && expr.ty == Ty::Void).then_some(What::Try)
+        }
         (Source::Truth, HirExprKind::BoolLit(value)) => Some(What::Truth(*value)),
         (Source::Number, _) => number(expr).map(What::Number),
-        (Source::Truth | Source::Named, _) => None,
+        (Source::Truth | Source::Named | Source::Try, _) => None,
     }
 }
 
@@ -120,6 +125,8 @@ pub(crate) fn fits(form: Form, what: What, expr: &HirExpr, tools: &dyn Tools) ->
     let is_answer = expr.ty == Ty::Bool;
     match (what, form) {
         (_, Form::Truth(_) | Form::Reversed) => is_answer,
+        (_, Form::Nil) => matches!(expr.ty, Ty::Optional(_)),
+        (What::Try, Form::Ignored) => true,
         (_, Form::Neighbor(_)) => can_save(expr),
         (_, Form::Number(number)) => literal(number, &expr.ty).is_some(),
         (What::Negative(number), Form::Only(_)) => {
@@ -127,6 +134,7 @@ pub(crate) fn fits(form: Form, what: What, expr: &HirExpr, tools: &dyn Tools) ->
         }
         (What::Unary(Sign::Not), Form::Only(_)) => is_answer,
         (What::Unary(Sign::Minus), Form::Only(_)) => true,
+        (What::Binary(Operator::Fallback), Form::Only(_)) => true,
         (What::Binary(_), Form::Only(_)) => is_answer,
         (What::Binary(Operator::And | Operator::Or), Form::Operator(_)) => is_answer,
         // `x == nil` is a question about `x` alone, and has the opposite too.

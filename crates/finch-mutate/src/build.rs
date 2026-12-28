@@ -15,11 +15,13 @@
 mod binary;
 mod lazy;
 mod neighbors;
+mod statements;
 mod values;
 
 pub(crate) use binary::{operators, range, side_type, update};
 pub(crate) use lazy::{LazyForms, free_sides, lazy};
 pub(crate) use neighbors::{can_save, neighbors};
+pub(crate) use statements::{ignored, instead, left_out, missing};
 pub(crate) use values::{Answers, answers, literals, unsigned};
 
 use finch_diagnostics::Span;
@@ -28,7 +30,7 @@ use finch_sema::hir::{
     HirStmt, HirStmtKind, UnaryOp,
 };
 use finch_sema::rewrite::Tools;
-use finch_sema::{LocalId, Ty};
+use finch_sema::{BuiltinProperty, LocalId, Ty};
 
 /// Makes typed nodes for one place.
 pub(crate) struct Build<'a> {
@@ -137,6 +139,21 @@ impl Build<'_> {
         let kind = HirExprKind::Unary {
             op: UnaryOp::Not,
             operand: Box::new(value),
+        };
+        self.expr(kind, Ty::Bool)
+    }
+
+    /// A yes or no that every optional or every `Result` answers itself, such as
+    /// `value.isSome`. No type of a program needs an `==` for it.
+    fn asks(&self, saved: &Saved, property: BuiltinProperty) -> HirExpr {
+        let kind = HirExprKind::FieldAccess {
+            receiver: Box::new(self.read(saved)),
+            field_index: 0,
+            field_name: property.name().to_owned(),
+            name_span: Span::DUMMY,
+            builtin: Some(property),
+            is_class_field: false,
+            is_weak: false,
         };
         self.expr(kind, Ty::Bool)
     }

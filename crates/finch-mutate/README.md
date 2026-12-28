@@ -13,7 +13,7 @@ places and puts all of them into one program. The
    [rewriter](src/rewriter.rs), before it checks ownership, tasks and complete
    matches. So a form that breaks one of these rules is an error of the program.
 2. The rewriter goes through the syntax and the typed body together. Only an
-   expression that a person wrote [has a node](src/written.rs) of the same kind and span in the syntax.
+   expression or statement that a person wrote [has a node](src/written.rs) of the same kind and span in the syntax.
 3. Each transform of the [catalog](src/catalog.rs) names the other forms of a
    place, and [`build`](src/build.rs) puts them beside the first form. Each
    has a number.
@@ -27,11 +27,15 @@ places and puts all of them into one program. The
 Write one `impl Transform` in [`transforms.rs`](src/transforms.rs) and one row
 in the catalog. The command, the report, `allow` comments and the help read
 that row. Add the same row to the guide and an example to
-[`tests/kinds.rs`](tests/kinds.rs). Both tests fail without them.
+[`tests/examples.rs`](tests/examples.rs). Both tests fail without them.
+Then run it over a few packages with `finch mutate --only <kind> --all` and read
+what nobody noticed. A kind of which more than half asks for nothing does not run by default.
 
 ```rust,ignore
 impl Transform for Equal {
-    const NAME: &'static str = "equal";
+    fn name(&self) -> &'static str {
+        "equal"
+    }
 
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
         match here.binary() {
@@ -43,6 +47,11 @@ impl Transform for Equal {
 }
 ```
 
+For a function of the library, add a row to
+[`stdlib/mutations.tsv`](../../stdlib/mutations.tsv) instead, with the function or value that
+stands there and the question for a test. Add a call of it to
+[`tests/neighbors.rs`](tests/neighbors.rs), which fails without one.
+
 [`interface.rs`](src/interface.rs) speaks of Finch alone: no type of the
 compiler, and nothing about tests. Keep it so. It can become a module for
 Finch programs.
@@ -50,7 +59,7 @@ Finch programs.
 ## Test it
 
 ```sh
-cargo test --locked -p finch-mutate --test kinds
+cargo test --locked -p finch-mutate --test kinds --test examples --test neighbors
 # Every change of the whole library type checks, and its MIR verifies.
 # Without --release it leaves out the optimized MIR.
 cargo test --release --locked -p finch-mutate --test library

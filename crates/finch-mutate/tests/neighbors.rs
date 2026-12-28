@@ -26,7 +26,7 @@ import tasks
 import time
 
 func texts(_ s: String) {
-    _ = (s.hasPrefix("a"), s.hasSuffix("a"), s.prefix(1), s.suffix(1), s.dropFirst(), s.dropLast(2))
+    _ = (s.prefix(1), s.suffix(1), s.dropFirst(), s.dropLast(2))
     _ = (strings.splitOnce(s, separator: ","), strings.splitLast(s, separator: ","))
     _ = (s.byteOffset(of: "a"), s.lastByteOffset(of: "a"), s.lowercased(), s.uppercased())
     _ = (s.trimmed(), s.normalized(.nfc), s.replacing("a", with: "b"))
@@ -35,9 +35,9 @@ func texts(_ s: String) {
 func items(_ l: [Int], _ s: Set<Int>, _ d: [String: Int]) {
     let isBig = { (n: Int) -> Bool in n > 3 }
     _ = (l.last, l.last { n in n > 1 })
-    _ = (l.firstIndex(of: 1), l.lastIndex(of: 1), l.lastIndex(where: isBig))
+    _ = (l.lastIndex(of: 1), l.lastIndex(where: isBig))
     _ = (l.prefix(1), l.suffix(1), l.dropFirst(), l.dropLast(), l.min(), l.max())
-    _ = (l.allSatisfy(isBig), l.contains(where: isBig), l.hasPrefix([1]), l.hasSuffix([1]))
+    _ = (l.allSatisfy(isBig), l.contains(where: isBig))
     _ = (l.sorted(), l.sorted { a, b in a > b }, l.sorted(byKey: { n in -n }), l.reversed(), l.filter(isBig))
     _ = (collections.deduped(l), s.union(s), s.intersection(s), s.subtracting(s), s.filter(isBig))
     _ = (s.isSubset(of: s), s.isSuperset(of: s), d.filter { _, n in n > 1 })
@@ -51,14 +51,12 @@ func numbers(_ n: Int, _ x: Float64, _ d: decimal.Decimal, _ m: money.Money) {
 }
 
 func dates(_ n: Int, _ day: datetime.CivilDate, _ weekday: datetime.Weekday) {
-    _ = (time.Duration.milliseconds(n), time.Duration.seconds(n), time.Duration.minutes(n), time.Duration.hours(n))
     _ = (datetime.Span.years(n), datetime.Span.months(n), datetime.Span.weeks(n), datetime.Span.days(n))
     _ = (day.addingMonths(n), day.addingDays(n), day.addingYears(n), weekday.next(), weekday.previous())
 }
 
 func files(_ path: String, _ bytes: [UInt8]) {
-    _ = (fs.append(path, "a"), fs.appendBytes(path, bytes), fs.write(path, "a"))
-    _ = (fs.writeString(path, "a"), fs.writeBytes(path, bytes))
+    _ = (fs.append(path, "a"), fs.appendBytes(path, bytes))
 }
 
 func database(_ db: sql.MockSqlDb) {
@@ -87,13 +85,19 @@ func again(_ policy: tasks.RetryPolicy) {
     _ = tasks.retry(attempts: 3, delay: time.Duration.zero()) { () -> Result<Int, String> in .ok(1) }
     _ = tasks.retryWithPolicy(policy) { () -> Result<Int, String> in .ok(1) }
 }
+
+func rest(_ a: Int?, _ b: Result<Int, String>) -> Ordering {
+    if a.unwrapOr(0) > b.unwrapOr(1) { return .greater }
+    return Ordering.less
+}
 "#;
 
 #[test]
 fn every_row_of_the_library_changes_a_call() {
     let library = NEIGHBORS.iter().map(|row| row.kind);
     let kinds: BTreeSet<_> = library.map(|name| Kind::named(name).unwrap()).collect();
-    let changed = support::changes(CALLS, kinds);
+    let mut changed = support::changes(CALLS, kinds);
+    changed.changes.retain(|change| change.question.is_some());
     let diagnostics = &changed.sema.diagnostics;
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     assert_eq!(changed.dropped, []);
@@ -132,7 +136,10 @@ fn every_row_of_the_library_changes_a_call() {
 /// Two rows for the same call would make two entries of one question.
 #[test]
 fn every_row_says_something_else() {
-    let rows: BTreeSet<_> = NEIGHBORS.iter().map(|row| (row.written, row.instead)).collect();
+    let rows: BTreeSet<_> = NEIGHBORS
+        .iter()
+        .map(|row| (row.written, row.instead))
+        .collect();
     assert_eq!(rows.len(), NEIGHBORS.len());
     let lines = include_str!("../../../stdlib/mutations.tsv").lines();
     let lines = lines.filter(|line| !line.is_empty() && !line.starts_with('#'));

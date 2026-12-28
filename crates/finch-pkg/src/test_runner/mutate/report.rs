@@ -19,6 +19,9 @@ fn entry(change: &Change, paths: &Paths) -> String {
     let (path, line) = (paths.show(&place.path), place.line);
     let short = |text| shorten(text, MOST_TEXT);
     let (text, form) = (short(&change.text), short(&change.form));
+    if form.is_empty() {
+        return format!("{path}:{line}: `{text}` could be left out");
+    }
     format!("{path}:{line}: `{text}` could be `{form}`")
 }
 

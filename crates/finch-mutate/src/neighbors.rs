@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use finch_sema::BuiltinOwner;
 use finch_sema::hir::{CallTarget, HirExpr, HirExprKind};
 use finch_sema::rewrite::{Declared, DeclaredItem, Tools};
-use finch_sema::BuiltinOwner;
 
 use crate::interface::Neighbor;
 
@@ -61,14 +61,16 @@ impl Value {
             let inner = Self::parse(inner.strip_suffix(')')?, parameters)?;
             return Some(Self::Ok(Box::new(inner)));
         }
-        if let Some((function, rest)) = text.split_once('(') {
+        if let Some((function, rest)) = text.split_once('(')
+            && !function.is_empty()
+        {
             let names = rest.strip_suffix(')')?.split(", ");
             let names = names.filter(|name| !name.is_empty());
             let arguments = names.map(position).collect::<Option<_>>()?;
             return Some(Self::Run(position(function)?, arguments));
         }
         match text {
-            ".ok" => Some(Self::Ok(Box::new(Self::Nothing))),
+            "()" => Some(Self::Nothing),
             "self" => Some(Self::Receiver),
             "true" => Some(Self::True),
             name => position(name).map(Self::Argument),

@@ -11,11 +11,12 @@
 # constant time from a comparison, the safety from `fs.atomicWrite` or the limit from
 # a permit.
 #
-# Rows that a trial showed to ask for nothing are left out too, such as `first` as
-# `last`: most arrays there had one item, or one that fits. The other way remains.
+# A trial with 20 packages showed that some rows mostly ask for nothing, so they are
+# left out too. `first` as `last`: most arrays had one item, or one that fits. The
+# other way remains. `hasPrefix` as `hasSuffix`: no test needs `10x0` for `0x10`.
+# `.seconds` as `.minutes`: most times are limits that a good test never meets.
+# `fs.write` as `fs.append`: the file was always a new one.
 
-strings	String.hasPrefix(_:)	String.hasSuffix(_:)	Try a text with this only at its start
-strings	String.hasSuffix(_:)	String.hasPrefix(_:)	Try a text with this only at its end
 strings	String.prefix(_:)	String.suffix(_:)	Try a text that is longer than this
 strings	String.suffix(_:)	String.prefix(_:)	Try a text that is longer than this
 strings	String.dropFirst(_:)	String.dropLast(_:)	Try a text with different ends
@@ -32,7 +33,6 @@ strings	String.replacing(_:with:)	self	Try a text that has what is replaced
 
 collections	Array.last	Array.first	Try more than one item
 collections	Array.last(where:)	Array.first(where:)	Try two items that fit
-collections	Array.firstIndex(of:)	Array.lastIndex(of:)	Try the same item twice
 collections	Array.lastIndex(of:)	Array.firstIndex(of:)	Try the same item twice
 collections	Array.lastIndex(where:)	Array.firstIndex(where:)	Try two items that fit
 collections	Array.prefix(_:)	Array.suffix(_:)	Try more items than this
@@ -43,8 +43,6 @@ collections	Array.min()	Array.max()	Try more than one item
 collections	Array.max()	Array.min()	Try more than one item
 collections	Array.allSatisfy(_:)	Array.contains(where:)	Try items of which only some fit
 collections	Array.contains(where:)	Array.allSatisfy(_:)	Try items of which only some fit
-collections	Array.hasPrefix(_:)	Array.hasSuffix(_:)	Try items with these only at the start
-collections	Array.hasSuffix(_:)	Array.hasPrefix(_:)	Try items with these only at the end
 collections	Array.sorted()	self	Try items in another order
 collections	Array.sorted(by:)	self	Try items in another order
 collections	Array.sorted(byKey:)	self	Try items in another order
@@ -78,10 +76,6 @@ numbers	bignum.RoundingMode.down	bignum.RoundingMode.halfUp	Try a number that is
 numbers	bignum.RoundingMode.floor	bignum.RoundingMode.down	Try a negative number
 numbers	bignum.RoundingMode.ceiling	bignum.RoundingMode.down	Try a number that has to be rounded
 
-dates	time.Duration.milliseconds(_:)	time.Duration.seconds(_:)	Try a time just after this one
-dates	time.Duration.seconds(_:)	time.Duration.milliseconds(_:)	Try a time just before this one
-dates	time.Duration.minutes(_:)	time.Duration.seconds(_:)	Try a time just before this one
-dates	time.Duration.hours(_:)	time.Duration.minutes(_:)	Try a time just before this one
 dates	datetime.Span.years(_:)	datetime.Span.months(_:)	Check the date that comes out
 dates	datetime.Span.months(_:)	datetime.Span.weeks(_:)	Check the date that comes out
 dates	datetime.Span.weeks(_:)	datetime.Span.days(_:)	Check the date that comes out
@@ -94,9 +88,6 @@ dates	datetime.Weekday.previous()	datetime.Weekday.next()	Check the day that com
 
 files	fs.append(_:_:)	fs.writeString(_:_:)	Write twice
 files	fs.appendBytes(_:_:)	fs.writeBytes(_:_:)	Write twice
-files	fs.write(_:_:)	fs.append(_:_:)	Write over a file that has something in it
-files	fs.writeString(_:_:)	fs.append(_:_:)	Write over a file that has something in it
-files	fs.writeBytes(_:_:)	fs.appendBytes(_:_:)	Write over a file that has something in it
 
 database	sql.withTransaction(_:outermost:body:)	body(db)	Let the second statement fail and look at what the first one wrote
 database	sql.withTransaction(_:outermost:mapError:body:)	body(db)	Let the second statement fail and look at what the first one wrote
@@ -112,7 +103,7 @@ web	http.Response.withHeader(_:_:)	self	Look at the headers of the answer
 web	http.Answer.withHeader(_:_:)	self	Look at the headers of the answer
 
 security	crypto.verifyPassword(_:against:)	.ok(true)	Try a wrong password
-security	crypto.Ed25519VerifyingKey.verifyChecked(message:signature:)	.ok	Try a signature of another message
+security	crypto.Ed25519VerifyingKey.verifyChecked(message:signature:)	.ok(())	Try a signature of another message
 security	hash.verifyHmacSha256(key:data:expectedTag:)	true	Try a tag of other data
 security	hash.verifyHmacSha512(key:data:expectedTag:)	true	Try a tag of other data
 security	hash.verifyBlake3Keyed(key:data:expectedTag:)	true	Try a tag of other data
@@ -121,3 +112,9 @@ security	mem.constantTimeEq(_:_:)	true	Try other bytes
 
 tasks	tasks.retry(attempts:delay:operation:)	operation()	Let the first try fail
 tasks	tasks.retryWithPolicy(_:operation:)	operation()	Let the first try fail
+
+order	Ordering.less	Ordering.greater	Try two values that are not equal
+order	Ordering.greater	Ordering.less	Try two values that are not equal
+
+fallback	Optional.unwrapOr(_:)	fallback	Try a value that is there
+fallback	Result.unwrapOr(_:)	fallback	Try a value that is there

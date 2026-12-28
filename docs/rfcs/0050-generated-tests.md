@@ -179,7 +179,10 @@ found: linksLeadThere, after 45 tries. Saved as tests/failures/lib/linksLeadTher
 ```sh
 finch mutate                            # the whole package
 finch mutate --changed main             # only lines that differ from a branch
+finch mutate --also border              # with a kind that does not run by default
 ```
+
+The last one shows:
 
 ```text
 src/uri/parser.finch:100: `parsed > Int(UInt16.max)` could be `>=`
@@ -281,13 +284,13 @@ So there are two parts. A small **interface** changes Finch code and is always r
 ```rust
 pub trait Transform: Sync {
     /// `border`, as the report and `// finch-mutate: allow(border)` name it.
-    const NAME: &'static str;
+    fn name(&self) -> &'static str;
     /// Every other form of `here`. None if the transform has nothing to say.
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>);
 }
 
 impl Transform for Border {
-    const NAME: &'static str = "border";
+    fn name(&self) -> &'static str { "border" }
     fn forms(&self, here: Place<'_>, make: &mut Make<'_>) {
         match here.binary() {
             Some((Lt, a, b)) => make.either(Le, a, b),
@@ -314,12 +317,12 @@ impl Transform for Border {
 
 | Leave something out | Change | Known from | Runs |
 | --- | --- | --- | --- |
-| `call` | A call whose result nobody uses | PIT, Mull, Google | yes |
-| `store` | An assignment | Google, Major | yes |
-| `branch` | The block of an `if` or `else` | Stryker, go-mutesting | yes |
+| `call` | A call whose result nobody uses | PIT, Mull, Google | yes, 16 of 25 |
+| `store` | `x = e` | Google, Major | yes, 16 of 31. It is close: 13 of the others are in one file that clears two fields everywhere |
+| `branch` | The block of an `if` or `else` | Stryker, go-mutesting | not built: without the block of an `if` is the same as its condition always false |
 | `arm` | A match arm, or one of its `\|` patterns, if `_` can take over | cargo-mutants, mutant | yes |
-| `check` | A `precondition` | SuMo | yes |
-| `ignore` | The `?` of a call without a value: its error is dropped | MutPy, Lima | yes |
+| `check` | A `precondition` | SuMo | not built: only a program that stops could show it, and the trial found none of these useful |
+| `ignore` | The `?` of a call without a value: its error is dropped | MutPy, Lima | asked: 2 of 25. The rest say that a disk or a database never fails in a test |
 | `cleanup` | The block of `onExit`, or of `drop` | Infection, zentinel, MuCPP | yes |
 | `item` | One item of a written array, dictionary or set | Infection, similar in Stryker | yes |
 | `field` | One change in `copy(...)` | K-Gene, cargo-mutants | yes |
@@ -329,41 +332,41 @@ impl Transform for Border {
 
 | Decide otherwise | Change | Known from | Runs |
 | --- | --- | --- | --- |
-| `condition` | A condition or guard is always true, always false | PIT, Stryker, cargo-mutants, Google | yes |
-| `negate` | A condition is reversed | go-mutesting, swift-mutation-testing, mutaml | yes |
-| `missing` | `if let`, `guard let` and `?.` find `nil` | K-Gene | yes |
-| `fallback` | `a ?? b` and `a.unwrapOr(b)` always give `b` | K-Gene, Stryker.NET | yes |
-| `loop` | A loop runs no round | Infection, cosmic-ray | yes |
+| `condition` | A condition or guard is always true, always false | PIT, Stryker, cargo-mutants, Google | yes, 13 of 25 |
+| `negate` | A condition is reversed | go-mutesting, swift-mutation-testing, mutaml | yes, 7 of 14 |
+| `missing` | `if let`, `guard let` and `?.` find `nil` | K-Gene | yes, 21 of 25 |
+| `fallback` | `a ?? b` and `a.unwrapOr(b)` always give `b` | K-Gene, Stryker.NET | yes, 18 of 25 |
+| `loop` | A `for` loop runs no round. `condition` does it for `while` | Infection, cosmic-ray | yes, 8 of 10 |
 | `once` | A loop runs one round at most | MutPy (off) | asked |
 | `reverse` | A loop over an array begins at the end | MutPy (off) | asked |
-| `jump` | `break` and `continue` | Infection, cosmic-ray, Proteum | yes |
+| `jump` | `continue` to `break`. The other way was useful 0 times of 2, and often never ends | Infection, cosmic-ray, Proteum | yes, 10 of 12 |
 
 | Compare and calculate otherwise | Change | Known from | Runs |
 | --- | --- | --- | --- |
-| `border` | `<` and `<=`, `>` and `>=` | PIT, Stryker, Mull, Infection | yes |
-| `exact` | `<` and `>` to `!=`, `<=` and `>=` to `==` | Major, Dextool | asked: none of seven entries in the trial was useful |
-| `equal` | `==` and `!=` | All | yes |
-| `order` | `.less` and `.greater` as the result of a comparison | Infection | yes |
-| `logic` | `&&` and `\|\|` | Stryker, cargo-mutants, Infection | yes |
-| `side` | `a && b` to `a` or `b`, the same for `\|\|` | Google, go-mutesting | yes |
-| `arithmetic` | `+` and `-`, `*` and `/`, `%` to `*`, also in `+=` and `&+` | All | yes |
-| `plain` | `x += e` to `x = e` | mutmut, gremlins, muJava | yes |
-| `bits` | `&` and `\|`, `^` to `&`, `<<` and `>>` | PIT, cargo-mutants, Mull, Infection | yes |
-| `sign` | `-a` to `a`, `!a` to `a` | PIT, Stryker, cargo-mutants | yes |
-| `range` | `..<` and `...` | Muter, mutant | yes |
+| `border` | `<` and `<=`, `>` and `>=` | PIT, Stryker, Mull, Infection | asked: 6 of 25, and 11 of 24 in `uri` and `toml`. Most are limits of a size, and `if end > start` before a slice |
+| `exact` | `<` and `>` to `!=`, `<=` and `>=` to `==` | Major, Dextool | asked: none of seven entries in the trial was useful, and 5 of 25 later |
+| `equal` | `==` and `!=` | All | yes, 18 of 25 |
+| `order` | `.less` and `.greater` as the result of a comparison | Infection | yes, tests noticed all 38 |
+| `logic` | `&&` and `\|\|` | Stryker, cargo-mutants, Infection | yes, 12 of 20 without `precondition` |
+| `side` | `a && b` to `a` or `b`, the same for `\|\|` | Google, go-mutesting | yes, 14 of 25 |
+| `arithmetic` | `+` and `-`, `*` and `/`, `%` to `*`, also in `+=` and `&+` | All | yes, 20 of 25 |
+| `plain` | `x += e` to `x = e` | mutmut, gremlins, muJava | yes, 9 of 15 |
+| `bits` | `&` and `\|`, `^` to `&`, `<<` and `>>` | PIT, cargo-mutants, Mull, Infection | yes, 9 of 15. The other six only spread the bits of a hash |
+| `sign` | `-a` to `a`, `!a` to `a` | PIT, Stryker, cargo-mutants | yes, 17 of 25 |
+| `range` | `..<` and `...` | Muter, mutant | asked: 4 of 20. A slice that ends after the last item gives the same |
 
 | Give another value | Change | Known from | Runs |
 | --- | --- | --- | --- |
 | `result` | A function or closure returns `nil`, `false`, `0`, `""`, `[]` or `.ok` of these at once | PIT, cargo-mutants, Descartes | yes |
 | `answer` | A call runs, and its result is replaced by such a value | mutest-rs | asked |
-| `flag` | `true` and `false`, where written | Stryker, Infection | yes |
+| `flag` | `true` and `false`, where written | Stryker, Infection | yes, 16 of 25 |
 | `case` | Another case of the enum with the same payload | SuMo, xcmutate (off) | asked |
 | `sibling` | Another field of the same type: `order.first` to `order.last` | Proteum, muJava | asked |
 | `variable` | Another parameter or local of the same type | Mothra, Proteum | asked |
 | `argument` | A call becomes one of its arguments of the same type | PIT (off) | asked |
 | `swap` | Two arguments of the same type change places | Arcmutate, Gambit (off) | asked |
 | `start` | A field begins with the simplest value of its type | muJava, Major | asked |
-| `number` | A written number plus one, minus one, or zero | PIT (off), Infection | asked |
+| `number` | A written number plus one, minus one, or zero | PIT (off), Infection | asked: 5 of 25 |
 | `text` | A written text becomes empty, an empty one `"?"` | Stryker, mutmut | asked |
 | `regex` | In a written pattern: no anchor, another quantifier, a class reversed | weapon-regex | asked |
 
@@ -375,31 +378,38 @@ impl Transform for Border {
 
 **Changes of the library.** Ryan: "we should consider some stdlib mutations also". Many mistakes are a call of the wrong neighbor, or a call that somebody forgot. Only the library knows its neighbors, so it lists them, and each row says **which test is missing**:
 
-| Library | Change | Asks, for example |
-| --- | --- | --- |
-| `strings` | `hasPrefix` and `hasSuffix`, `prefix` and `suffix`, `splitOnce` and `splitLast`, `lowercased` and `uppercased`. Leave out `trimmed`, `lowercased`, `normalized` | Try text with spaces around it |
-| `collections` | `min` and `max`, `first` and `last`, `firstIndex` and `lastIndex`, `allSatisfy` and `contains`, `union` and `intersection`, `isSubset` and `isSuperset`. Leave out `sorted`, `reversed`, `deduped`, `filter` | Try items in another order |
-| `numbers` | `min` and `max`, `floor` and `ceil`, another `RoundingMode`. Leave out `abs`, `clamped` | Try an amount that ends in half a cent |
-| `dates` | `.seconds` and `.milliseconds`, `.minutes` and `.hours`, `addingMonths` and `addingDays`, `next` and `previous` weekday | Try a date near the end of a month |
-| `files` | `append` to `writeString` | Write twice |
-| `database` | `withTransaction` runs its block without one. Two parameters of the same type change places | Let the second statement fail |
-| `web` | Leave out `errorForStatus`, a header or a query parameter. `followingRedirects` the other way | Let the server answer 500 |
-| `security` | `verifyPassword` and the check of a signature always succeed | Try a wrong password |
-| `tasks` | `retry` tries once. `withTimeout` has no limit | Let the first try fail |
+| Library | Change | Asks, for example | Runs |
+| --- | --- | --- | --- |
+| `strings` | `prefix` and `suffix`, `dropFirst` and `dropLast`, `splitOnce` and `splitLast`. Leave out `trimmed`, `lowercased`, `uppercased`, `normalized`, `replacing` | Try text with spaces around it | yes, 17 of 25 |
+| `collections` | `last` to `first`, `min` and `max`, `prefix` and `suffix`, `allSatisfy` and `contains`, `union` and `intersection`, `isSubset` and `isSuperset`. Leave out `sorted`, `reversed`, `deduped`, `filter` | Try items in another order | yes, 21 of 25 |
+| `numbers` | `min` and `max`, `floor` and `ceil`, another `RoundingMode`. Leave out `abs`, `clamped` | Try an amount that ends in half a cent | yes, 13 of 25 |
+| `dates` | `addingMonths` and `addingDays`, `next` and `previous` weekday, the units of a `Span` | Try a date near the end of a month | yes, tests noticed all |
+| `files` | `append` to `writeString` | Write twice | yes, tests noticed all |
+| `database` | `withTransaction` runs its block without one | Let the second statement fail | yes, 4 of 4 |
+| `web` | Leave out `errorForStatus`, a header or a query parameter | Let the server answer 500 | yes, 10 of 12 |
+| `security` | `verifyPassword` and the check of a signature always succeed | Try a wrong password | yes, tests noticed all |
+| `tasks` | `retry` tries once | Let the first try fail | yes, no call in our programs |
+
+A trial with 20 packages removed some rows of the first plan. `first` as `last` and
+`firstIndex` as `lastIndex` were useful about 5 times of 20, since most arrays have one item
+that fits. `hasPrefix` as `hasSuffix` asks for a text such as `10x0` in place of `0x10`.
+`.seconds` as `.minutes` was useful 2 times of 20: most times are limits that a good test
+never meets. `withTimeout` without a limit has another result type and would hang. Two
+parameters that change places belong to `swap`, and `followingRedirects` is done by `flag`.
 
 ```text
-src/shop/orders.finch:41: `withTransaction` could run without a transaction
-    3 tests come here, and none has a statement that fails. Let the second statement fail
+src/shop/orders.finch:41: `sql.withTransaction(db) { ... }` could be `body(db)`
+    3 tests come here, and all of them pass with the change. Let the second statement fail and look at what the first one wrote
 ```
 
-- **The list is a file beside the library**, `stdlib/mutations.tsv`, as `native-docs.tsv` is for documentation: the function, what stands there instead, and the question. It names declarations and never matches text. A new function comes with its row.
+- **The list is a file beside the library**, `stdlib/mutations.tsv`, as `native-docs.tsv` is for documentation: the kind, the function, what stands there instead, and the question. It names declarations and never matches text. A new function comes with its row.
 - **A test of the compiler checks every row:** both functions exist, and one can stand for the other with the same types. So `withZoneSameCivil`, which can fail, has no row with `withZoneSameInstant`, which cannot.
 - **Only what a test can notice every time.** `constantTimeEquals` to `==` differs in time only, `atomicWrite` to `write` only when the power fails, and `withPermit` without a permit only if tasks meet. They have no row.
 - All nine run by default. Later a package declares the same beside its own functions, with step 5.
 
 This changes *calls* of the library in your program, and never the library itself. The library is a package like any other: `finch mutate stdlib/uri` changes it and runs its tests. That is our first use, and the table under [what was checked](#what-was-checked) comes from it.
 
-**37 kinds run by default, and 18 when asked for:** `--also number,swap` adds some, `--only border,call` picks some. *Asked* are kinds that another engine leaves off, that nobody measured, or that mostly change messages and sizes. The share of useful entries in Finch code decides later which ones move. These are explicit lists and nothing guesses.
+**What runs by default follows from the counts.** A number in the last column says how many of the entries that no test noticed deserve a test: up to 25, read one by one, from `uri`, `toml` and packages of Wisps. A kind of which more than half ask for nothing runs only when asked for: `--also border,number` adds some, `--only border,call` picks some. A row without a number is not built yet, and shows the plan. These are explicit lists and nothing guesses.
 
 **Three changes are enough for a comparison.** A comparison has three outcomes: less, equal, greater. `<=`, `!=` and *always false* each differ from `<` in exactly one of them. So tests that notice these three notice every other change of `<`, such as `>=`. The same holds for `<=`, `>` and `>=`. That is why there is no `<` to `>=` here, though most engines have it.
 
@@ -425,7 +435,7 @@ This changes *calls* of the library in your program, and never the library itsel
 | Two changes at once | Costs the square of the runs |
 | Overloads, inheritance, access, `goto` | Finch has none, or it is a compile error |
 
-**Where nothing is changed.** Google got from 15% useful entries to 89%, mostly by [leaving out such code](https://arxiv.org/html/2102.11378v2): logging, time measurement and settings. Finch does it by a fixed list of declarations and not by names or patterns: calls of `log` and `print`, the text of `precondition` and `assert`, `Display` and `Debug`, capacities given to a collection, and all tests. The guide shows this list.
+**Where nothing is changed.** Google got from 15% useful entries to 89%, mostly by [leaving out such code](https://arxiv.org/html/2102.11378v2): logging, time measurement and settings. Finch does it by a fixed list of declarations and not by names or patterns: calls of `log`, `print`, `precondition` and `assert`, `Display` and `Debug`, capacities given to a collection, and all tests. The guide shows this list.
 
 **Fewer entries for one line.** All forms run. The report shows one entry for each line, the first in the order of the tables above that no test noticed, and `--all` shows the rest. The library's rows come first of all, because they name the missing test. If a whole call can go unnoticed, nobody needs to read that a number in it can change too. [Trail of Bits](https://blog.trailofbits.com/2026/04/01/mutation-testing-for-the-agentic-era/) reports in the same order.
 
@@ -553,7 +563,7 @@ def test_links(a, b): ...
 | --- | --- | --- |
 | 1 | *Done.* `testing.Draw`, a test with a `Draw`, fixed seed, failures made smaller, also after a trap. `@Test(tries:)`, `--seed`, `--tries`. Ranges in `@Test(arguments: 1...24)` | The bug above is found and small, and three of the tests with seeds are rewritten and shorter |
 | 2 | *Done.* The crate `finch-mutate` with its interface, and `finch mutate` for a package with the fourteen kinds for operators, conditions and written values (`condition`, `negate`, `border`, `exact`, `equal`, `logic`, `side`, `arithmetic`, `plain`, `bits`, `sign`, `range`, `flag`, `number`), limits and `allow` | Every form compiles for the whole library. Two people used the list, see above |
-| 3 | `finch mutate --changed`, and the other 41 kinds, the library's first, each with its share of useful entries for three packages | A kind of which more than half is useless leaves the default |
+| 3 | *Done:* `finch mutate --changed`, the nine kinds of the library, and `call`, `store`, `ignore`, `missing`, `fallback`, `loop`, `jump` and `order`. *Not built:* `branch` and `check`, see the table. *Next:* the other 22 kinds, `result` first, each with its share of useful entries for three packages | A kind of which more than half is useless leaves the default |
 | 4 | Saved failures in `tests/failures/`, and `finch fuzz` with coverage, constants, limits and `target/fuzz/` | It finds something in the library in a night |
 | 5 | An RFC for the interface as a module of Finch, and kinds of a package's own | The catalog is complete and `lint --fix` works through the same interface |
 
@@ -637,7 +647,7 @@ I ran the tests that were left out because the value never differed. **None fail
 
 **Computed:** that three changes are enough for each comparison, over all outcomes and all sets of tests. NaN is a fourth outcome and was not part of it.
 
-**Not measured:** the catalog beyond the six kinds, and how many of its entries are useful in Finch code. The numbers of Google are for other languages. The interface is a design, and its Rust above has not been compiled.
+**Not measured:** the kinds without a number in the catalog. The numbers of Google are for other languages. One reader judged the entries, so a count can be off by two or three.
 
 **Only read:** the runner, the lowering, and all other tools. Of the study on property tests we read the abstract, and of the papers on mutation too.
 

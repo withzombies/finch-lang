@@ -22,6 +22,6 @@ mod written;
 pub use catalog::Kind;
 pub use change::{Change, ChangePlace, Dropped, Scope, Selection};
 pub use check::{Changed, check_changed};
-pub use interface::{Make, Neighbor, Number, Operand, Operator, Place, Sign, Transform};
+pub use interface::{Make, Neighbor, Number, Operand, Operator, Place, Sign, Statement, Transform};
 pub use neighbors::NEIGHBORS;
-pub use unchanged::{Arguments, UNCHANGED_CALLS, UNCHANGED_TRAITS, UnchangedCall};
+pub use unchanged::{Arguments, KEPT_CALLS, UNCHANGED_CALLS, UNCHANGED_TRAITS, UnchangedCall};

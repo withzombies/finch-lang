@@ -6,23 +6,23 @@ to the changed place. If all of them still pass, it tells you the line and
 the change.
 
 ```finch
-pub func isLow(_ port: Int) -> Bool { port < 1024 }
+pub func isAllowed(_ port: Int, asRoot: Bool) -> Bool { asRoot || port >= 1024 }
 
 @Test
-func portsBelow1024AreLow() {
-    #expect(isLow(80))
-    #expect(!isLow(5000))
+func lowPortsAreForRoot() {
+    #expect(isAllowed(5000, asRoot: false))
+    #expect(!isAllowed(80, asRoot: false))
 }
 ```
 
 ```console
 $ finch mutate
-src/lib.finch:1: `port < 1024` could be `<=`
-    1 test comes here, and both sides are never equal
-2 changes: 1 noticed, 1 not. 0.2 s
+src/lib.finch:1: `asRoot || port >= 1024` could be `port >= 1024`
+    1 test comes here, and it never gives another value
+3 changes: 2 noticed, 1 not. 0.2 s
 ```
 
-No test asks about port 1024. Add `#expect(!isLow(1024))`, and the entry is gone.
+No test asks about root. Add `#expect(isAllowed(80, asRoot: true))`, and the entry is gone.
 
 The command changes only the package that you name. Its tests, its `tests`
 folder and its dependencies stay as they are. Nothing is written to your
@@ -44,6 +44,14 @@ Each entry has a reason:
 | `3 tests come here, and it is always false` | Add a test in which the condition holds |
 | `3 tests come here, and it never gives another value` | Add a test in which the two forms differ |
 | `3 tests come here, and all of them pass with the change` | A result is wrong and nobody checks it. Check it |
+
+`could be left out` means that a statement can be gone. An entry about a function of
+the library also says which test is missing:
+
+```console
+src/shop/orders.finch:41: `sql.withTransaction(db) { ... }` could be `body(db)`
+    3 tests come here, and all of them pass with the change. Let the second statement fail and look at what the first one wrote
+```
 
 The report shows one entry for each line, because one test often settles all
 of them. `--all` shows every entry.
@@ -94,7 +102,7 @@ finch mutate src/ports/parser.finch
 
 # Only some kinds, or one more than usual
 finch mutate --only border,equal
-finch mutate --also number
+finch mutate --also border,number
 
 # Only lines that differ from a branch, for a review
 finch mutate --changed main
@@ -112,20 +120,42 @@ finch mutate --deny-missed
 
 | Kind | Change | By default |
 | --- | --- | --- |
+| `strings` | `prefix` and `suffix`, `trimmed` left out, and the like | yes |
+| `collections` | `last` to `first`, `sorted` left out, and the like | yes |
+| `numbers` | `min` and `max`, another `RoundingMode`, `abs` left out, and the like | yes |
+| `dates` | `addingMonths` and `addingDays`, `next` and `previous`, and the like | yes |
+| `files` | `fs.append` to `fs.writeString` | yes |
+| `database` | `sql.withTransaction` runs its block without a transaction | yes |
+| `web` | A header, a query parameter or `errorForStatus` left out | yes |
+| `security` | `verifyPassword` or the check of a signature always succeeds | yes |
+| `tasks` | `tasks.retry` tries once | yes |
+| `call` | A call whose result nobody uses is left out | yes |
+| `store` | `x = e` is left out | yes |
+| `ignore` | `save()?` goes on after an error | asked |
 | `condition` | A condition is always true, or always false | yes |
 | `negate` | A condition is reversed | yes |
-| `border` | `<` and `<=`, `>` and `>=` | yes |
+| `missing` | `if let`, `guard let` and `?.` find `nil` | yes |
+| `fallback` | `a ?? b` and `a.unwrapOr(b)` to `b` | yes |
+| `loop` | A `for` loop runs no round | yes |
+| `jump` | `continue` to `break` | yes |
+| `border` | `<` and `<=`, `>` and `>=` | asked |
 | `exact` | `<` and `>` to `!=`, `<=` and `>=` to `==` | asked |
 | `equal` | `==` and `!=` | yes |
+| `order` | `.less` and `.greater` | yes |
 | `logic` | `&&` and `\|\|` | yes |
 | `side` | `a && b` to `a` or `b`, the same for `\|\|` | yes |
 | `arithmetic` | `+` and `-`, `*` and `/`, `%` to `*`, also in `+=` and `&+` | yes |
 | `plain` | `x += e` to `x = e` | yes |
 | `bits` | `&` and `\|`, `^` to `&`, `<<` and `>>` | yes |
 | `sign` | `-a` to `a`, `!a` to `a` | yes |
-| `range` | `..<` and `...` | yes |
+| `range` | `..<` and `...` | asked |
 | `flag` | `true` and `false`, where written | yes |
 | `number` | A written number plus one, minus one, or zero | asked |
+
+The first nine change only calls of the library, and the rows are in
+[`stdlib/mutations.tsv`](https://github.com/withzombies/finch-lang/blob/main/stdlib/mutations.tsv).
+Kinds that are *asked* found too few missing tests in our own programs. Try `border` where the
+limits matter: `port < 1024` as `<=` asks for a test with port 1024.
 
 Two forms that give the same change appear once. For example, `equal` reverses
 the condition `a == b`, so `negate` leaves it alone.
@@ -146,10 +176,12 @@ Texts for people and sizes that only save work do not need tests. So these stay
 as they are:
 
 - the arguments of `print`
+- the arguments of `precondition` and `assert`, which show only in a program that stops
 - the arguments of `log.log`, `log.trace`, `log.debug`, `log.info`, `log.warn` and `log.error`,
   also as methods of a logger
 - the capacity in `buffer` of a stream or an array, `mem.withBuffer` and `mem.checkout`
 - the methods of `Display` and `Debug`
+- calls of `tasks.sleep` and `tasks.yieldNow`, which are never left out
 - everything in tests, in `*_tests.finch` files and in the `tests` folder
 
 `while true`, the constants of a module and the default values of fields and

@@ -4,10 +4,10 @@
 use finch_syntax::allow_comments::Allowed;
 use serde::{Deserialize, Serialize};
 
-use crate::interface::{Make, Place, Transform};
+use crate::interface::{Make, Place, Statement, Transform};
 use crate::transforms::{
-    Arithmetic, Bits, Border, Condition, Equal, Exact, Flag, Library, Logic, Negate, OtherNumber,
-    Plain, Range, Side, Unsigned,
+    Arithmetic, Bits, Border, Condition, Equal, Exact, Fallback, Flag, Ignore, Jump, LeftOut,
+    Library, Logic, Missing, Negate, OtherNumber, Plain, Range, Side, Unsigned,
 };
 
 struct Entry {
@@ -35,21 +35,68 @@ const fn asked(transform: &'static dyn Transform, change: &'static str) -> Entry
 }
 
 /// The order decides which entry a line of source shows first.
-static CATALOG: [Entry; 23] = [
-    runs(&Library("strings"), "`hasPrefix` and `hasSuffix`, `trimmed` left out, and the like"),
-    runs(&Library("collections"), "`first` and `last`, `sorted` left out, and the like"),
-    runs(&Library("numbers"), "`min` and `max`, another `RoundingMode`, `abs` left out, and the like"),
-    runs(&Library("dates"), "`.minutes` and `.hours`, `addingMonths` and `addingDays`, and the like"),
-    runs(&Library("files"), "`fs.append` and `fs.writeString`"),
-    runs(&Library("database"), "`sql.withTransaction` runs its block without a transaction"),
-    runs(&Library("web"), "A header, a query parameter or `errorForStatus` left out"),
-    runs(&Library("security"), "`verifyPassword` or the check of a signature always succeeds"),
+static CATALOG: [Entry; 31] = [
+    runs(
+        &Library("strings"),
+        "`prefix` and `suffix`, `trimmed` left out, and the like",
+    ),
+    runs(
+        &Library("collections"),
+        "`last` to `first`, `sorted` left out, and the like",
+    ),
+    runs(
+        &Library("numbers"),
+        "`min` and `max`, another `RoundingMode`, `abs` left out, and the like",
+    ),
+    runs(
+        &Library("dates"),
+        "`addingMonths` and `addingDays`, `next` and `previous`, and the like",
+    ),
+    runs(&Library("files"), "`fs.append` to `fs.writeString`"),
+    runs(
+        &Library("database"),
+        "`sql.withTransaction` runs its block without a transaction",
+    ),
+    runs(
+        &Library("web"),
+        "A header, a query parameter or `errorForStatus` left out",
+    ),
+    runs(
+        &Library("security"),
+        "`verifyPassword` or the check of a signature always succeeds",
+    ),
     runs(&Library("tasks"), "`tasks.retry` tries once"),
+    runs(
+        &LeftOut {
+            name: "call",
+            statement: Statement::Call,
+        },
+        "A call whose result nobody uses is left out",
+    ),
+    runs(
+        &LeftOut {
+            name: "store",
+            statement: Statement::Store,
+        },
+        "`x = e` is left out",
+    ),
+    asked(&Ignore, "`save()?` goes on after an error"),
     runs(&Condition, "A condition is always true, or always false"),
     runs(&Negate, "A condition is reversed"),
-    runs(&Border, "`<` and `<=`, `>` and `>=`"),
+    runs(&Missing, "`if let`, `guard let` and `?.` find `nil`"),
+    runs(&Fallback, "`a ?? b` and `a.unwrapOr(b)` to `b`"),
+    runs(
+        &LeftOut {
+            name: "loop",
+            statement: Statement::Loop,
+        },
+        "A `for` loop runs no round",
+    ),
+    runs(&Jump, "`continue` to `break`"),
+    asked(&Border, "`<` and `<=`, `>` and `>=`"),
     asked(&Exact, "`<` and `>` to `!=`, `<=` and `>=` to `==`"),
     runs(&Equal, "`==` and `!=`"),
+    runs(&Library("order"), "`.less` and `.greater`"),
     runs(&Logic, "`&&` and `\\|\\|`"),
     runs(&Side, "`a && b` to `a` or `b`, the same for `\\|\\|`"),
     runs(
@@ -59,7 +106,7 @@ static CATALOG: [Entry; 23] = [
     runs(&Plain, "`x += e` to `x = e`"),
     runs(&Bits, "`&` and `\\|`, `^` to `&`, `<<` and `>>`"),
     runs(&Unsigned, "`-a` to `a`, `!a` to `a`"),
-    runs(&Range, "`..<` and `...`"),
+    asked(&Range, "`..<` and `...`"),
     runs(&Flag, "`true` and `false`, where written"),
     asked(
         &OtherNumber,
