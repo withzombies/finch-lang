@@ -7,7 +7,7 @@ use finch_diagnostics::{Diagnostic, DiagnosticBag, codes};
 
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
-use crate::hir::bind_generics;
+use crate::hir::{HirGenericParam, bind_generics};
 use crate::ids::{DefId, WellKnown};
 use crate::traits::find_conformance;
 use crate::ty::Ty;
@@ -245,6 +245,25 @@ impl StoredFields {
         &mut self,
         ctx: &SemaContext,
         ty: &Ty,
+        check: impl FnMut(&Ty, &mut Self) -> bool,
+    ) -> bool {
+        // Weak fields count too. A type whose declaration is not loaded has
+        // no parts to ask about, and the answer for it is false.
+        let Some(def) = ty.nominal_def() else {
+            return false;
+        };
+        ctx.stored_parts(def).is_some_and(|parts| {
+            let parts = parts.map(|part| part.ty);
+            self.all_parts(ty, ctx.nominal_generics(def), parts, check)
+        })
+    }
+
+    /// [`Self::all`] for a declaration that the caller has looked up.
+    pub(crate) fn all_parts<'p>(
+        &mut self,
+        ty: &Ty,
+        generics: &[HirGenericParam],
+        mut parts: impl Iterator<Item = &'p Ty>,
         mut check: impl FnMut(&Ty, &mut Self) -> bool,
     ) -> bool {
         let (Ty::Struct { def, args } | Ty::Class { def, args } | Ty::Enum { def, args }) = ty
@@ -267,13 +286,8 @@ impl StoredFields {
             return args.iter().all(|arg| check(arg, self));
         }
         self.path.push((*def, size));
-        let subst = bind_generics(ctx.nominal_generics(*def), args);
-        let mut inspect = |field: &Ty| check(&field.substitute(&subst, None), self);
-        // Weak fields count too. A type whose declaration is not loaded has
-        // no parts to ask about, and the answer for it is false.
-        let result = ctx
-            .stored_parts(*def)
-            .is_some_and(|mut parts| parts.all(|part| inspect(part.ty)));
+        let subst = bind_generics(generics, args);
+        let result = parts.all(|part| check(&part.substitute(&subst, None), self));
         self.path.pop();
         result
     }

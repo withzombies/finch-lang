@@ -1,6 +1,8 @@
 //! Regression cases for actor turns, conditional sharing and caller-side ownership.
 
-use finch_sema::{PackageInput, SemaConfig, SemaOutput, check_package, check_source};
+use finch_sema::{
+    PackageInput, SemaConfig, SemaOutput, SendCondition, check_package, check_source,
+};
 
 fn accept(src: &str) -> SemaOutput {
     let out = check_source("actors.finch", src);
@@ -43,7 +45,8 @@ func main() {
 "#,
     );
     let flight = &out.package.modules[&out.package.root_module].classes[0];
-    assert!(flight.is_actor() && out.package.type_facts[&flight.def_id].is_send);
+    let facts = &out.package.type_facts[&flight.def_id];
+    assert!(flight.is_actor() && *facts.send_condition() == SendCondition::Always);
 }
 
 #[test]

@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::hir::TypedPackage;
+use crate::hir::{SendCondition, TypedPackage};
 use crate::ids::CallableKey;
 use crate::meta::{
     MetaFuncEntry, MetaParamEntry, MetaTraitEntry, MetaTraitRef, MetaTypeEntry, MetaTypeKind,
@@ -135,22 +135,19 @@ impl Printer<'_> {
         }
         self.add(name.clone(), text);
 
-        let facts = &entry.facts;
-        if facts.is_send || !facts.send_conditional_params.is_empty() {
-            let params = &facts.send_conditional_params;
-            let needs: Vec<&str> = params
-                .iter()
-                .filter_map(|&i| entry.generics.get(i).map(|g| g.name.as_str()))
-                .collect();
-            let text = if needs.is_empty() {
-                format!("{} can be shared with other tasks", entry.name)
-            } else {
-                let needs = needs.join(" and ");
-                format!(
-                    "{} can be shared with other tasks if {needs} can",
-                    entry.name
-                )
-            };
+        let shared = format!("{} can be shared with other tasks", entry.name);
+        let sharing = match entry.facts.send_condition() {
+            SendCondition::Never => None,
+            SendCondition::Always => Some(shared),
+            SendCondition::IfArguments(stored) => {
+                let needs: Vec<&str> = stored
+                    .iter()
+                    .filter_map(|&i| entry.generics.get(i).map(|g| g.name.as_str()))
+                    .collect();
+                Some(format!("{shared} if {} can", needs.join(" and ")))
+            }
+        };
+        if let Some(text) = sharing {
             self.add(format!("{name}: Send"), text);
         }
 

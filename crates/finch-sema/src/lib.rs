@@ -58,7 +58,7 @@ pub use hir::{
     FuncKind, HirBlock, HirClosureCapture, HirConformance, HirEnum, HirExpr, HirExprKind, HirField,
     HirFunction, HirImpl, HirLocal, HirMatchArm, HirModule, HirModuleLet, HirParam, HirPattern,
     HirPatternKind, HirRecord, HirStmt, HirStmtKind, HirTrait, MaxInvocations, NumericConversion,
-    ParamSummary, SemaMetrics, TypeFacts, TypedPackage, Vis,
+    ParamSummary, SemaMetrics, SendCondition, TypeFacts, TypedPackage, Vis,
 };
 pub use ids::{
     CallableKey, ClosureId, ConformanceId, DefId, LocalId, ModuleId, PackageId, TypeParamId,

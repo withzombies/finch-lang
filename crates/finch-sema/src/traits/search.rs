@@ -4,9 +4,10 @@ use std::cell::Cell;
 use std::collections::HashMap;
 
 use super::builtin::{
-    builtin_iterable_item, is_iter_projection, is_ty_send, iter_projection, satisfies_builtin_trait,
+    builtin_iterable_item, is_iter_projection, iter_projection, satisfies_builtin_trait,
 };
 use super::erased::{erased_bounds, supports_erased_bound};
+use super::send::is_ty_send;
 use crate::assoc::WhereEnv;
 use crate::collect::{FuncSig, SemaContext};
 use crate::hir::HirConformance;

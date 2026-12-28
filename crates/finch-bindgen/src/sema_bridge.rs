@@ -10,7 +10,7 @@ use finch_abi::SupportedTarget;
 use finch_abi::fnv::{FNV1A64_BASIS, fnv1a64};
 use finch_sema::{
     DefId, ExternalFuncSummary, ExternalModuleSummary, ExternalParamSummary, ExternalTypeSummary,
-    ExternalUnselectedHint, IntKind, Ty, TypeFacts,
+    ExternalUnselectedHint, IntKind, SendCondition, Ty, TypeFacts,
 };
 
 use crate::error::BindgenError;
@@ -59,19 +59,19 @@ pub fn binding_summary_to_external_module(
             None
         };
 
+        let mut facts = TypeFacts::new(if non_send_reason.is_some() {
+            SendCondition::Never
+        } else {
+            SendCondition::Always
+        });
+        facts.can_transfer = ty.is_send;
+        facts.has_drop = true;
+        facts.non_send_reason = non_send_reason;
+
         types.push(ExternalTypeSummary {
             name: ty.finch_name.clone(),
             generic_params: Vec::new(),
-            facts: TypeFacts {
-                can_transfer: ty.is_send,
-                is_send: non_send_reason.is_none(),
-                send_conditional_params: Vec::new(),
-                can_cycle: false,
-                reaches_cycle: false,
-                has_drop: true,
-                non_send_reason,
-                cycle_path: Vec::new(),
-            },
+            facts,
             source_def_id: Some(synthetic_def),
         });
     }
@@ -453,7 +453,7 @@ impl Compiled {
             .iter()
             .find(|t| t.name == "Compiled")
             .expect("Compiled type exported");
-        assert!(compiled_ty.facts.is_send);
+        assert_eq!(*compiled_ty.facts.send_condition(), SendCondition::Always);
         assert!(compiled_ty.facts.has_drop);
 
         let err_ty = ext
@@ -461,7 +461,7 @@ impl Compiled {
             .iter()
             .find(|t| t.name == "CompileErr")
             .expect("CompileErr type exported");
-        assert!(!err_ty.facts.is_send);
+        assert_eq!(*err_ty.facts.send_condition(), SendCondition::Never);
         assert!(err_ty.facts.non_send_reason.is_some());
 
         let is_match = ext

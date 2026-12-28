@@ -10,7 +10,7 @@
 
 use finch_sema::assoc::WhereEnv;
 use finch_sema::{
-    DiagnosticBag, ModuleInput, PackageInput, SemaConfig, Span, SupportedTarget, Ty,
+    DiagnosticBag, ModuleInput, PackageInput, SemaConfig, SendCondition, Span, SupportedTarget, Ty,
     analyze_loaded_package, check_package, check_source, module_loader,
 };
 
@@ -600,8 +600,9 @@ pub class NonTransferableBox<T> {
         .unwrap();
     let parcel_entry = summary.types.iter().find(|t| t.name == "Parcel").unwrap();
     assert!(
-        !parcel_entry.facts.is_send && parcel_entry.facts.can_transfer,
-        "generic mutable `Parcel<T>` must record `is_send: false, can_transfer: true`, got {:?}",
+        *parcel_entry.facts.send_condition() == SendCondition::Never
+            && parcel_entry.facts.can_transfer,
+        "generic mutable `Parcel<T>` must record `Never` and `can_transfer: true`, got {:?}",
         parcel_entry.facts
     );
     let pinned_entry = summary

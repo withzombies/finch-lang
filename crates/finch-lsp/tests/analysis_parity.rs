@@ -2,7 +2,9 @@
 
 use finch_diagnostics::{Diagnostic, codes};
 use finch_lsp::workspace::{PackageLoadExtras, run_full_analysis, run_full_analysis_with_extras};
-use finch_sema::{ModuleId, ModuleInput, PackageInput, SemaConfig, SupportedTarget, check_package};
+use finch_sema::{
+    ModuleId, ModuleInput, PackageInput, SemaConfig, SendCondition, SupportedTarget, check_package,
+};
 
 #[test]
 fn editor_and_compiler_share_the_target_test_graph_and_inferred_facts() {
@@ -60,7 +62,8 @@ func linuxX64() {}
                 .any(|f| f.is_test && f.name == "decode")
         );
         let desk = &module.classes[0];
-        assert!(desk.is_actor() && editor.ctx.type_facts[&desk.def_id].is_send);
+        let facts = &editor.ctx.type_facts[&desk.def_id];
+        assert!(desk.is_actor() && *facts.send_condition() == SendCondition::Always);
         assert_eq!(
             editor.doc_for_span(desk.span),
             Some("Holds the remaining seats.")

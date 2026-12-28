@@ -9,7 +9,7 @@ use finch_diagnostics::DiagnosticBag;
 
 use crate::assoc::WhereEnv;
 use crate::collect::{FieldInfo, SemaContext, StoredKind};
-use crate::hir::{HirGenericParam, HirModule, TypeFacts};
+use crate::hir::{HirGenericParam, HirModule, SendCondition, TypeFacts};
 use crate::ids::{DefId, ModuleId, WellKnown};
 use crate::traits::is_ty_send;
 use crate::ty::Ty;
@@ -21,7 +21,7 @@ mod storage;
 pub use cycles::StorageCycles;
 pub(crate) use storage::{StoredFields, has_unbounded_drop, ty_has_drop};
 
-/// Computes `TypeFacts` (`is_send`, `can_cycle`, `reaches_cycle`, `has_drop`) for all
+/// Computes `TypeFacts` (when it is `Send`, `can_cycle`, `reaches_cycle`, `has_drop`) for all
 /// nominal user types via strongly connected components over strong storage edges (excluding `weak var`),
 /// validates `Drop` acyclicity, and checks module-level state rules (`guide/src/actors-locks-and-cleanup.md#module-level-state-rules`).
 pub fn derive_type_facts_and_check_module_state(
@@ -162,19 +162,19 @@ pub fn derive_type_facts_and_check_module_state(
 
     // 7. Store finalized `TypeFacts` in `ctx`.
     for &u in &nodes {
-        ctx.type_facts.insert(
-            u,
-            TypeFacts {
-                can_transfer: !not_transferable.contains_key(&u),
-                is_send: !not_send.contains_key(&u),
-                send_conditional_params: send_params.remove(&u).unwrap_or_default(),
-                can_cycle: cycles.can_cycle(u),
-                reaches_cycle: cycles.reaches_cycle(u),
-                has_drop: drop_classes.contains(&u),
-                non_send_reason: not_send.remove(&u),
-                cycle_path: cycle_path(ctx, u),
-            },
-        );
+        let non_send_reason = not_send.remove(&u);
+        let mut facts = TypeFacts::new(if non_send_reason.is_some() {
+            SendCondition::Never
+        } else {
+            SendCondition::if_arguments(send_params.remove(&u).unwrap_or_default())
+        });
+        facts.can_transfer = !not_transferable.contains_key(&u);
+        facts.can_cycle = cycles.can_cycle(u);
+        facts.reaches_cycle = cycles.reaches_cycle(u);
+        facts.has_drop = drop_classes.contains(&u);
+        facts.non_send_reason = non_send_reason;
+        facts.cycle_path = cycle_path(ctx, u);
+        ctx.type_facts.insert(u, facts);
     }
 
     // 8. The nominal graph alone cannot prove a specialized Drop impl safe.
@@ -310,8 +310,12 @@ pub(crate) fn deciding_args<'t>(
     derived: Option<&'t Vec<usize>>,
     facts: Option<&'t TypeFacts>,
 ) -> impl Iterator<Item = &'t Ty> {
-    let recorded = facts.filter(|facts| facts.is_send);
-    let stored = derived.or_else(|| recorded.map(|facts| &facts.send_conditional_params));
+    let recorded = match facts.map(TypeFacts::send_condition) {
+        Some(SendCondition::Always) => Some(&[][..]),
+        Some(SendCondition::IfArguments(stored)) => Some(stored.as_slice()),
+        Some(SendCondition::Never) | None => None,
+    };
+    let stored = derived.map(Vec::as_slice).or(recorded);
     let args = args.iter().enumerate();
     args.filter(move |(index, _)| stored.is_none_or(|stored| stored.contains(index)))
         .map(|(_, arg)| arg)
@@ -433,11 +437,14 @@ impl<'a> Derivation<'a> {
                 if self.is_always_send(*def) {
                     return Ok(());
                 }
+                // Whether some arguments make it `Send`. Which ones follows below.
+                let can_be_send =
+                    |facts: &TypeFacts| *facts.send_condition() != SendCondition::Never;
                 let allowed = match (derived, facts, self.send) {
                     (Some(_), ..) => !self.refused.contains_key(def),
-                    (None, Some(facts), None) => facts.is_send,
+                    (None, Some(facts), None) => can_be_send(facts),
                     (None, Some(facts), Some(_)) => {
-                        facts.can_transfer || opaque.is_some_and(|handle| handle.is_send)
+                        facts.can_transfer || opaque.is_some_and(can_be_send)
                     }
                     (None, None, send) => send.is_none() && !matches!(ty, Ty::Opaque { .. }),
                 };

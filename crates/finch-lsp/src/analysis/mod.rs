@@ -21,7 +21,7 @@ pub use finch_sema::presentation::{
 use finch_sema::visit::{self, Visitor};
 use finch_sema::{
     CallTarget, DefId, HirExpr, HirExprKind, HirFunction, HirLocal, HirParam, HirPattern, LocalId,
-    ModuleId, Ty, TypeFacts, Vis, WellKnown,
+    ModuleId, SendCondition, Ty, TypeFacts, Vis, WellKnown,
 };
 use finch_syntax::ast;
 use finch_syntax::lexer::token::Keyword;
@@ -179,14 +179,13 @@ pub fn memberwise_params<'a>(
 /// Formats derived `TypeFacts` (`Send`, `Drop`, cycle notes) as concise Markdown bullets.
 pub fn format_type_facts(facts: &TypeFacts) -> Option<String> {
     let mut notes = Vec::new();
-    if facts.is_send {
-        if facts.send_conditional_params.is_empty() {
-            notes.push("`Send`".to_string());
-        } else {
-            notes.push("conditional `Send`".to_string());
+    match facts.send_condition() {
+        SendCondition::Always => notes.push("`Send`".to_string()),
+        SendCondition::IfArguments(_) => notes.push("conditional `Send`".to_string()),
+        SendCondition::Never => {
+            let reason = facts.non_send_reason.iter();
+            notes.extend(reason.map(|reason| format!("not `Send` ({reason})")));
         }
-    } else if let Some(reason) = &facts.non_send_reason {
-        notes.push(format!("not `Send` ({reason})"));
     }
     if facts.has_drop {
         notes.push("implements `Drop`".to_string());

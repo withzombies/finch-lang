@@ -117,17 +117,51 @@ impl ConstValue {
     }
 }
 
+/// When a declared type is `Send`. The declaration alone gives no yes or no:
+/// a generic type that stores its parameter depends on the argument.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SendCondition {
+    #[default]
+    Never,
+    Always,
+    /// If the arguments at these places are, which are the ones it stores.
+    IfArguments(Vec<usize>),
+}
+
+impl SendCondition {
+    /// For a type that can be `Send` and stores the parameters `stored`.
+    pub fn if_arguments(stored: Vec<usize>) -> Self {
+        if stored.is_empty() {
+            Self::Always
+        } else {
+            Self::IfArguments(stored)
+        }
+    }
+
+    /// Whether the type is `Send` with `args`. An argument that is missing
+    /// proves nothing.
+    pub fn holds_for(&self, args: &[Ty], mut is_send: impl FnMut(&Ty) -> bool) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Always => true,
+            Self::IfArguments(stored) => {
+                let mut stored = stored.iter();
+                stored.all(|&index| args.get(index).is_some_and(&mut is_send))
+            }
+        }
+    }
+}
+
 /// Inferred sharing and cycle reachability facts for a nominal type (`guide/src/isolation-and-sending.md#value-sharing-with-send`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TypeFacts {
     /// An isolated value can change tasks under exclusive ownership.
     #[serde(default)]
     pub can_transfer: bool,
-    /// Whether concrete instantiations with `Send` type parameters satisfy `Send`.
-    pub is_send: bool,
-    /// Indices of generic type parameters that must satisfy `Send` for this type
-    /// to satisfy `Send` (conditional `Send` derivation).
-    pub send_conditional_params: Vec<usize>,
+    /// Read through [`TypeFacts::send_condition`]. Whether a type with its
+    /// arguments is `Send` is a question for [`crate::traits::is_ty_send`] or,
+    /// after the checks, [`crate::traits::is_concrete_ty_send`].
+    send: SendCondition,
     /// Whether this type can directly form a strong reference cycle.
     pub can_cycle: bool,
     /// Whether this type can transitively reach a cyclic object.
@@ -141,11 +175,16 @@ pub struct TypeFacts {
 }
 
 impl TypeFacts {
-    /// Whether the type is `Send` with these arguments. Only the parameters
-    /// that it stores count.
-    pub fn is_send_for(&self, args: &[Ty], mut is_send: impl FnMut(&Ty) -> bool) -> bool {
-        let mut stored = self.send_conditional_params.iter();
-        self.is_send && stored.all(|&index| args.get(index).is_none_or(&mut is_send))
+    pub fn new(send: SendCondition) -> Self {
+        Self {
+            send,
+            ..Self::default()
+        }
+    }
+
+    /// When the type is `Send`, for a text or a rule about its declaration.
+    pub const fn send_condition(&self) -> &SendCondition {
+        &self.send
     }
 }
 

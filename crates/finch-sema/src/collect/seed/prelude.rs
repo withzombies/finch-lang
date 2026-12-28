@@ -11,7 +11,7 @@ use crate::collect::{
     DefKind, EnumCaseInfo, EnumInfo, ModuleScope, OpaqueInfo, SemaContext, TraitInfo, TypeAliasInfo,
 };
 use crate::hir::{
-    ExitEffectSummary, HirGenericParam, MaxInvocations, ParamSummary, TypeFacts, Vis,
+    ExitEffectSummary, HirGenericParam, MaxInvocations, ParamSummary, SendCondition, TypeFacts, Vis,
 };
 use crate::ids::{DefId, ModuleId, PackageId, WellKnown};
 use crate::ty::Ty;
@@ -602,8 +602,10 @@ impl SemaContext {
                 span: Span::DUMMY,
             },
         );
-        self.type_facts
-            .insert(def_id, type_facts(true, (0..G).collect()));
+        self.type_facts.insert(
+            def_id,
+            type_facts(SendCondition::if_arguments((0..G).collect())),
+        );
         self.expose_type(ModuleId::PRELUDE, name, def_id);
     }
 
@@ -631,17 +633,14 @@ impl SemaContext {
             .iter()
             .map(|&(param_name, bounds)| self.type_parameter(param_name, bounds))
             .collect();
-        let is_send = sharing != Sharing::TaskLocal;
-        let conditions = if sharing == Sharing::IfItem {
-            vec![0]
-        } else {
-            vec![]
-        };
-        let facts = TypeFacts {
-            has_drop,
-            non_send_reason: (!is_send).then(|| format!("`{name}` is task-local and not `Send`")),
-            ..type_facts(is_send, conditions)
-        };
+        let mut facts = type_facts(match sharing {
+            Sharing::TaskLocal => SendCondition::Never,
+            Sharing::Shared => SendCondition::Always,
+            Sharing::IfItem => SendCondition::if_arguments(vec![0]),
+        });
+        facts.has_drop = has_drop;
+        facts.non_send_reason = (sharing == Sharing::TaskLocal)
+            .then(|| format!("`{name}` is task-local and not `Send`"));
         self.opaques.insert(
             def_id,
             OpaqueInfo {
@@ -660,15 +659,10 @@ impl SemaContext {
     }
 }
 
-fn type_facts(is_send: bool, send_conditional_params: Vec<usize>) -> TypeFacts {
-    TypeFacts {
-        can_transfer: is_send,
-        is_send,
-        send_conditional_params,
-        can_cycle: false,
-        reaches_cycle: false,
-        has_drop: false,
-        non_send_reason: None,
-        cycle_path: vec![],
-    }
+/// The facts of a type that can change tasks if some arguments make it `Send`.
+fn type_facts(send: SendCondition) -> TypeFacts {
+    let can_transfer = send != SendCondition::Never;
+    let mut facts = TypeFacts::new(send);
+    facts.can_transfer = can_transfer;
+    facts
 }

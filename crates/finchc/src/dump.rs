@@ -5,7 +5,7 @@ use core::fmt::Write as _;
 use finch_codegen::compile_verified;
 use finch_diagnostics::{DiagnosticBag, SourceMap};
 use finch_mir::format_module;
-use finch_sema::{TypedPackage, target_env_for};
+use finch_sema::{SendCondition, TypeFacts, TypedPackage, target_env_for};
 use finch_syntax::parse_with_target;
 
 use crate::backend::{LoweredProgram, Product};
@@ -99,10 +99,14 @@ pub(crate) fn format_typed_package_hir(pkg: &TypedPackage) -> String {
         for s in &hmod.structs {
             let vis = if s.vis.is_pub() { "pub " } else { "" };
             let facts = pkg.type_facts.get(&s.def_id);
-            let send_tag = if facts.is_some_and(|f| f.is_send) {
-                " [Send]"
-            } else {
-                ""
+            let send_tag = match facts.map(TypeFacts::send_condition) {
+                Some(SendCondition::Always) => " [Send]".to_string(),
+                Some(SendCondition::IfArguments(stored)) => {
+                    let params = stored.iter().filter_map(|&at| s.generics.get(at));
+                    let names: Vec<_> = params.map(|param| param.name.as_str()).collect();
+                    format!(" [Send if {} is]", names.join(" and "))
+                }
+                Some(SendCondition::Never) | None => String::new(),
             };
             let _ = writeln!(out, "  {vis}struct {} ({}){send_tag} {{", s.name, s.def_id);
             for f in &s.fields {

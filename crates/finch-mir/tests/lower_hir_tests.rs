@@ -765,6 +765,117 @@ func main() {
     }
 }
 
+/// A generic type and a plain one that stores the same have the same mark. The
+/// checker gives one answer for both, and lowering stores it.
+#[test]
+fn a_generic_type_has_the_mark_of_a_plain_one() {
+    // The declaration, with `$N` for the name and `$T` for what it stores, and
+    // the marks with `Int` and with `Counter`.
+    let table = [
+        ("class $N { let value: $T }", true, false),
+        ("class $N { var value: $T }", false, false),
+        ("struct $N { let value: $T }", true, false),
+        ("struct $N { let value: [Int: $T?] }", true, false),
+        ("enum $N { case none; case some(Int, $T) }", true, false),
+        ("struct $N { let value: $T; let next: [$N] }", true, false),
+        ("enum $N { case end; case more($T, [$N]) }", true, false),
+        ("class $N { let value: $T; let next: $N? }", true, false),
+        // An actor takes only what can change tasks. Its mutable field would
+        // make any other type private.
+        (
+            "actor $N { var turns: Int = 0; let value: Mutex<$T> }",
+            true,
+            true,
+        ),
+        ("class $N { let value: Mutex<$T> }", true, true),
+        ("struct $N { let run: ($T) -> Int }", false, false),
+        ("struct $N { let run: (($T) -> Int) & Send }", true, true),
+        ("class $N { let run: (() -> $T) & Send }", true, true),
+    ];
+    for (shape, with_int, with_counter) in table {
+        let plain = |name, stored| shape.replace("$N", name).replace("$T", stored);
+        // The head declares the parameter, and a use inside passes it on.
+        let generic = plain("Generic<T>", "T");
+        let source = format!(
+            "class Counter {{ var n: Int }}
+{generic}
+{}
+{}
+func main() {{
+    let a: Generic<Int>? = nil
+    let b: Generic<Counter>? = nil
+    let c: PlainInt? = nil
+    let d: PlainCounter? = nil
+}}",
+            plain("PlainInt", "Int"),
+            plain("PlainCounter", "Counter"),
+        );
+        for (name, is_send) in [
+            ("Generic<Int>", with_int),
+            ("PlainInt", with_int),
+            ("Generic<Counter>", with_counter),
+            ("PlainCounter", with_counter),
+        ] {
+            assert_eq!(mark(&source, name), Some(is_send), "{name}\n{source}");
+        }
+    }
+}
+
+/// Only the use of a generic type names the implementation that chooses its
+/// associated type. The mark has to follow that choice, as the checker does.
+#[test]
+fn a_stored_associated_type_decides_the_mark() {
+    for shape in [
+        "class $N { let value: $T }",
+        "struct $N { let value: $T? }",
+        "enum $N { case none; case some($T) }",
+        // The chosen type can store the generic one again.
+        "struct $N { let value: [$T] }",
+    ] {
+        for (chosen, is_send) in [
+            ("Int", true),
+            ("Counter", false),
+            ("Fixed", true),
+            ("Back", true),
+        ] {
+            let generic = shape
+                .replace("$N", "Generic<E: Endpoint>")
+                .replace("$T", "E.Conn");
+            let plain = shape.replace("$N", "Plain").replace("$T", chosen);
+            let source = format!(
+                "trait Endpoint {{ associatedtype Conn
+    func open() -> Self.Conn? }}
+class Counter {{ var n: Int }}
+class Fixed {{ let n: Int }}
+class Back {{ let all: [Generic<Notes>] }}
+struct Notes {{ let n: Int }}
+impl Endpoint for Notes {{ func open() -> {chosen}? {{ nil }} }}
+{generic}
+{plain}
+struct Owner {{ let stored: Generic<Notes> }}
+func main() {{
+    let a: Generic<Notes>? = nil
+    let b: Plain? = nil
+    let c: Owner? = nil
+}}"
+            );
+            for name in ["Generic<Notes>", "Plain", "Owner"] {
+                assert_eq!(mark(&source, name), Some(is_send), "{name}\n{source}");
+            }
+        }
+    }
+}
+
+/// The mark of the struct, enum or class called `name`.
+fn mark(source: &str, name: &str) -> Option<bool> {
+    let (module, _) = lower_ok(source);
+    let structs = module.structs.iter().map(|def| (&def.name, def.is_send));
+    let enums = module.enums.iter().map(|def| (&def.name, def.is_send));
+    let classes = module.classes.iter().map(|def| (&def.name, def.is_send));
+    let mut all = structs.chain(enums).chain(classes);
+    all.find(|(found, _)| *found == name).map(|(_, mark)| mark)
+}
+
 #[test]
 fn cycle_membership_depends_on_concrete_storage() {
     let (module, dump) = lower_ok(

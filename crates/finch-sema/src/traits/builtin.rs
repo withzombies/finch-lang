@@ -1,11 +1,10 @@
-//! What the types of the language conform to without an `impl`: iteration,
-//! `Send`, and the traits whose operations the compiler emits.
+//! What the types of the language conform to without an `impl`: iteration
+//! and the traits whose operations the compiler emits. `Send` is in `send`.
 
 use super::search::satisfies_trait;
 use crate::assoc::WhereEnv;
 use crate::collect::SemaContext;
 use crate::ids::{DefId, WellKnown};
-use crate::isolation::StoredFields;
 use crate::ty::{TupleFieldTy, Ty};
 
 /// `base.Iter`, the cursor that a traversal of `base` reads from.
@@ -135,74 +134,6 @@ pub(crate) fn intrinsic_method(
             .is_some_and(|sig| sig.name == name && sig.is_static == is_static)
             && satisfies_trait(ctx, ty, required.def_id(), where_env)
     })
-}
-
-/// Checks derived `Send` conformance for any semantic type (`guide/src/isolation-and-sending.md#value-sharing-with-send`).
-pub fn is_ty_send(ctx: &SemaContext, ty: &Ty, where_env: &WhereEnv) -> bool {
-    let norm = where_env.normalize(ctx, ty);
-    match &norm {
-        Ty::Error | Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
-        // A plain function type admits mutable captures. `& Send` was checked
-        // where the closure was converted to it.
-        Ty::Fn { is_send, .. } => *is_send,
-        Ty::Existential { is_send, .. } => *is_send,
-        Ty::Param { .. } | Ty::AssocProj { .. } => {
-            where_env.has_bound(ctx, &norm, WellKnown::Send.def_id())
-        }
-        Ty::Array(_)
-        | Ty::Set(_)
-        | Ty::Optional(_)
-        | Ty::Dict(..)
-        | Ty::Result { .. }
-        | Ty::Tuple(_)
-        | Ty::Struct { .. }
-        | Ty::Class { .. }
-        | Ty::Enum { .. }
-        | Ty::Opaque { .. } => {
-            is_ty_send_visiting(ctx, &norm, where_env, &mut StoredFields::default())
-        }
-        Ty::SelfTy | Ty::Infer(_) => false,
-    }
-}
-
-/// A declared type answers from its facts. The isolation pass has not derived
-/// those of this package while its bodies are checked, so what the type stores
-/// decides until then.
-///
-/// That includes the imported types that it stores. The facts of `Slot<E>`
-/// refuse a field of type `E.Conn`, but the holder of a `Slot<Notes>` names
-/// the implementation, and the type that it chose may be `Send`.
-fn is_ty_send_visiting(
-    ctx: &SemaContext,
-    ty: &Ty,
-    where_env: &WhereEnv,
-    visiting: &mut StoredFields,
-) -> bool {
-    let check =
-        |part: &Ty, path: &mut StoredFields| is_ty_send_visiting(ctx, part, where_env, path);
-    match ty {
-        Ty::Struct { def, args }
-        | Ty::Class { def, args }
-        | Ty::Enum { def, args }
-        | Ty::Opaque { def, args } => {
-            let nominal = || ctx.type_facts.get(def).filter(|_| !visiting.in_holder());
-            let handle = ctx.opaques.get(def).map(|opaque| &opaque.facts);
-            if let Some(facts) = handle.or_else(nominal) {
-                facts.is_send_for(args, |arg| check(arg, visiting))
-            } else if let Some(class) = ctx.classes.get(def) {
-                crate::isolation::class_sharing(ctx, class).allows(|| visiting.all(ctx, ty, check))
-            } else {
-                visiting.all(ctx, ty, check)
-            }
-        }
-        Ty::Array(_)
-        | Ty::Set(_)
-        | Ty::Optional(_)
-        | Ty::Dict(..)
-        | Ty::Result { .. }
-        | Ty::Tuple(_) => ty.all_children(|part| check(part, visiting)),
-        _ => is_ty_send(ctx, ty, where_env),
-    }
 }
 
 /// Primitive and container conformances. Resolve component bounds in the

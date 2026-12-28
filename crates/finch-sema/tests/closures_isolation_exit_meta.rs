@@ -4,8 +4,8 @@
 //! indirect `scoped` / `Drop.drop` verification, and `.meta` serialization & invalidation.
 
 use finch_sema::{
-    ModuleInput, ModuleSummary, PackageInput, SemaConfig, SupportedTarget, check_package,
-    check_source,
+    ModuleInput, ModuleSummary, PackageInput, SemaConfig, SendCondition, SupportedTarget,
+    check_package, check_source,
 };
 
 fn assert_ok(src: &str) -> finch_sema::SemaOutput {
@@ -1016,13 +1016,17 @@ impl Drop for Sub {
     };
 
     let msg = find_facts("Message");
-    assert!(msg.is_send && !msg.can_cycle && !msg.reaches_cycle);
+    assert!(*msg.send_condition() == SendCondition::Always && !msg.can_cycle && !msg.reaches_cycle);
 
     let scratch = find_facts("Scratch");
-    assert!(!scratch.is_send && !scratch.can_cycle && !scratch.reaches_cycle);
+    assert!(
+        *scratch.send_condition() == SendCondition::Never
+            && !scratch.can_cycle
+            && !scratch.reaches_cycle
+    );
 
     let node = find_facts("Node");
-    assert!(!node.is_send && node.can_cycle && node.reaches_cycle);
+    assert!(*node.send_condition() == SendCondition::Never && node.can_cycle && node.reaches_cycle);
 
     let index = find_facts("Index");
     assert!(!index.can_cycle && index.reaches_cycle);

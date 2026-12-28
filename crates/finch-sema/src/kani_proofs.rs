@@ -16,7 +16,8 @@ use crate::collect::{FuncSig, ParamSig, SemaContext};
 use crate::exhaustiveness::{check_match_exhaustiveness, unmatched_value};
 use crate::hir::{
     ExitEffectSummary, ExitViolationKind, ExitViolationReason, FuncKind, HirExpr, HirExprKind,
-    HirMatchArm, HirPatLiteral, HirPattern, HirPatternKind, MaxInvocations, TypeFacts, Vis,
+    HirMatchArm, HirPatLiteral, HirPattern, HirPatternKind, MaxInvocations, SendCondition,
+    TypeFacts, Vis,
 };
 use crate::ids::{CallableKey, DefId, ModuleId, PackageId, TypeParamId, WellKnown};
 use crate::module_loader::{
@@ -771,16 +772,15 @@ pub fn proof_type_facts_weak_edges_excluded_from_strong_cycles() {
 
 #[cfg_attr(kani, kani::proof)]
 pub fn proof_type_facts_drop_acyclicity_invariant() {
-    let facts = TypeFacts {
-        can_transfer: any_bool(),
-        is_send: any_bool(),
-        send_conditional_params: Vec::new(),
-        can_cycle: any_bool(),
-        reaches_cycle: any_bool(),
-        has_drop: any_bool(),
-        non_send_reason: None,
-        cycle_path: Vec::new(),
-    };
+    let mut facts = TypeFacts::new(if any_bool() {
+        SendCondition::Always
+    } else {
+        SendCondition::Never
+    });
+    facts.can_transfer = any_bool();
+    facts.can_cycle = any_bool();
+    facts.reaches_cycle = any_bool();
+    facts.has_drop = any_bool();
     let drop_allowed = !facts.has_drop || !facts.reaches_cycle;
     if facts.has_drop && facts.reaches_cycle {
         kani_assert(!drop_allowed);
@@ -1066,14 +1066,14 @@ pub fn proof_type_facts_send_enum_conjunction_of_cases() {
 pub fn proof_type_facts_conditional_send_substitution_sound() {
     let arg_is_send = any_bool();
     let other_field_send = any_bool();
-    let facts = TypeFacts {
-        is_send: other_field_send,
-        send_conditional_params: vec![0],
-        ..TypeFacts::default()
+    let condition = if other_field_send {
+        SendCondition::if_arguments(vec![0])
+    } else {
+        SendCondition::Never
     };
     // `Ty` drops itself recursively, which the proof does not need to follow.
     let args = std::mem::ManuallyDrop::new([Ty::Bool]);
-    let concrete_send = facts.is_send_for(&*args, |_| arg_is_send);
+    let concrete_send = condition.holds_for(&*args, |_| arg_is_send);
     kani_assert(concrete_send == (other_field_send && arg_is_send));
 }
 

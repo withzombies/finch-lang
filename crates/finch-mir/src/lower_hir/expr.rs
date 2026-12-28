@@ -577,8 +577,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         // 4. Ranges `a..<b` and `a...b`.
         if matches!(op, AstBinOp::RangeHalfOpen | AstBinOp::RangeClosed) {
             let inclusive = op == AstBinOp::RangeClosed;
-            let elem_mty = self.ctx.lower_ty(&lhs_ty);
-            let sid = self.ctx.ensure_range_struct(inclusive, elem_mty);
+            let sid = self.ctx.ensure_range_struct(inclusive, &lhs_ty);
             let value = Rvalue::Aggregate {
                 kind: AggregateKind::Struct(sid),
                 operands: vec![lval, rval],

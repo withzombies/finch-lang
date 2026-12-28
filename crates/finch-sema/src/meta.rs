@@ -44,7 +44,8 @@ use fingerprint::{Fnv1aHasher, fingerprint_func_body};
 /// summary. Only that summary says whether a call returns or keeps an input.
 /// Version 13 fingerprints a captured `par let` binding as a snapshot. Its
 /// capture mode of its own said nothing that `forced_par_joins` does not.
-pub const META_FORMAT_VERSION: u32 = 13;
+/// Version 14 records when a type is `Send` as one value.
+pub const META_FORMAT_VERSION: u32 = 14;
 /// Compiler version string embedded in `.meta` files.
 pub const COMPILER_VERSION: &str = finch_abi::TOOLCHAIN_VERSION;
 

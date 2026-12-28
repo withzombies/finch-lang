@@ -253,8 +253,8 @@ impl<'pkg> LowerCtx<'pkg> {
             let mut element = |default| args.first().map_or(default, |ty| self.lower_ty(ty));
             match wk {
                 WellKnown::Range | WellKnown::ClosedRange => {
-                    let element = element(MirType::i64());
                     let inclusive = wk == WellKnown::ClosedRange;
+                    let element = args.first().unwrap_or(&Ty::Int(IntKind::Int));
                     return MirType::Struct(self.ensure_range_struct(inclusive, element));
                 }
                 WellKnown::Utf8View
@@ -285,17 +285,18 @@ impl<'pkg> LowerCtx<'pkg> {
     }
 
     /// Ensures a concrete `Range<T>` or `ClosedRange<T>` 2-field value struct `{ lower, upper }`.
-    pub fn ensure_range_struct(&mut self, inclusive: bool, elem_ty: MirType) -> StructId {
+    pub fn ensure_range_struct(&mut self, inclusive: bool, element: &Ty) -> StructId {
+        let elem_ty = self.lower_ty(element);
         let key = (inclusive, elem_ty.clone());
         if let Some(&sid) = self.range_struct_cache.get(&key) {
             return sid;
         }
-        let name = if inclusive {
-            "ClosedRange".to_string()
+        let (name, range) = if inclusive {
+            ("ClosedRange", WellKnown::ClosedRange)
         } else {
-            "Range".to_string()
+            ("Range", WellKnown::Range)
         };
-        let is_send = elem_ty.is_send(&self.module);
+        let is_send = self.is_ty_send(&Ty::well_known_opaque(range, vec![element.clone()]));
         let sid = self.module.add_struct(
             name,
             vec![
@@ -611,7 +612,7 @@ impl<'pkg> LowerCtx<'pkg> {
         let sid = self.module.add_struct(
             display_name,
             Vec::new(),
-            self.arguments_are_send(&facts, args),
+            self.is_ty_send(&owner),
             facts.can_cycle,
             facts.reaches_cycle,
             span,
@@ -621,16 +622,10 @@ impl<'pkg> LowerCtx<'pkg> {
         // Phase 2: populate concrete fields.
         if let Some(hs) = self.structs.get(&def).copied() {
             let fields = self.lower_fields(&hs.fields, &owner);
-            let mut fields_are_send = fields
-                .iter()
-                .map(|f| f.is_weak || f.ty.is_send(&self.module));
-            let cond_send =
-                self.arguments_are_send(&facts, args) && fields_are_send.all(|send| send);
             let reaches_cycle =
                 facts.reaches_cycle || fields.iter().any(|f| f.ty.reaches_cycle(&self.module));
             let sdef = &mut self.module.structs[sid.index()];
             sdef.fields = fields;
-            sdef.is_send = cond_send;
             sdef.reaches_cycle = reaches_cycle;
         }
         sid
@@ -654,12 +649,10 @@ impl<'pkg> LowerCtx<'pkg> {
         let decl = self.enums.get(&def).copied();
         let span = decl.map_or(Span::DUMMY, |e| e.span);
         let facts = self.facts(def);
-        // A payload that refers back to this enum reads the mark before the
-        // payloads are known, so it has to be right for the arguments now.
         let eid = self.module.add_enum(
             self.package.display_ty(&ty),
             Vec::new(),
-            self.arguments_are_send(&facts, &key.1),
+            self.is_ty_send(&ty),
             facts.can_cycle,
             facts.reaches_cycle,
             span,
@@ -732,10 +725,8 @@ impl<'pkg> LowerCtx<'pkg> {
             })
             .collect();
         let mut fields = variants.iter().flat_map(|v| &v.fields);
-        let send = fields.clone().all(|t| t.is_send(&self.module));
         let cyclic = fields.any(|t| t.reaches_cycle(&self.module));
         let layout = &mut self.module.enums[eid.index()];
-        layout.is_send &= send;
         layout.reaches_cycle |= cyclic;
         layout.variants = variants;
         if def == WellKnown::DecodeError.def_id() {
@@ -816,8 +807,7 @@ impl<'pkg> LowerCtx<'pkg> {
             drop_method.is_some(),
             facts.can_cycle,
             facts.reaches_cycle,
-            // An actor protects its fields. Another class is as shareable as its arguments.
-            is_actor || self.arguments_are_send(&facts, args),
+            self.is_ty_send(&self_ty),
             if is_actor {
                 ClassKind::Actor
             } else {
@@ -861,10 +851,11 @@ impl<'pkg> LowerCtx<'pkg> {
             return oid;
         }
         let facts = self.facts(def);
-        let display_name = self.package.display_ty(&Ty::Opaque {
+        let handle = Ty::Opaque {
             def,
             args: args.to_vec(),
-        });
+        };
+        let display_name = self.package.display_ty(&handle);
 
         // Sema decides `Send` and `Drop` for every handle. Lowering adds only
         // whether the handle is reference counted. The runtime ends a `Scope`
@@ -886,7 +877,7 @@ impl<'pkg> LowerCtx<'pkg> {
                     | WellKnown::Reader
             )
         );
-        let is_send = self.arguments_are_send(&facts, args);
+        let is_send = self.is_ty_send(&handle);
 
         let rust_descriptor = self.package.rust_descriptors.get(&def);
         let oid = self.module.add_opaque(
@@ -906,34 +897,10 @@ impl<'pkg> LowerCtx<'pkg> {
         oid
     }
 
-    /// Whether a type is `Send` for these arguments.
-    fn arguments_are_send(&self, facts: &TypeFacts, args: &[Ty]) -> bool {
-        facts.is_send_for(args, |ty| self.is_ty_send(ty))
-    }
-
-    /// Quick semantic check whether a concrete `Ty` is `Send`.
-    pub fn is_ty_send(&self, ty: &Ty) -> bool {
-        match ty {
-            Ty::Void | Ty::Never | Ty::Bool | Ty::Int(_) | Ty::Float64 | Ty::String => true,
-            Ty::Array(_)
-            | Ty::Set(_)
-            | Ty::Optional(_)
-            | Ty::Dict(..)
-            | Ty::Result { .. }
-            | Ty::Tuple(_) => ty.all_children(|part| self.is_ty_send(part)),
-            Ty::Existential { is_send, .. } | Ty::Fn { is_send, .. } => *is_send,
-            Ty::Struct { def, args }
-            | Ty::Enum { def, args }
-            | Ty::Class { def, args }
-            | Ty::Opaque { def, args } => match self.package.type_facts.get(def) {
-                Some(facts) => self.arguments_are_send(facts, args),
-                None => !matches!(ty, Ty::Class { .. }),
-            },
-            // None of these reaches lowering. The answer keeps a value in its task.
-            Ty::Error | Ty::Param { .. } | Ty::AssocProj { .. } | Ty::SelfTy | Ty::Infer(_) => {
-                false
-            }
-        }
+    /// The answer of the checker for a type without parameters. Every layout
+    /// made from a source type is marked with it, before its fields are known.
+    pub(super) fn is_ty_send(&self, ty: &Ty) -> bool {
+        finch_sema::traits::is_concrete_ty_send(self.package, self, ty)
     }
 
     /// Produces a safe placeholder constant operand for scalar/buffer types.
