@@ -48,7 +48,9 @@ impl RequestHead {
 }
 
 func http1ReadRequestHead(_ reader: HttpBufReader, from link: tls.SocketLink? = nil) -> Result<RequestHead, HttpError> {
-    let line = reader.readHeaderLine()?
+    var line = reader.readHeaderLine()?
+    // Old clients send one more line end after a body. The limit of the headers counts these too.
+    while line.isEmpty { line = reader.readHeaderLine()? }
     let parts = line.split(separator: " ")
     if parts.count != 3 || (parts[2] != "HTTP/1.1" && parts[2] != "HTTP/1.0") || parts[1].isEmpty {
         return .err(.protocolError(f"malformed HTTP/1.1 request line '{line}'"))
@@ -136,7 +138,7 @@ func httpRefusalStatus(_ error: HttpError) -> Int {
     return match message {
         case "body limit exceeded" => 413
         case "unknown expectation" => 417
-        case "header limit exceeded" => 431
+        case "header limit exceeded" | "too many HTTP headers" => 431
         case "unknown HTTP method" => 501
         case _ => 400
     }

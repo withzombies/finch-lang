@@ -66,6 +66,22 @@ func aRequestLineHasThreeParts(_ line: String, _ want: Result<String, Int>) {
     #expect(requestBody(line + "\r\nHost: a\r\n\r\n") == want)
 }
 
+/// An empty line before a request is skipped, up to the limit of the headers.
+// https://www.rfc-editor.org/rfc/rfc9112.html#section-2.2-6
+@Test
+func aRequestMayFollowEmptyLines() {
+    let request = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabc"
+    for size in [1, 2, 3, 16384] {
+        for count in [1, 2, 100] { #expect(requestBody("\r\n".repeating(count) + request, size: size) == .ok("abc")) }
+        #expect(requestBody("\r\n".repeating(32_768) + request, size: size.max(1000)) == .err(431))
+    }
+    for wrong in ["\n", " \r\n", "\r\r\n", "\0\r\n"] { #expect(requestBody(wrong + request) == .err(400)) }
+    // The line end that a client sends after a body belongs to nothing.
+    let reader = wireReader((request + "\r\n" + request).utf8.toArray(), size: 5)
+    for _ in 0..<2 { #expect(http1ReadRequestFromReader(reader).map { found in found.body } == .ok("abc".utf8.toArray())) }
+    #expect(http1ReadHead(wireReader("\r\nHTTP/1.1 200 OK\r\n\r\n".utf8.toArray())).isErr)
+}
+
 /// A name is a token, and nothing comes between it and its colon.
 // https://www.rfc-editor.org/rfc/rfc9112.html#section-5.1
 @Test(arguments: [
@@ -197,7 +213,7 @@ func aRequestFitsItsLimits() {
     #expect(read(head + "\r\n", size, 0) == .ok("") && read(head + "\r\n", size - 1, 0) == .err(431))
     // A header may be short, but not many of them.
     let many = { (count: Int) in head + "a:\r\n".repeating(count) + "\r\n" }
-    #expect(requestBody(many(511)) == .ok("") && requestBody(many(512)).isErr)
+    #expect(requestBody(many(511)) == .ok("") && requestBody(many(512)) == .err(431))
 }
 
 /// Only letters have two forms, although other signs differ in the same bit.

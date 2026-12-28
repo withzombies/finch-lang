@@ -1287,7 +1287,8 @@ handling, writing and closing. **When all places are taken, more clients wait in
 operating system.** If that is full too, a client is refused or tries again.
 Use a positive `maxInFlight`, a positive header limit and a nonnegative
 body limit. The defaults allow 65,536 header bytes and 16 MiB of body.
-An oversized header gives `431` and an oversized body gives `413`.
+An oversized header or more than 512 header lines give `431`, and an oversized
+body gives `413`. Empty lines before a request are skipped.
 The parser checks declared and chunked lengths before reading the
 payload. Invalid input only ends the affected connection. An HTTP/1.1 request
 needs exactly one `Host`, which has only the characters of a host and a port, and its
