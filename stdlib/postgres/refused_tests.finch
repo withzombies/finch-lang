@@ -74,6 +74,8 @@ func pgErrorsWithMissingFields() {
         ("", sql.SqlError.server("postgres server error (SQLSTATE )")), ("\0", .server("postgres server error (SQLSTATE )")),
         ("C57P01\0", .connection("postgres server error (SQLSTATE 57P01)")), ("C42601\0Mbad", .syntax("postgres server error (SQLSTATE 42601)")),
         ("C28P01\0Mno\u{1B}[2J\0\0", .auth("no\\x1B[2J (SQLSTATE 28P01)")), ("VFATAL\0C42601\0Mbad\0\0", .connection("bad (SQLSTATE 42601)")),
+        // The session is over, whatever the reason.
+        ("VFATAL\0C23505\0Mdup\0\0", .connection("dup (SQLSTATE 23505)")),
     ] { #expect(parseErrorResponse(fields.utf8.toArray()) == want) }
 }
 
@@ -112,6 +114,24 @@ func pgTheKeyOfASessionHasEightBytesOrMore() {
             pgSendReady(s, status: pgIdle)
         }
         #expect(answer == if size < 8 { .err(.protocolError("truncated BackendKeyData")) } else { .ok(()) })
+    }
+}
+
+// Keeps the stream, so only `connect` can close it.
+struct PgOneStream { let stream: connections.WireStream }
+impl io.StreamConnector for PgOneStream {
+    func connect(_ endpoint: String) -> Result<connections.WireStream, io.IOError> { .ok(self.stream) }
+}
+
+@Test
+func pgConnectClosesWhatItCannotUse() {
+    let upgrader: any connections.WireUpgrader & Send = connections.XorWireUpgrader(key: 1)
+    let base = PostgresConfig.connect(host: "db", port: 5432, user: "u", password: "", database: "d")
+    let refused = pgRecorded { s in pgSendError(s, code: "53300", msg: "full") }
+    for (config, answer) in [(base, refused), (base.withTls(connections.WireTlsPolicy.require(upgrader, serverName: "db")), "N".utf8.toArray())] {
+        let (client, server) = connections.WireStream.memoryPair()
+        _ = server.writeAll(answer)
+        #expect(PostgresConn.connect(config.withDialer(connections.WireDialer.custom(PgOneStream(stream: client)))).isErr && client.isClosed())
     }
 }
 
@@ -226,6 +246,15 @@ func pgListeningSendsAndSaysWhy() {
     }
     let (result, isClosed) = pgHangsUpAfter(listened, simple: true) { db in db.execute("LISTEN c").map { _ in () } }
     #expect(result.isErr && isClosed)
+}
+
+/// Its channel and its text both end with a zero byte.
+@Test
+func pgNotificationsAreNotCut() {
+    let whole = "\0\0\0\u{1}birds\0wren\0".utf8.toArray()
+    #expect(notification(whole, 9) == .message(channel: "birds", text: .some("wren"), 9))
+    for cut in 0..<whole.count - 5 { #expect(notification(whole.prefix(cut), 9) == .invalid("a notification without its channel or its text")) }
+    #expect(notification(whole.prefix(whole.count - 1), 9) == .invalid("a notification without its channel or its text"))
 }
 
 /// The sizes before a message for a listener. It has no other limit than that of a login.
