@@ -2,13 +2,14 @@
 
 import testing
 
-// The decoder refuses letters outside of ASCII, so there are none.
+// Fields that HTTP allows: a name is never empty, a value has no blank at an end, and one
+// of a name such as `:status` has only ASCII and no blank at all.
 func someFields(_ draw: testing.Draw) -> [HeaderField] {
     draw.list(upTo: 5) {
-        HeaderField(
-            name: draw.pick([":status", ":method", "x-bird", "cookie", "content-type", draw.text(upTo: 5, of: ["a", "z", "-", "0"])]),
-            value: draw.pick(["200", "GET", draw.text(upTo: 200, of: ["a", " ", "~", "0"])]),
-            isSecret: draw.bool())
+        let name = draw.pick([":status", ":method", "x-bird", "cookie", "content-type", "x" + draw.text(upTo: 5, of: ["a", "z", "-", "0"])])
+        let long = "a" + draw.text(upTo: 200, of: ["a", " ", "~", "0", "é"]) + "~"
+        let value = draw.pick(if name.hasPrefix(":") { ["200", "GET"] } else { ["200", "", long] })
+        return HeaderField(name: name, value: value, isSecret: draw.bool())
     }
 }
 
@@ -28,7 +29,7 @@ func anyBlockIsReadOrRefused(_ draw: testing.Draw) {
         for _ in draw.steps(upTo: 5) {
             block = block.appending(contentsOf: match draw.int(in: 0...4) {
                 case 0 => hpackEncodeInt(draw.int(in: 0...80), prefixBits: 7, flags: 128)
-                case 1 => hpackEncodeInt(draw.int(in: 0...80), prefixBits: 6, flags: 64).appending(contentsOf: hpEncodeString(draw.text(upTo: 5)))
+                case 1 => hpackEncodeInt(draw.int(in: 0...80), prefixBits: 6, flags: 64).appending(contentsOf: hpEncodeBytes(draw.text(upTo: 5).utf8.toArray()))
                 case 2 => hpackEncodeInt(draw.int(in: 0...5000), prefixBits: 5, flags: 32)
                 case 3 => hpackEncodeInt(draw.int(in: 0...9), prefixBits: 7, flags: 128).appending(contentsOf: draw.bytes(upTo: 6))
                 case _ => draw.bytes(upTo: 9)
