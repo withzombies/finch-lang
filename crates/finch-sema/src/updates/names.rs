@@ -1,6 +1,6 @@
 //! The variables behind an expression.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use crate::LocalId;
 use crate::hir::{HirAssignTarget, HirExpr, HirExprKind, HirPattern, HirStmt, HirStmtKind};
@@ -9,7 +9,7 @@ use crate::visit::{Visitor, visit_expr};
 /// The variables that an expression declares, and those that it uses.
 #[derive(Default)]
 pub struct Names {
-    pub declared: HashSet<LocalId>,
+    pub declared: BTreeSet<LocalId>,
     /// In the order of the first use.
     pub used: Vec<LocalId>,
     /// The variables that it assigns, also in part, or moves away. `None` is

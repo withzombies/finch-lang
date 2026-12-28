@@ -33,8 +33,13 @@ impl LowerCtx<'_> {
         let named = written.map(|f| {
             let owner = f.owner_ty.as_ref().and_then(Ty::nominal_def);
             // The compiler writes a function that calls a test with a row or one
-            // that returns a `Result`. Only there the body is the whole.
-            let is_generated = f.body.as_ref().is_some_and(|body| body.span == f.span);
+            // that returns a `Result`. Only there the body is the whole. It also
+            // writes one for each property that a trait asks for and the type
+            // has already. Those of one type share a place, and have no text.
+            let is_generated = f
+                .body
+                .as_ref()
+                .is_some_and(|body| body.span == f.span || body.span.start == body.span.end);
             let name = match owner {
                 _ if is_generated => String::new(),
                 Some(owner) => format!("{}.{}", self.package.def_name(owner), f.name),

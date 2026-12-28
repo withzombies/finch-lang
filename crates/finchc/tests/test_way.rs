@@ -42,6 +42,15 @@ func has(_ n: Int?) -> Int { return #require(n) }
 @Test func inATask() { withScope { scope in scope.spawn { positive(0) } } }
 @Test func acrossSeveralStacks() { #expect(down(400) == 400) }
 @Test func withoutEnd() { _ = down(20000) }
+
+trait Ends { var first: Int
+    var last: Int }
+struct Deck { let size: Int
+    var first: Int { positive(self.size); return 1 }
+    var last: Int { self.size } }
+impl Ends for Deck {}
+func open<E: Ends>(_ ends: E) -> Int { ends.first }
+@Test func throughAPropertyOfATrait() { _ = open(Deck(size: 0)) }
 "#;
 
 const EXPECTED: &str = r#"
@@ -124,6 +133,14 @@ test withoutEnd
     called at way_tests.finch:18 in down
     called at way_tests.finch:19 in down
     and more calls
+
+test throughAPropertyOfATrait
+  way_tests.finch:14: #expect(n > 0)
+    n was 0
+    expected > 0
+    called at way_tests.finch:40 in Deck.first
+    called at way_tests.finch:43 in open
+    called at way_tests.finch:44 in throughAPropertyOfATrait
 
 "#;
 

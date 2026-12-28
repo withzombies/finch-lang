@@ -7,7 +7,7 @@
 //! calls [`SemaContext::look_from`] before it resolves a declaration, so that
 //! ordinary code finds the same names in `finch test` as in `finch build`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, Span, codes};
@@ -34,8 +34,8 @@ pub struct ModuleNames {
 /// Members and conformances that `impl` blocks add to types.
 #[derive(Debug, Default)]
 struct Implementations {
-    inherent_methods: HashMap<DefId, Vec<DefId>>,
-    static_lets: HashMap<DefId, Vec<DefId>>,
+    inherent_methods: BTreeMap<DefId, Vec<DefId>>,
+    static_lets: BTreeMap<DefId, Vec<DefId>>,
     /// The ids stay those of the complete list.
     conformances: ConformanceIndex,
 }
@@ -150,11 +150,11 @@ impl SemaContext {
     }
 
     /// The groups of declarations without those of tests.
-    fn ordinary_groups<K: Clone + Eq + std::hash::Hash>(
+    fn ordinary_groups<'g, K: Clone + 'g, Groups: FromIterator<(K, Vec<DefId>)>>(
         &self,
-        groups: &HashMap<K, Vec<DefId>>,
-    ) -> HashMap<K, Vec<DefId>> {
-        let ordinary = groups.iter().filter_map(|(key, ids)| {
+        groups: impl IntoIterator<Item = (&'g K, &'g Vec<DefId>)>,
+    ) -> Groups {
+        let ordinary = groups.into_iter().filter_map(|(key, ids)| {
             let ids: Vec<_> = ids
                 .iter()
                 .copied()

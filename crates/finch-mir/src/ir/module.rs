@@ -123,8 +123,13 @@ pub struct MirModule {
 pub struct DeclaredFunctions(Vec<(Span, String)>);
 
 impl DeclaredFunctions {
+    /// The order of `functions` has no effect.
     pub fn new(mut functions: Vec<(Span, String)>) -> Self {
-        functions.sort_by_key(|(span, _)| (span.file, span.start));
+        // An inner function comes after the one around it, also at one start.
+        functions.sort_by(|(a, name), (b, other)| {
+            let (a, b) = ((a.file, a.start, b.end), (b.file, b.start, a.end));
+            a.cmp(&b).then_with(|| name.cmp(other))
+        });
         Self(functions)
     }
 

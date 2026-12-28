@@ -4,7 +4,7 @@
 //! Synthesized `impl` blocks are inserted **before** coherence checking so
 //! duplicate synthesized + handwritten conformances are diagnosed uniformly.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 use finch_syntax::ast::{Path, TypeDeclKind};
@@ -158,10 +158,8 @@ fn synthesize(
 
 /// Generated declarations take the next free IDs, so visit the owners in a fixed
 /// order. The editor and the compiler then agree on every ID.
-pub(crate) fn declared<T>(owners: &HashMap<DefId, T>) -> Vec<DefId> {
-    let mut ids: Vec<DefId> = owners.keys().copied().collect();
-    ids.sort_unstable();
-    ids
+pub(crate) fn declared<T>(owners: &BTreeMap<DefId, T>) -> Vec<DefId> {
+    owners.keys().copied().collect()
 }
 
 /// A trait in the header of `owner` that the compiler can implement.

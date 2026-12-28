@@ -3,7 +3,7 @@
 //! first. The same evaluator then turns the checked expression into a value,
 //! so each place accepts the same constants.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
@@ -30,7 +30,7 @@ use order::Node;
 pub(super) struct Constants {
     pub lets: BTreeMap<ModuleId, Vec<HirModuleLet>>,
     /// One entry for each field of a struct, in the order of declaration.
-    pub fields: HashMap<DefId, Vec<Option<HirExpr>>>,
+    pub fields: BTreeMap<DefId, Vec<Option<HirExpr>>>,
 }
 
 pub(super) fn evaluate_all(ctx: &mut SemaContext, bag: &mut DiagnosticBag) -> Constants {
@@ -134,9 +134,9 @@ fn check_payloads(ctx: &mut SemaContext, bag: &mut DiagnosticBag) -> Vec<(Node, 
 fn check_fields(
     ctx: &mut SemaContext,
     bag: &mut DiagnosticBag,
-) -> HashMap<DefId, Vec<Option<HirExpr>>> {
+) -> BTreeMap<DefId, Vec<Option<HirExpr>>> {
     let ids: Vec<DefId> = ctx.structs.keys().copied().collect();
-    let mut checked = HashMap::with_capacity(ids.len());
+    let mut checked = BTreeMap::new();
     for id in ids {
         let declared = &ctx.structs[&id];
         let module = declared.module_id;

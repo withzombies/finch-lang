@@ -2,7 +2,7 @@
 //! prelude coexistence/ambiguity diagnostics, and stdlib/FFI suggestions
 //! (`guide/src/functions-and-closures.md`, `guide/src/stdlib/prelude.md`, `guide/src/json-and-rust-interop.md#importing-rust-crates-via-finchtoml`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
 mod labels;
@@ -171,7 +171,7 @@ pub fn check_callable_overlaps(ctx: &SemaContext, bag: &mut DiagnosticBag) {
 
     // 2. Inherent methods + synthesized `copy` per nominal type
     for (&nom_def, methods) in &ctx.inherent_methods {
-        let mut by_base: HashMap<String, Vec<DefId>> = HashMap::new();
+        let mut by_base: BTreeMap<String, Vec<DefId>> = BTreeMap::new();
         for &m in methods {
             let f = &ctx.funcs[&m];
             if f.package_id == PackageId::STD {
@@ -201,7 +201,7 @@ pub fn check_callable_overlaps(ctx: &SemaContext, bag: &mut DiagnosticBag) {
         if tinfo.package_id == PackageId::STD {
             continue;
         }
-        let mut by_base: HashMap<String, Vec<DefId>> = HashMap::new();
+        let mut by_base: BTreeMap<String, Vec<DefId>> = BTreeMap::new();
         for &m in &tinfo.methods {
             let f = &ctx.funcs[&m];
             by_base.entry(f.name.clone()).or_default().push(m);

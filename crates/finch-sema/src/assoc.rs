@@ -2,7 +2,7 @@
 //! `where`-clause equivalence groups, and bounded cached projection normalization.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use finch_diagnostics::{Diagnostic, DiagnosticBag, Span, codes};
 
@@ -26,7 +26,7 @@ pub struct WhereEnv {
     index_of: HashMap<Ty, usize>,
     parent: Vec<usize>,
     /// Trait bounds attached to each equivalence class root.
-    class_bounds: HashMap<usize, HashSet<DefId>>,
+    class_bounds: HashMap<usize, BTreeSet<DefId>>,
     /// Memoized concrete projection resolutions.
     proj_cache: HashMap<(Ty, DefId, String), Ty>,
 }
@@ -153,7 +153,7 @@ impl WhereEnv {
         }
 
         // Check for contradictory concrete types within any equivalence class.
-        let mut concretes_by_root: HashMap<usize, Vec<Ty>> = HashMap::new();
+        let mut concretes_by_root: BTreeMap<usize, Vec<Ty>> = BTreeMap::new();
         for idx in 0..env.types.len() {
             let root = env.find(idx);
             let ty = &env.types[idx];
@@ -284,10 +284,10 @@ impl WhereEnv {
             && self.bounds_of(ctx, norm.as_ref()).contains(&trait_def)
     }
 
-    /// Returns all trait bounds known for `ty` in this `WhereEnv`.
+    /// Returns all trait bounds known for `ty` in this `WhereEnv`, by id.
     pub fn bounds_of(&self, ctx: &SemaContext, ty: &Ty) -> Vec<DefId> {
         let norm = self.normalize_cow(ctx, ty);
-        let mut out = HashSet::new();
+        let mut out = BTreeSet::new();
         if let Some(&idx) = self.index_of.get(norm.as_ref()) {
             let root = self.find_immut(idx);
             if let Some(set) = self.class_bounds.get(&root) {
@@ -522,7 +522,7 @@ fn has_known_shape(ty: &Ty) -> bool {
         )
 }
 
-pub(crate) fn add_supertraits(ctx: &SemaContext, out: &mut HashSet<DefId>, root: DefId) {
+pub(crate) fn add_supertraits(ctx: &SemaContext, out: &mut BTreeSet<DefId>, root: DefId) {
     if !out.insert(root) {
         return;
     }

@@ -259,4 +259,40 @@ mod tests {
         }
         Ok(())
     }
+
+    /// Several declarations of `core` have one place in the source. The hash
+    /// maps of the compiler have another order for each of these builds.
+    #[test]
+    fn every_build_of_a_program_gives_the_same_object() -> Result<(), Box<dyn std::error::Error>> {
+        let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stdlib");
+        let some = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let programs = [
+            ("core", some(&["genericCodeTakesNativeArrays"])),
+            ("uri", some(&[])),
+            ("tasks", some(&["tasksWith"])),
+        ];
+        for (module, tests) in programs {
+            let object = || -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+                let product = Product::Tests;
+                let project = load_project_for(Some(&library.join(module)), None, product.graph())?;
+                let mut sema = check_loaded_project(&project, product.graph())?.sema;
+                sema.package.filter_tests(&tests);
+                assert!(!sema.package.test_cases().is_empty(), "{module}");
+                let program = product
+                    .lower(sema, SupportedTarget::host()?, false)
+                    .map_err(|error| format!("{:?}", error.diagnostics))?;
+                Ok(program.emit()?.object_bytes)
+            };
+            let first = object()?;
+            for build in 0..12 {
+                assert!(object()? == first, "{module}, build {build}");
+            }
+        }
+        Ok(())
+    }
 }

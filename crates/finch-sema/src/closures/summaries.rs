@@ -2,7 +2,7 @@
 //! boundary preserves which diagnostic trace appears first. A changed
 //! summary can only affect bodies which read that callee's contract.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::{
     calls::{CallTargets, is_item_of, needs_contract},
@@ -547,7 +547,7 @@ impl<'a> Summary<'a> {
             } => {
                 let mut result_origins = Sources::default();
                 let callee = callee.as_deref();
-                let mut called = HashSet::new();
+                let mut called = BTreeSet::new();
                 if let Some(c) = callee {
                     let c_origins = self.expr(c, inv_counts, in_loop, in_cross_task);
                     let step = if in_loop {

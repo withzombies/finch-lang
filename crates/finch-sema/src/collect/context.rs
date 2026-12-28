@@ -71,28 +71,28 @@ pub struct SemaContext {
     pub modules: BTreeMap<ModuleId, ModuleScope>,
     pub module_by_name: HashMap<String, ModuleId>,
 
-    pub structs: HashMap<DefId, RecordInfo>,
+    pub structs: BTreeMap<DefId, RecordInfo>,
     /// Classes and actors.
-    pub classes: HashMap<DefId, RecordInfo>,
-    pub enums: HashMap<DefId, EnumInfo>,
-    pub opaques: HashMap<DefId, OpaqueInfo>,
-    pub traits: HashMap<DefId, TraitInfo>,
+    pub classes: BTreeMap<DefId, RecordInfo>,
+    pub enums: BTreeMap<DefId, EnumInfo>,
+    pub opaques: BTreeMap<DefId, OpaqueInfo>,
+    pub traits: BTreeMap<DefId, TraitInfo>,
     /// See [`crate::language_forms`].
     pub(crate) form_traits: Vec<(DefId, crate::language_forms::FormTrait)>,
-    pub type_aliases: HashMap<DefId, TypeAliasInfo>,
+    pub type_aliases: BTreeMap<DefId, TypeAliasInfo>,
     // Available before field collection, including references to later declarations.
     /// The names of the type parameters that a use of the type has to fill.
     pub(super) type_params: HashMap<DefId, Vec<String>>,
-    pub funcs: HashMap<DefId, FuncSig>,
+    pub funcs: BTreeMap<DefId, FuncSig>,
     pub impls: BTreeMap<DefId, ImplInfo>,
-    pub module_lets: HashMap<DefId, ModuleLetInfo>,
+    pub module_lets: BTreeMap<DefId, ModuleLetInfo>,
     /// The `static let`s of each type, in the order of declaration.
-    pub static_lets: HashMap<DefId, Vec<DefId>>,
+    pub static_lets: BTreeMap<DefId, Vec<DefId>>,
 
     /// Inherent methods indexed by nominal owner [`DefId`].
-    pub inherent_methods: HashMap<DefId, Vec<DefId>>,
+    pub inherent_methods: BTreeMap<DefId, Vec<DefId>>,
     /// Explicit initializers indexed by nominal owner [`DefId`].
-    pub explicit_inits: HashMap<DefId, Vec<DefId>>,
+    pub explicit_inits: BTreeMap<DefId, Vec<DefId>>,
     /// Built-in methods of the types that have no declaration, by owner.
     pub builtin_methods: HashMap<BuiltinOwner, Vec<DefId>>,
 

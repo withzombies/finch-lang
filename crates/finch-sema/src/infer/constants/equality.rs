@@ -88,13 +88,15 @@ fn dictionaries(
     let entries = |entries: &[(ConstValue, ConstValue)]| -> HashMap<ConstValue, ConstValue> {
         entries.iter().cloned().collect()
     };
-    let (lhs, rhs) = (entries(lhs), entries(rhs));
-    if lhs.len() != rhs.len() {
+    let (left, right) = (entries(lhs), entries(rhs));
+    if left.len() != right.len() {
         return Ok(false);
     }
-    for (key, value) in &lhs {
-        match rhs.get(key) {
-            Some(other) if equals(ctx, value, other)? => {}
+    // One pair can differ while another cannot be compared here. The first of
+    // them in the source decides.
+    for (key, _) in lhs {
+        match (left.get(key), right.get(key)) {
+            (Some(value), Some(other)) if equals(ctx, value, other)? => {}
             _ => return Ok(false),
         }
     }

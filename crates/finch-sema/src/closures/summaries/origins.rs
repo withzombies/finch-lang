@@ -1,7 +1,7 @@
 //! Propagate parameter origins along local bindings and writes. Only an
 //! iterator binding projects the input into an element of the source.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::{HirParam, SemaContext, Ty, is_item_of};
 use crate::ids::LocalId;
@@ -9,7 +9,7 @@ use crate::ids::LocalId;
 /// A reducer can put an item into its accumulator, then pass it through a
 /// different type on the next iteration. Preserve which part of the source
 /// can reach that value, including when the source itself also has uses.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Origin {
     pub(super) param: usize,
     pub(super) element: bool,
@@ -20,7 +20,7 @@ pub(super) struct Origin {
 /// separate lets both passes use the same expression and pattern rules.
 #[derive(Default)]
 pub(super) struct Sources {
-    pub(super) params: HashSet<Origin>,
+    pub(super) params: BTreeSet<Origin>,
     /// Some part comes from elsewhere, such as `self`, a call or a transfer.
     /// No argument of this function can prove that part shareable.
     pub(super) unchecked: bool,
@@ -79,7 +79,7 @@ enum Phase<'a> {
 pub(super) struct Origins<'a> {
     ctx: &'a SemaContext,
     params: &'a [HirParam],
-    known: HashMap<LocalId, HashSet<Origin>>,
+    known: HashMap<LocalId, BTreeSet<Origin>>,
     unchecked: HashSet<LocalId>,
     phase: Phase<'a>,
 }
@@ -92,7 +92,7 @@ impl<'a> Origins<'a> {
             .map(|(param, p)| {
                 (
                     p.local_id,
-                    HashSet::from([Origin {
+                    BTreeSet::from([Origin {
                         param,
                         element: false,
                     }]),
