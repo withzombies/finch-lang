@@ -167,6 +167,7 @@ fn memory() -> u64 {
 #[cfg(test)]
 mod tests {
     #[test]
+    #[cfg_attr(miri, ignore)] // Miri has no getrusage.
     fn the_system_tells_the_memory_of_a_process() {
         let before = super::memory();
         assert!(before > 0);
