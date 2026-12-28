@@ -1,0 +1,19 @@
+// Properties that hold for all paths, with a `testing.Draw`.
+
+import testing
+
+func somePath(_ draw: testing.Draw) -> String { draw.text(upTo: 7, of: ["/", "a", "b", ".", "..", ".txt", " ", "é", "\\"]) }
+
+@Test
+func aNormalPathStaysAsItIs(_ draw: testing.Draw) {
+    let given = somePath(draw)
+    let once = normalize(given)
+    #expect(normalize(once) == once && isAbsolute(once) == isAbsolute(given))
+}
+
+@Test
+func aRelativePathLeadsThere(_ draw: testing.Draw) {
+    let (base, target) = (somePath(draw), somePath(draw))
+    guard let way = relative(from: base, to: target) else { return }
+    #expect(normalize(join(base, way)) == normalize(target))
+}

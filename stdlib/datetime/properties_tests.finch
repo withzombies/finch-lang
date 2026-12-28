@@ -1,0 +1,68 @@
+// Properties that hold for all times, with a `testing.Draw`.
+
+import testing
+
+// Years 0 to 9999, which every text form can hold.
+func someInstant(_ draw: testing.Draw, nanos: Bool = true) -> Instant {
+    let seconds = draw.int(in: -62_167_219_200...253_402_300_799)
+    return #require(Instant.fromEpochNanos(seconds: seconds, nanos: if nanos { draw.int(in: 0...999_999_999) } else { 0 }))
+}
+
+@Test
+func anInstantComesBackFromEachText(_ draw: testing.Draw) {
+    let at = someInstant(draw)
+    #expect(Instant.parseRfc3339(at.toRfc3339()) == .ok(at))
+    let whole = Instant.fromEpochSeconds(at.toEpochSeconds())
+    #expect(Instant.parseHttpDate(at.toHttpDate()) == .ok(whole))
+    // A mail cannot have a year before 1900 (RFC 5322, 3.3).
+    if whole.toEpochSeconds() >= -2_208_988_800 { #expect(Instant.parseRfc5322(at.toRfc5322()) == .ok(whole)) }
+}
+
+@Test
+func aLocalTimeComesBackFromItsText(_ draw: testing.Draw) {
+    let civil = someInstant(draw).inZone(TimeZone.utc()).civil
+    #expect(CivilDateTime.parseIso(civil.formatIso()) == .ok(civil))
+    #expect(CivilDate.parseIso(civil.date.formatIso()) == .ok(civil.date))
+    #expect(CivilTime.parseIso(civil.time.formatIso()) == .ok(civil.time))
+    #expect(CivilDate.fromDaysSinceEpoch(civil.date.daysSinceEpoch()) == .ok(civil.date))
+}
+
+@Test
+func aTimeWithItsZoneComesBack(_ draw: testing.Draw) {
+    let offset = #require(UtcOffset.fromSeconds(draw.int(in: -1439...1439) * 60))
+    #expect(UtcOffset.parse(offset.formatIso()) == .ok(offset))
+    guard case let .ok(zoned) = someInstant(draw).checkedInZone(TimeZone.fixed(offset)) else { return }
+    if !(0...9999).contains(zoned.civil.date.year) { return }
+    #expect(Instant.parseRfc3339(zoned.toRfc3339()) == .ok(zoned.instant))
+    let back = #require(Zoned.parseRfc9557(zoned.toRfc9557()))
+    #expect(back.instant == zoned.instant && back.offset == offset)
+}
+
+let timePieces = [
+    "2024", "0000", "9999", "-", "02", "29", "30", "13", "00", "T", "t", " ", ":", "23", "59", "60", "24", ".", "5", "999999999",
+    "1234567890", "Z", "z", "+", "+00:00", "-23:59", "+24:00", "[", "]", "[UTC]", "[u-ca=iso8601]", "[!", "Sun", "Sunday", ", ", ",",
+    "06", "Nov", "1994", "94", "08:49:37", "GMT", "EST", "+0000", "(", ")", "\\", "\r\n ", "é", "1994-11-06T08:49:37", "Sun, 06 Nov 1994 08:49:37 ",
+]
+
+@Test
+func anAcceptedTimeIsWrittenAndReadAgain(_ draw: testing.Draw) {
+    let text = draw.text(upTo: 10, of: timePieces)
+    for read in [Instant.parseRfc3339(text), Instant.parseHttpDate(text), Instant.parseRfc5322(text)] {
+        if case let .ok(at) = read, case let .ok(written) = at.checkedRfc3339() { #expect(Instant.parseRfc3339(written) == .ok(at)) }
+    }
+    if case let .ok(zoned) = Zoned.parseRfc9557(text) { #expect(Zoned.parseRfc9557(zoned.toRfc9557()) == .ok(zoned)) }
+    if case let .ok(civil) = CivilDateTime.parseIso(text) { #expect(CivilDateTime.parseIso(civil.formatIso()) == .ok(civil)) }
+}
+
+// A file of a time zone, with counts that do not fit its bytes most of the time.
+@Test
+func aDamagedZoneFileIsReadOrRefused(_ draw: testing.Draw) {
+    var data: [UInt8] = draw.pick(["TZif", "TZif2", "TZif3", "TZi"]).utf8.toArray()
+    while data.count < 20 { data = data.appending(0) }
+    for _ in 0..<6 { data = data.appending(contentsOf: [0, 0, 0, UInt8(draw.int(in: 0...4))]) }
+    data = data.appending(contentsOf: draw.bytes(upTo: 60))
+    guard case let .ok(zone) = TimeZone.fromTzifBytes(data, name: "Test/Damaged") else { return }
+    let at = someInstant(draw)
+    #expect(zone.offsetAt(at) == zone.offsetAt(at))
+    _ = at.checkedInZone(zone)
+}

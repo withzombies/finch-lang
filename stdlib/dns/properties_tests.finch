@@ -1,0 +1,35 @@
+// Properties that hold for all replies, with a `testing.Draw`.
+
+import testing
+
+// Labels and pointers into the packet, also ones that lead back to themselves.
+func someName(_ draw: testing.Draw) -> [UInt8] {
+    var name: [UInt8] = []
+    for _ in draw.steps(upTo: 3) {
+        let label = draw.bytes(upTo: 6)
+        if !label.isEmpty { name = name.appending(UInt8(label.count)).appending(contentsOf: label) }
+    }
+    return if draw.bool() { name.appending(0) } else { name.appending(0xc0).appending(UInt8(draw.int(in: 0...60))) }
+}
+
+@Test
+func anyReplyIsReadOrRefused(_ draw: testing.Draw) {
+    let kinds: [RecordType] = [.a, .aaaa, .cname, .mx, .txt, .srv, .ptr]
+    let query = #require(question("birds.test", draw.pick(kinds), 0))
+    let records = draw.list(upTo: 4) {
+        let data = match draw.int(in: 0...3) {
+            case 0 => someName(draw)
+            case 1 => [UInt8(0), UInt8(1)].appending(contentsOf: someName(draw))
+            case 2 => [UInt8(0), UInt8(1), UInt8(0), UInt8(2), UInt8(0), UInt8(3)].appending(contentsOf: someName(draw))
+            case _ => draw.bytes(upTo: 16)
+        }
+        return wireRecord(draw.pick(kinds), data, owner: if draw.bool() { nil } else { .some(someName(draw)) })
+    }
+    let packet = answerFor(query, records)
+    if case let .ok(answer) = query.complete(packet) {
+        #expect(answer.records.count <= records.count)
+        for record in answer.records { #expect(record.name.hasSuffix(".")) }
+    }
+    // A reply that breaks off never is the answer.
+    #expect(query.complete(packet.prefix(draw.int(in: 0...(packet.count - 1)))).isErr)
+}

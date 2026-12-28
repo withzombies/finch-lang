@@ -1,0 +1,63 @@
+// Properties that hold for all large numbers, with a `testing.Draw`.
+
+import testing
+
+// Runs of equal bits reach the borders between the limbs.
+func someUInt(_ draw: testing.Draw) -> BigUInt {
+    var value = BigUInt.zero()
+    for _ in draw.steps(upTo: 5) {
+        let part = draw.pick([0, 1, Int.max, draw.int(in: 0...Int.max)])
+        value = value.shl(draw.pick([1, 32, 63, 64])) + #require(BigUInt.fromInt(part))
+    }
+    return value
+}
+
+func someInt(_ draw: testing.Draw) -> BigInt {
+    let size = BigInt.fromBigUInt(someUInt(draw))
+    return if draw.bool() { -size } else { size }
+}
+
+@Test
+func aNumberComesBackFromItsText(_ draw: testing.Draw) {
+    let value = someInt(draw)
+    #expect(BigInt.parse(value.toString()) == .ok(value))
+    let size = value.abs()
+    let radix = draw.int(in: 2...36)
+    #expect(BigUInt.parseRadix(#require(size.toRadixString(radix)), radix: radix) == .ok(size))
+}
+
+@Test
+func aDivisionGivesTheNumberBack(_ draw: testing.Draw) {
+    let (a, b) = (someInt(draw), someInt(draw))
+    guard case let .ok((quotient, rest)) = a.truncatingDivRem(b) else { #expect(b.isZero()); return }
+    #expect(quotient * b + rest == a && rest.abs() < b.abs())
+    #expect(rest.isZero() || rest.signum() == a.signum())
+    let (floor, positive) = #require(a.euclideanDivRem(b))
+    #expect(floor * b + positive == a && positive.signum() >= 0 && positive.abs() < b.abs())
+}
+
+@Test
+func sumsAndShiftsAgree(_ draw: testing.Draw) {
+    let (a, b, c) = (someInt(draw), someInt(draw), someInt(draw))
+    #expect((a + b) - b == a && a * (b + c) == a * b + a * c)
+    let size = a.abs()
+    let bits = draw.int(in: 0...130)
+    #expect(size.shl(bits).shr(bits) == size)
+    #expect(size.shl(bits) == size * #require(BigUInt.one().shl(1).pow(bits)))
+}
+
+@Test
+func theGreatestDivisorIsACombination(_ draw: testing.Draw) {
+    let (a, b) = (someInt(draw), someInt(draw))
+    let (divisor, x, y) = a.extendedGcd(b)
+    #expect(a * x + b * y == divisor && divisor == a.gcd(b))
+    if !divisor.isZero() { #expect(#require(a.rem(divisor)).isZero() && #require(b.rem(divisor)).isZero()) }
+}
+
+@Test
+func aBigDecimalComesBackFromItsText(_ draw: testing.Draw) {
+    let text = draw.text(upTo: 9, of: ["0", "1", "9", "5", ".", "-", "+", "e", "E", "E2", "e-3", "_", " ", "000", "99999999999999999999", "é"])
+    guard case let .ok(value) = BigDecimal.parse(text) else { return }
+    // The text of `1e1` is `10`, so only the value stays.
+    #expect(BigDecimal.parse(value.toString()) == .ok(value))
+}

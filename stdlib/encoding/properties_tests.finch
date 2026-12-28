@@ -1,0 +1,78 @@
+// Properties that hold for all bytes and texts, with a `testing.Draw`.
+
+import testing
+
+// What `encode` writes, `decode` reads. A text that it reads has only one spelling, or `isLoose`.
+func comesBack<C: ByteEncoding>(_ codec: C, _ draw: testing.Draw, of pieces: [String]) {
+    let bytes = draw.bytes(upTo: 20)
+    #expect(codec.decode(codec.encode(bytes)) == .ok(bytes))
+    let text = draw.text(upTo: 12, of: pieces)
+    if case let .ok(read) = codec.decode(text) { #expect(codec.decode(codec.encode(read)) == .ok(read)) }
+}
+
+let base64Pieces = ["A", "Q", "/", "+", "-", "_", "=", "==", "Zg", "Zm8", "Zm9v", "9", "z", " ", "\n", "é", "\u{0}"]
+let base32Pieces = ["A", "M", "Y", "7", "2", "0", "1", "8", "=", "======", "MZXW6", "O", "I", "L", "U", "-", "a", " ", "é"]
+
+@Test
+func bytesComeBackFromEachCodec(_ draw: testing.Draw) {
+    comesBack(Base64Codec.standard, draw, of: base64Pieces)
+    comesBack(Base64Codec.standardNoPad, draw, of: base64Pieces)
+    comesBack(Base64Codec.url, draw, of: base64Pieces)
+    comesBack(Base64Codec.urlNoPad, draw, of: base64Pieces)
+    comesBack(Base32Codec.standard, draw, of: base32Pieces)
+    comesBack(Base32Codec.standardNoPad, draw, of: base32Pieces)
+    comesBack(Base32Codec.hex, draw, of: base32Pieces)
+    comesBack(Base32Codec.hexNoPad, draw, of: base32Pieces)
+    comesBack(Base32Codec.crockford, draw, of: base32Pieces)
+    comesBack(HexCodec.lowercase, draw, of: ["0", "a", "F", "9", "g", " ", "é"])
+    comesBack(PercentCodec.rfc3986, draw, of: ["%", "4", "1", "F", "f", "a", "+", "é", "%00", " "])
+    comesBack(PercentCodec.formUrlEncoded, draw, of: ["%", "4", "1", "F", "f", "a", "+", "é", "%00", " "])
+}
+
+// RFC 4648, 3.5: a decoder may refuse bits that no encoder writes. Ours does, so a text that it
+// accepts is the only one for its bytes.
+@Test
+func anAcceptedBase64TextIsTheOnlyOne(_ draw: testing.Draw) {
+    let text = draw.text(upTo: 8, of: base64Pieces)
+    if case let .ok(bytes) = decodeBase64(text) { #expect(encodeBase64(bytes) == text) }
+    if case let .ok(bytes) = decodeBase64UrlNoPad(text) { #expect(encodeBase64UrlNoPad(bytes) == text) }
+}
+
+@Test
+func pairsOfAFormComeBack(_ draw: testing.Draw) {
+    let pairs = draw.list(upTo: 4) { (draw.text(upTo: 5), draw.text(upTo: 5)) }
+    #expect(decodeFormQuery(encodeFormQuery(pairs)) == .ok(pairs))
+}
+
+// An empty row has no form of its own, so `formatCsv` refuses it.
+@Test
+func rowsComeBackFromCsv(_ draw: testing.Draw) {
+    let width = draw.int(in: 1...3)
+    let rows = draw.list(upTo: 4) { () -> [String] in
+        var row: [String] = []
+        for _ in 0..<width { row = row.appending(draw.text(upTo: 4, of: ["a", "\"", ",", "\n", "\r", "\r\n", " ", "é", "\u{feff}"])) }
+        return row
+    }
+    let text = #require(formatCsv(rows))
+    #expect(parseCsv(text) == .ok(rows))
+}
+
+// Where the input is cut makes no difference, also inside of a letter.
+@Test
+func csvInPiecesIsReadAsAWhole(_ draw: testing.Draw) {
+    let text = draw.text(upTo: 14, of: ["a", "b", "\"", "\"\"", ",", "\n", "\r", "\r\n", " ", "é", "🐦"])
+    let whole = parseCsv(text)
+    let bytes = text.utf8.toArray()
+    let split = draw.int(in: 0...bytes.count)
+    #expect(csvReadSplit(bytes, split: split).ok() == whole.ok())
+    if case let .ok(rows) = whole {
+        let again = #require(formatCsv(rows))
+        #expect(parseCsv(again) == .ok(rows))
+    }
+}
+
+@Test
+func bytesAreUtf8IfTheyMakeAString(_ draw: testing.Draw) {
+    let bytes = draw.bytes(upTo: 6)
+    #expect(validateUtf8(bytes) == String.fromUtf8(bytes).isSome)
+}

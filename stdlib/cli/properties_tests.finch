@@ -1,0 +1,27 @@
+// Properties that hold for all arguments, with a `testing.Draw`.
+
+import testing
+
+@Test
+func anyArgumentsAreReadOrRefused(_ draw: testing.Draw) {
+    let command = Command.new("birds")
+        .flag(Flag.bool("loud", short: "l"))
+        .option(Opt.string("place", short: "p"))
+        .option(Opt.int("count", short: "c", default: 3, nonNegative: true))
+        .arg(Arg.required("file"))
+        .allowRest()
+    let pieces = ["-", "--", "l", "p", "c", "loud", "place", "count", "=", "7", "-1", "99999999999999999999", "é", "🐦", "", " ", "help", "h"]
+    let given = draw.list(upTo: 5) { draw.text(upTo: 4, of: pieces) }
+    if case let .ok(found) = command.parseArgs(given) { #expect(found.helpRequested || found.int("count") >= 0) }
+    // Everything after `--` is taken as it is.
+    let words = ["a"].appending(contentsOf: given)
+    let all = #require(command.parseArgs(["--"].appending(contentsOf: words)))
+    #expect([all.arg("file")].appending(contentsOf: all.rest) == words)
+}
+
+@Test
+func aValueIsTakenAsItIs(_ draw: testing.Draw) {
+    let command = Command.new("birds").option(Opt.string("place", short: "p"))
+    let place = draw.text(upTo: 6)
+    #expect(command.parseArgs(["--place=" + place]).map { found in found.string("place") } == .ok(place))
+}

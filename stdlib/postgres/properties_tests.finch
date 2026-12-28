@@ -1,0 +1,36 @@
+// Properties of the wire format that hold for all bytes, with a `testing.Draw`.
+
+import testing
+
+func someColumns(_ draw: testing.Draw) -> [PgColMeta] {
+    draw.list(upTo: 4) { PgColMeta(name: "n", oid: draw.pick([16, 17, 20, 21, 23, 25, 700, 701, 1700, 1114, 2950, 0]), format: 0) }
+}
+
+func wireCell(_ cell: [UInt8]?) -> [UInt8] {
+    guard let cell else { return [255, 255, 255, 255] }
+    return endian.appendU32(UInt32(cell.count), to: [], order: .big).appending(contentsOf: cell)
+}
+
+@Test
+func anyRowIsReadOrRefused(_ draw: testing.Draw) {
+    let cols = someColumns(draw)
+    var body: [UInt8] = [0, UInt8(cols.count)]
+    for _ in cols {
+        let text = draw.text(upTo: 4, of: ["1", "-", ".", "e5", "NaN", "Infinity", "t", "f", "\\x", "\\", "0a", "\\000", "é", " ", "99999999999999999999"]).utf8.toArray()
+        body = body.appending(contentsOf: wireCell(match draw.int(in: 0...3) { case 0 => nil case 1 => .some(draw.bytes(upTo: 6)) case _ => .some(text) }))
+    }
+    if case let .ok(row) = parseDataRow(body, cols: cols) { #expect(row.count == cols.count) }
+    #expect(parseDataRow(body.prefix(draw.int(in: 0...(body.count - 1))), cols: cols).isErr)
+    #expect(parseDataRow(body.appending(0), cols: cols).isErr)
+}
+
+@Test
+func anyMessageIsReadOrRefused(_ draw: testing.Draw) {
+    let body = draw.bytes(upTo: 40)
+    _ = parseRowDescription(body)
+    _ = parseRowDescription([UInt8(0), UInt8(1), UInt8(110), UInt8(0)].appending(contentsOf: body))
+    _ = parseErrorResponse(body)
+    _ = parseParameter(body)
+    _ = parseCommandCompleteRows(String.fromUtf8Lossy(body))
+    #expect(decodeByteaText(("\\x" + encoding.encodeHex(body)).utf8.toArray()) == .ok(body))
+}

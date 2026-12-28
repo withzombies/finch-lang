@@ -1,0 +1,16 @@
+// Properties that hold for all amounts, with a `testing.Draw`.
+
+import testing
+
+// No cent is lost or made when an amount is shared.
+@Test
+func sharesAddUpToTheWhole(_ draw: testing.Draw) {
+    let whole = Money.of(minor: draw.int(in: -1_000_000_000_000...1_000_000_000_000), draw.pick([Currency.eur, Currency.jpy]))
+    let parts = whole.split(into: draw.int(in: 1...20))
+    #expect(parts.dropFirst(1).reduce(parts[0]) { sum, part in sum + part } == whole)
+    let ratios = [draw.int(in: 1...99)].appending(contentsOf: draw.list(upTo: 6) { draw.int(in: 0...99) })
+    let shares = whole.allocate(ratios)
+    #expect(shares.count == ratios.count)
+    #expect(shares.dropFirst(1).reduce(shares[0]) { sum, part in sum + part } == whole)
+    #expect(whole.minorUnits().map { units in Money.of(minor: units, whole.currency) } == .ok(whole))
+}

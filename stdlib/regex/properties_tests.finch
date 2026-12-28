@@ -1,0 +1,35 @@
+// Properties that hold for all patterns and texts, with a `testing.Draw`.
+
+import testing
+
+let patternPieces = ["a", "b", "é", ".", "*", "+", "?", "|", "(", ")", "(?:", "(?P<n>", "[", "]", "[^", "-", "\\b", "\\d", "\\w", "\\", "{2}", "{1,3}", "^", "$", "(?i)", "🐦"]
+
+@Test
+func anEscapedTextFindsItself(_ draw: testing.Draw) {
+    let literal = draw.text(upTo: 6)
+    let before = draw.text(upTo: 4, of: ["a", "é", "\n"])
+    let pattern = #require(Regex.compile(escape(literal)))
+    let found = #require(pattern.findFirst(before + literal))
+    #expect(found.text == literal)
+    #expect(pattern.isMatch(before + literal))
+    let built = #require(Regex.build([.start, .text(literal), .end]))
+    #expect(built.isMatch(literal))
+}
+
+@Test
+func allMatchesFollowEachOther(_ draw: testing.Draw) {
+    guard case let .ok(pattern) = Regex.compile(draw.text(upTo: 8, of: patternPieces)) else { return }
+    let text = draw.text(upTo: 9, of: ["a", "b", "é", "🐦", "1", " ", "\n", "-"])
+    let all = pattern.findAll(text)
+    #expect(pattern.isMatch(text) == !all.isEmpty)
+    #expect(pattern.findFirst(text) == all.first)
+    var end = 0
+    for found in all {
+        #expect(found.start >= end && found.end >= found.start)
+        #expect(text.slice(utf8: found.start..<found.end) == .some(found.text))
+        end = found.end
+    }
+    if let first = all.first { #expect(#require(pattern.captures(text)).fullMatch == first) }
+    // A `$1` in a replacement is a group, so this one has none.
+    #expect(pattern.split(text).join("") == pattern.replaceAll(text, with: ""))
+}

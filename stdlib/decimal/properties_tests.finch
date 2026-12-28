@@ -1,0 +1,41 @@
+// Properties that hold for all decimals, with a `testing.Draw`.
+
+import bignum
+import testing
+
+func someDecimal(_ draw: testing.Draw) -> Decimal {
+    let value = Decimal.of(units: draw.int(in: Int.min...Int.max), scale: draw.int(in: 0...28))
+    if draw.bool() { return value }
+    // More digits than an `Int` has.
+    return value.checkedMultiply(Decimal.of(units: draw.int(in: 1...999_999_999), scale: draw.int(in: 0...4))) ?? value
+}
+
+let roundings: [bignum.RoundingMode] = [.halfEven, .halfUp, .down, .floor, .ceiling]
+
+@Test
+func aDecimalComesBackFromItsText(_ draw: testing.Draw) {
+    let value = someDecimal(draw)
+    let back = #require(Decimal.parse(f"{value}"))
+    #expect(back == value && back.scaleValue() == value.scaleValue())
+}
+
+@Test
+func anAcceptedTextIsReadAsBigDecimalReadsIt(_ draw: testing.Draw) {
+    let text = draw.text(upTo: 9, of: ["0", "1", "9", "5", ".", "-", "+", "e", "E2", "_", " ", "000", "99999999999999999999", "é"])
+    guard case let .ok(value) = Decimal.parse(text) else { return }
+    #expect(bignum.BigDecimal.parse(text) == .ok(value.toBig()))
+    #expect(Decimal.parse(f"{value}") == .ok(value))
+}
+
+// The same numbers in `BigDecimal`, which has no limit and shares no code for the digits.
+@Test
+func arithmeticAgreesWithBigDecimal(_ draw: testing.Draw) {
+    let (a, b) = (someDecimal(draw), someDecimal(draw))
+    if let sum = a.checkedAdd(b) { #expect(sum.toBig() == a.toBig() + b.toBig()) }
+    if let less = a.checkedSubtract(b) { #expect(less.toBig() == a.toBig() - b.toBig()) }
+    if let product = a.checkedMultiply(b) { #expect(product.toBig() == a.toBig() * b.toBig()) }
+    #expect((a < b) == (a.toBig() < b.toBig()) && (a == b) == (a.toBig() == b.toBig()))
+    let scale = draw.int(in: 0...a.scaleValue())
+    let mode = draw.pick(roundings)
+    #expect(a.round(scale: scale, mode: mode).toBig() == a.toBig().round(scale: scale, mode: mode))
+}

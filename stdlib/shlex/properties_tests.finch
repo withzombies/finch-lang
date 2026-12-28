@@ -1,0 +1,20 @@
+// Properties that hold for all words and lines, with a `testing.Draw`.
+
+import testing
+
+let shellPieces = ["a", " ", "\t", "\n", "'", "\"", "\\", "$", "`", "#", "!", ";", "&", "|", "*", "é", "🐦", "\u{0}", "~", "-", "="]
+
+@Test
+func wordsComeBackFromALine(_ draw: testing.Draw) {
+    let words = draw.list(upTo: 4) { draw.text(upTo: 6, of: shellPieces) }
+    // One line cannot hold them.
+    if case let .ok(line) = join(words) { #expect(split(line) == .ok(words)) } else {
+        #expect(words.join("").contains("\u{0}") || words.join("").contains("\n"))
+    }
+}
+
+@Test
+func anAcceptedLineCanBeWritten(_ draw: testing.Draw) {
+    guard case let .ok(words) = split(draw.text(upTo: 14, of: shellPieces)) else { return }
+    if case let .ok(line) = join(words) { #expect(split(line) == .ok(words)) }
+}

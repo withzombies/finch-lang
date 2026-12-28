@@ -1,0 +1,59 @@
+// Properties that hold for all addresses and paths, with a `testing.Draw`.
+
+import testing
+
+let uriPieces = [
+    "http:", "https:", "HTTP:", "mailto:", "file:", "a:", "//", "/", "?", "#", "@", ":", "[", "]", "[::1]", "[::ffff:1.2.3.4]",
+    "[v1.a]", "[fe80::1%25en0]", "a", "B", "example.org", "1.2.3.4", ".", "..", "/../", "/./", "80", "443", "65535", "65536",
+    "0", "%", "%2f", "%2F", "%C3%A9", "%zz", "+", "&", "=", "a=b", ";", "é", "🐦", " ", "\\", "\n", "\u{0}", "~", "-", "_",
+]
+
+// A URI that was read is written so that it is read as the same. The host of `////` is empty, and
+// its path `//` is written as `/.//`, which leads to the same place.
+func isStable(_ found: Uri) -> Bool {
+    let isMoved = found.path.hasPrefix("//") && !found.hasAuthority()
+    let expected = if isMoved { found.withPath("/." + found.path) } else { found }
+    return parseReference(found.toString()) == .ok(expected)
+}
+
+@Test
+func anAcceptedAddressIsReadBack(_ draw: testing.Draw) {
+    let text = draw.text(upTo: 12, of: uriPieces)
+    if case let .ok(found) = parse(text) {
+        #expect(isStable(found) && parse(found.toString()).isOk)
+        #expect(found.isSameOrigin(found) || !found.isHttp())
+    }
+    if case let .ok(found) = parseReference(text) { #expect(isStable(found)) }
+}
+
+// RFC 3986, 5.2.2: the target of a reference is an absolute URI, and resolving it changes nothing.
+@Test
+func aReferenceLeadsToAnAddress(_ draw: testing.Draw) {
+    let base = #require(parse(draw.pick(["http://a/b/c/d;p?q", "http://a", "http://a/b//c/", "file:///a/b", "mailto:a@b", "a:b/c"])))
+    guard case let .ok(target) = base.resolve(draw.text(upTo: 8, of: uriPieces)) else { return }
+    #expect(isStable(target) && parse(target.toString()).isOk)
+    if !target.path.hasPrefix("//") { #expect(base.resolve(target.toString()) == .ok(target)) }
+}
+
+@Test
+func anEncodedTextIsReadBack(_ draw: testing.Draw) {
+    let text = draw.text(upTo: 12)
+    let encoded = percentEncode(text)
+    #expect(percentDecode(encoded) == .ok(text))
+    #expect(parse("http://a/" + encoded).isOk)
+}
+
+@Test
+func pairsOfAQueryComeBack(_ draw: testing.Draw) {
+    let pairs = draw.list(upTo: 4) { (draw.text(upTo: 5), draw.text(upTo: 5)) }
+    let address = #require(parse("http://a/?" + encodeQuery(pairs)))
+    #expect(address.queryPairs() == pairs)
+}
+
+@Test
+func aNormalPathStaysAsItIs(_ draw: testing.Draw) {
+    let path = normalizePath(somePath(draw))
+    #expect(normalizePath(path) == path)
+    #expect(path.hasPrefix("/"))
+    #expect(!path.split(separator: "/").contains(".."))
+}

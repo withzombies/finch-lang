@@ -1,0 +1,36 @@
+// Properties that hold for all bytes, with a `testing.Draw`.
+
+import testing
+
+// Bytes that repeat, so that there is something to compress.
+func someInput(_ draw: testing.Draw) -> [UInt8] {
+    var input: [UInt8] = []
+    for _ in draw.steps(upTo: 6) {
+        let part = draw.bytes(upTo: 9)
+        for _ in 0..<draw.pick([1, 2, 40]) { input = input.appending(contentsOf: part) }
+    }
+    return input
+}
+
+func comesBack<C: CompressionCodec>(_ codec: C, _ input: [UInt8], _ damage: ([UInt8]) -> [UInt8]) {
+    let packed = #require(codec.compress(input))
+    #expect(codec.decompress(packed) == .ok(input))
+    #expect(codec.decompress(packed, maxOutputBytes: input.count) == .ok(input))
+    if !input.isEmpty { #expect(codec.decompress(packed, maxOutputBytes: input.count - 1).isErr) }
+    let most = 1_000
+    if case let .ok(read) = codec.decompress(damage(packed), maxOutputBytes: most) { #expect(read.count <= most) }
+}
+
+@Test
+func bytesComeBackWithinTheirLimit(_ draw: testing.Draw) {
+    let input = someInput(draw)
+    let place = draw.int(in: 0...200)
+    let other = draw.bytes(upTo: 3)
+    let damage = { (packed: [UInt8]) -> [UInt8] in
+        let at = place.min(packed.count)
+        return packed.slice(0..<at).appending(contentsOf: other).appending(contentsOf: packed.dropFirst(at + other.count))
+    }
+    comesBack(GzipCodec(level: draw.int(in: 0...9)), input, damage)
+    comesBack(ZlibCodec(level: draw.int(in: 0...9)), input, damage)
+    comesBack(DeflateCodec(level: draw.int(in: 0...9)), input, damage)
+}

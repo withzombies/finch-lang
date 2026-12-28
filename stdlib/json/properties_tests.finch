@@ -1,0 +1,95 @@
+// Properties that hold for all values and texts, with a `testing.Draw`.
+
+import json
+import testing
+
+enum Bird: Equatable, Debug, Encode, Decode {
+    case heard
+    case seen(count: Int, note: String?)
+    case group([Bird])
+}
+
+struct Sighting: Equatable, Debug, Encode, Decode {
+    let place: String
+    let weight: Float64
+    let isRare: Bool = false
+    let birds: [Bird]
+    let tags: [String: Int]
+    let next: [Sighting]
+}
+
+// `depth` levels can still follow.
+func someBird(_ draw: testing.Draw, depth: Int) -> Bird {
+    match draw.int(in: 0...(if depth > 0 { 2 } else { 1 })) {
+        case 0 => .heard
+        case 1 => .seen(count: draw.int(in: Int.min...Int.max), note: if draw.bool() { .some(draw.text(upTo: 6)) } else { nil })
+        case _ => .group(draw.list(upTo: 3) { someBird(draw, depth: depth - 1) })
+    }
+}
+
+func someSighting(_ draw: testing.Draw, depth: Int) -> Sighting {
+    var tags: [String: Int] = [:]
+    for _ in draw.steps(upTo: 3) { tags[draw.text(upTo: 4)] = draw.int(in: -9...9) }
+    return Sighting(
+        place: draw.text(upTo: 9),
+        weight: draw.float(in: -1.0e300...1.0e300),
+        isRare: draw.bool(),
+        birds: draw.list(upTo: 3) { someBird(draw, depth: 2) },
+        tags: tags,
+        next: if depth > 0 { draw.list(upTo: 2) { someSighting(draw, depth: depth - 1) } } else { [] })
+}
+
+@Test
+func aValueComesBackFromItsText(_ draw: testing.Draw) {
+    let value = someSighting(draw, depth: 2)
+    let text = #require(json.encode(value))
+    let back: Result<Sighting, JsonError> = json.decode(text)
+    #expect(back == .ok(value))
+}
+
+@Test
+func aQuotedTextIsReadAsTheText(_ draw: testing.Draw) {
+    let text = draw.text(upTo: 20)
+    let back: Result<String, JsonError> = json.decode(json.quote(text))
+    #expect(back == .ok(text))
+}
+
+let jsonPieces = [
+    "{", "}", "[", "]", ",", ":", " ", "\n", "\"", "\\", "\\u", "\\ud83d\\udc26", "\\ud800", "d83d", "\\n", "/",
+    "\"place\"", "\"weight\"", "\"isRare\"", "\"birds\"", "\"tags\"", "\"next\"", "\"case\"", "\"data\"", "\"heard\"",
+    "\"seen\"", "\"count\"", "\"note\"", "\"group\"", "0", "1", "-", "9223372036854775807", "9223372036854775808",
+    ".", "e", "E+", "1e400", "1e-400", "true", "false", "null", "nul", "é", "🐦", "\u{0}", "\u{7f}", "\u{feff}",
+]
+
+// The text that the encoder writes for an accepted value has to be accepted as the same value.
+func jsonAgrees<T: Decode & Encode & Equatable>(_ first: Result<T, JsonError>) -> Bool {
+    guard case let .ok(value) = first else { return true }
+    guard case let .ok(text) = json.encode(value) else { return false }
+    let second: Result<T, JsonError> = json.decode(text)
+    return second == .ok(value)
+}
+
+@Test
+func whatIsAcceptedCanBeWrittenAndReadAgain(_ draw: testing.Draw) {
+    let text = draw.text(upTo: 24, of: jsonPieces)
+    let sighting: Result<Sighting, JsonError> = json.decode(text)
+    #expect(jsonAgrees(sighting))
+    let birds: Result<[Bird], JsonError> = json.decode(text, ignoringUnknownKeys: true)
+    #expect(jsonAgrees(birds))
+    let numbers: Result<[Float64], JsonError> = json.decode(text)
+    #expect(jsonAgrees(numbers))
+    let texts: Result<[String: String?], JsonError> = json.decode(text)
+    #expect(jsonAgrees(texts))
+}
+
+// A change of one place in a good text, which most of a decoder only sees this way.
+@Test
+func aDamagedTextIsReadOrRefused(_ draw: testing.Draw) {
+    let bytes = #require(json.encode(someSighting(draw, depth: 1))).utf8.toArray()
+    let from = draw.int(in: 0...bytes.count)
+    let gone = draw.int(in: 0...3).min(bytes.count - from)
+    let text = String.fromUtf8Lossy(bytes.slice(0..<from)) + draw.text(upTo: 2, of: jsonPieces) +
+        String.fromUtf8Lossy(bytes.slice((from + gone)..<bytes.count))
+    let read: Result<Sighting, JsonError> = json.decode(text)
+    #expect(jsonAgrees(read))
+}

@@ -1,0 +1,46 @@
+// Properties that hold for all statements, with a `testing.Draw`.
+
+import testing
+
+let sqlPieces = [
+    "?", "$1", "$2", "$0", "$", "$$", "$a$", "$1$", "'", "''", "\\", "\"", "`", "[", "]", "--", "#", "\n", "/*", "*/", "/*!", "E'", "e'", "N'",
+    " ", "a", "1", "?1", ";", "::", "é", "🐦", "\u{0}", "\r", "-- ", "$99999999999999999999",
+]
+
+// A text in the form of a dialect stays as it is, so nothing that was quoted is taken for a placeholder.
+@Test
+func aRewrittenStatementIsNative(_ draw: testing.Draw) {
+    let text = draw.text(upTo: 12, of: sqlPieces)
+    for dialect in [SqlDialect.postgres, SqlDialect.mysql, SqlDialect.sqlite] {
+        for escapes in [true, false] {
+            guard case let .ok(native) = NativeStatement.parse(text, for: dialect, backslashEscapes: .some(escapes)) else { continue }
+            // Without a placeholder the text is untouched.
+            if native.order.isEmpty { #expect(native.text == text); continue }
+            #expect(native.order.count <= native.used || dialect == .mysql)
+            #expect(!native.order.contains(where: { (index: Int) in index < 0 || index >= native.used }))
+            // The second `$1` of `$1$1` is text, because a name can end in `$1`. After a `?` it is not.
+            let isGlued = ["?$", "0$", "1$", "2$", "9$"].contains(where: { (end: String) in text.contains(end) })
+            if dialect == .sqlite || isGlued { continue }
+            let again = #require(NativeStatement.parse(native.text, for: dialect, backslashEscapes: .some(escapes)))
+            #expect(again.text == native.text)
+        }
+    }
+}
+
+@Test
+func aFloatComesBackFromItsText(_ draw: testing.Draw) {
+    let value = draw.anyFloat()
+    let back = #require(parseFloat64(formatFloat64(value)))
+    #expect(back == value || (back != back && value != value))
+}
+
+// A quoted name is one name, whatever is in it.
+@Test
+func aQuotedNameHidesItsText(_ draw: testing.Draw) {
+    let name = draw.text(upTo: 6, of: sqlPieces)
+    for dialect in [SqlDialect.postgres, SqlDialect.mysql, SqlDialect.sqlite] {
+        let text = "SELECT " + dialect.quoteIdentifier(name) + " FROM birds WHERE n = "
+        let native = #require(NativeStatement.parse(text + "?", for: dialect))
+        #expect(native.text == text + dialect.placeholder(1))
+    }
+}

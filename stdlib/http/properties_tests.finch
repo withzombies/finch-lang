@@ -1,0 +1,143 @@
+// Properties of the wire formats that hold for all bytes, with a `testing.Draw`.
+
+import testing
+
+// The decoder refuses letters outside of ASCII, so there are none.
+func someFields(_ draw: testing.Draw) -> [HeaderField] {
+    draw.list(upTo: 5) {
+        HeaderField(
+            name: draw.pick([":status", ":method", "x-bird", "cookie", "content-type", draw.text(upTo: 5, of: ["a", "z", "-", "0"])]),
+            value: draw.pick(["200", "GET", draw.text(upTo: 200, of: ["a", " ", "~", "0"])]),
+            isSecret: draw.bool())
+    }
+}
+
+@Test
+func fieldsComeBackFromTheirBlocks(_ draw: testing.Draw) {
+    let fields = someFields(draw)
+    #expect(hpackDecode(hpackEncode(fields)) == .ok(fields))
+    #expect(qpackDecode(qpackEncode(fields)) == .ok(fields))
+}
+
+// A block that nobody wrote, whose entries go into the table and are used by the next one.
+@Test
+func anyBlockIsReadOrRefused(_ draw: testing.Draw) {
+    let decoder = HpackDecoder.withMaxTableSize(draw.pick([0, 64, 4096]))
+    for _ in draw.steps(upTo: 4) {
+        var block: [UInt8] = []
+        for _ in draw.steps(upTo: 5) {
+            block = block.appending(contentsOf: match draw.int(in: 0...4) {
+                case 0 => hpackEncodeInt(draw.int(in: 0...80), prefixBits: 7, flags: 128)
+                case 1 => hpackEncodeInt(draw.int(in: 0...80), prefixBits: 6, flags: 64).appending(contentsOf: hpEncodeString(draw.text(upTo: 5)))
+                case 2 => hpackEncodeInt(draw.int(in: 0...5000), prefixBits: 5, flags: 32)
+                case 3 => hpackEncodeInt(draw.int(in: 0...9), prefixBits: 7, flags: 128).appending(contentsOf: draw.bytes(upTo: 6))
+                case _ => draw.bytes(upTo: 9)
+            })
+        }
+        if case let .ok(fields) = decoder.decode(block) { #expect(hpackDecode(hpackEncode(fields)).map { back in back.count } == .ok(fields.count)) }
+        #expect(decoder.dynamicTableSize() <= 4096 && decoder.dynamicTableSize() >= 32 * decoder.dynamicTableCount())
+        _ = qpackDecode([UInt8(0), UInt8(0)].appending(contentsOf: block))
+    }
+}
+
+@Test
+func numbersComeBackFromBothForms(_ draw: testing.Draw) {
+    let bits = draw.int(in: 1...8)
+    let number = draw.int(in: 0...268_435_455)
+    let wire = hpackEncodeInt(number, prefixBits: bits, flags: 0)
+    let (back, end) = #require(hpackDecodeInt(wire, offset: 0, prefixBits: bits))
+    #expect(back == number && end == wire.count)
+    let large = draw.int(in: 0...4_611_686_018_427_387_903)
+    let varint = quicVarintEncode(large)
+    let (same, after) = #require(quicVarintDecode(varint, offset: 0))
+    #expect(same == large && after == varint.count)
+    _ = hpackDecodeInt(draw.bytes(upTo: 12), offset: 0, prefixBits: bits)
+}
+
+@Test
+func framesComeBackAndDamagedOnesAreRefused(_ draw: testing.Draw) {
+    let bytes = draw.bytes(upTo: 30)
+    if case let .ok((frame, end)) = h2DecodeFrame(bytes, offset: 0) {
+        #expect(end <= bytes.count)
+        #expect(h2DecodeFrame(frame.encode(), offset: 0).map { read in read.0 } == .ok(frame))
+    }
+    let kind = draw.int(in: 0...9)
+    let frame = H2Frame(frameType: kind, flags: draw.int(in: 0...255), streamId: draw.int(in: 0...3), payload: draw.bytes(upTo: 18))
+    let wire = frame.encode()
+    #expect(h2DecodeFrame(wire, offset: 0).map { read in read == (frame, wire.count) } == .ok(true))
+    if case let .ok(settings) = h2ParseSettings(frame) { #expect(h2ParseSettings(h2SettingsFrame(settings)) == .ok(settings)) }
+    _ = h2ParseGoaway(frame)
+    _ = h2ParseWindowUpdate(frame)
+    _ = h2ParsePing(frame)
+    _ = h2ParseRstStream(frame)
+    if case let .ok((third, end)) = h3DecodeFrame(bytes, offset: 0) {
+        #expect(end <= bytes.count)
+        #expect(h3DecodeFrame(third.encode(), offset: 0).map { read in read.0 } == .ok(third))
+        _ = h3ParseSettings(third)
+        _ = h3ParseGoaway(third)
+    }
+}
+
+let headPieces = [
+    "GET", "POST", "HEAD", "OPTIONS", "CONNECT", "get", " ", "/", "/a?b=c", "*", "http://a/b", "a:80", " HTTP/1.1", " HTTP/1.0", "\r\n", "\n", "\r",
+    "Host: a\r\n", "Host: b\r\n", "host:", "Content-Length: ", "3", "0", "-1", "+3", "99999999999999999", "Transfer-Encoding: chunked\r\n",
+    "Transfer-Encoding: gzip, chunked\r\n", "Connection: close\r\n", "Expect: 100-continue\r\n", ": ", ":", "\t", "é", "\u{0}", "abc",
+    "3\r\nabc\r\n", "0\r\n\r\n", "3;x=y\r\n", " 3\r\n", "fffffffffff\r\n", "\r\n\r\n", "HTTP/1.1 200 OK\r\n", "HTTP/1.1 100 Continue\r\n\r\n", "HTTP/1.1 304 \r\n",
+    "GET / HTTP/1.1\r\nHost: a\r\n", "POST / HTTP/1.1\r\nHost: a\r\n",
+]
+
+func readsRequest(_ parts: [[UInt8]]) -> Result<(String, String, Headers, [UInt8]), HttpError> {
+    let input = Slices.body(parts)
+    let reader = HttpBufReader.create({ size in input.read(size) })
+    return http1ReadRequestFromReader(reader).map { request in (request.method.asString(), request.url, request.headers, request.body) }
+}
+
+func readsResponse(_ parts: [[UInt8]]) -> Result<(Int, Headers, [UInt8]), HttpError> {
+    let input = Slices.body(parts)
+    let reader = HttpBufReader.create({ size in input.read(size) })
+    let head = http1ReadHead(reader)?
+    let body = (http1Body(reader, head, isHead: false, limit: 1_000)?).collectBytes()?
+    return .ok((head.status, head.headers, body))
+}
+
+// Where a message is cut on its way makes no difference.
+@Test
+func aMessageInPiecesIsReadAsAWhole(_ draw: testing.Draw) {
+    let bytes = draw.text(upTo: 14, of: headPieces).utf8.toArray()
+    let cut = draw.int(in: 0...bytes.count)
+    let parts = [bytes.slice(0..<cut), bytes.slice(cut..<bytes.count)]
+    let request = readsRequest([bytes])
+    #expect(readsRequest(parts) == request)
+    if case let .ok((_, target, headers, body)) = request {
+        #expect(!target.contains(" ") && headers.validate().isOk && body.count <= bytes.count)
+    }
+    #expect(readsResponse(parts) == readsResponse([bytes]))
+}
+
+@Test
+func aResponseComesBackFromItsBytes(_ draw: testing.Draw) {
+    let body = draw.bytes(upTo: 20)
+    let fields = draw.list(upTo: 3) { HeaderField(name: "x-" + draw.text(upTo: 3, of: ["a", "B", "-", "_", "!"]), value: draw.text(upTo: 5)) }
+    let response = Response(status: draw.pick([200, 404, 599]), version: .http1_1, headers: Headers(entries: fields), body: body)
+    let chunked = draw.bool()
+    // A value with a line break is refused. Blanks around a value are not a part of it.
+    guard case let .ok(wire) = http1SerializeResponse(response, chunked: chunked) else { return }
+    let (status, headers, read) = #require(readsResponse([wire]))
+    #expect(status == response.status && read == body)
+    for field in fields { #expect(headers.getAll(field.name).contains(httpTrimmed(field.value))) }
+    #expect(headers.count() == fields.count + 2)
+}
+
+let formPieces = [
+    "--b", "--b--", "\r\n", "--", "\r", "\n", "b", "Content-Disposition: form-data", "; name=a", "; name=\"a\"", "; filename=\"x\\\"y\"",
+    "; filename=", "content-type: a/b", ":", ";", "\"", "\\", "=", " ", "\t", "é", "\r\n\r\n", "\r\n--b\r\n", "\r\n--b--\r\n",
+    "--b\r\nContent-Disposition: form-data; name=a\r\n\r\n",
+]
+
+@Test
+func aFormInPiecesIsReadAsAWhole(_ draw: testing.Draw) {
+    let bytes = draw.text(upTo: 14, of: formPieces).utf8.toArray()
+    let cut = draw.int(in: 0...bytes.count)
+    let whole = readForm(Slices.body([bytes]), "b")
+    #expect(readForm(Slices.body([bytes.slice(0..<cut), bytes.slice(cut..<bytes.count)]), "b", pieces: draw.int(in: 1...5)) == whole)
+}

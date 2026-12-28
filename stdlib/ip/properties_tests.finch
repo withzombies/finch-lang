@@ -1,0 +1,29 @@
+// Properties that hold for all addresses, with a `testing.Draw`.
+
+import testing
+
+func someAddress(_ draw: testing.Draw) -> IpAddress {
+    let count = draw.pick([4, 16])
+    let start: [UInt8] = if count == 16 && draw.bool() { [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255] } else { [] }
+    let drawn = start.appending(contentsOf: draw.bytes(upTo: count - start.count))
+    var bytes = drawn
+    while bytes.count < count { bytes = bytes.appending(0) }
+    return #require(IpAddress.fromBytes(bytes))
+}
+
+@Test
+func addressesComeBackFromTheirText(_ draw: testing.Draw) {
+    let address = someAddress(draw)
+    #expect(IpAddress.fromBytes(address.bytes()) == .ok(address))
+    #expect(IpAddress.parse(f"{address}") == .ok(address))
+}
+
+let addressPieces = ["::", ":", ".", "0", "1", "255", "256", "01", "ffff", "FFFF", "fffff", "1.2.3.4", "/", "0", "32", "33", "128", "[", "]", "%", "80", "65535", "65536", " ", "é"]
+
+@Test
+func anAcceptedAddressHasOneForm(_ draw: testing.Draw) {
+    let text = draw.text(upTo: 12, of: addressPieces)
+    if case let .ok(address) = IpAddress.parse(text) { #expect(IpAddress.parse(f"{address}") == .ok(address)) }
+    if case let .ok(prefix) = IpPrefix.parse(text) { #expect(IpPrefix.parse(f"{prefix}") == .ok(prefix)) }
+    if case let .ok(socket) = SocketAddress.parse(text) { #expect(SocketAddress.parse(f"{socket}") == .ok(socket)) }
+}

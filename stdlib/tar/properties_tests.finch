@@ -1,0 +1,45 @@
+// Properties that hold for all archives, with a `testing.Draw`.
+
+import testing
+
+struct Packed: Equatable, Debug { let name: String; let data: [UInt8] }
+
+func readAll(_ wire: [UInt8]) -> Result<[Packed], ArchiveError> {
+    let limits = Limits(maxEntries: 20, maxEntryBytes: 1_000, maxTotalBytes: 2_000)
+    let input = reader(bytes.ByteReader.fromBytes(wire), limits: limits)
+    var found: [Packed] = []
+    while let entry = input.next()? {
+        var data: [UInt8] = []
+        while true {
+            let part = input.read(64)?
+            if part.isEmpty { break }
+            data = data.appending(contentsOf: part)
+        }
+        #expect(data.count == entry.size && data.count <= 1_000)
+        found = found.appending(Packed(name: entry.name, data: data))
+    }
+    #expect(found.count <= 20)
+    return .ok(found)
+}
+
+@Test(tries: 500)
+func filesComeBackAndDamageIsReadOrRefused(_ draw: testing.Draw) {
+    let count = draw.int(in: 0...3)
+    var files: [Packed] = []
+    for index in 0..<count {
+        let name = draw.pick(["a", "é/b", "x".repeating(90) + "/" + "y".repeating(60)]) + f"{index}"
+        files = files.appending(Packed(name: name, data: draw.bytes(upTo: 40)))
+    }
+    let buffer = bytes.ByteWriter.empty()
+    let written = writer(buffer).use { out in
+        for file in files { out.addFile(file.name, data: file.data)? }
+        return .ok(())
+    }
+    #expect(written.isOk)
+    let wire = buffer.toBytes()
+    #expect(readAll(wire) == .ok(files))
+    var damaged = wire
+    for _ in draw.steps(upTo: 3) { damaged[draw.int(in: 0...(wire.count - 1))] = UInt8(draw.int(in: 0...255)) }
+    _ = readAll(damaged)
+    #expect(readAll(wire.prefix(draw.int(in: 0...(wire.count - 1_024)))).isErr)
+}

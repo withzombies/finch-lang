@@ -1,0 +1,78 @@
+// Properties that hold for all documents, with a `testing.Draw`.
+
+import testing
+
+let tomlTimes = [
+    "1979-05-27T07:32:00Z", "1979-05-27T00:32:00.999999-07:00", "1979-05-27T07:32:00", "1979-05-27", "07:32:00",
+    "23:59:60", "0000-01-01", "9999-12-31T23:59:59.999999999+23:59", "2024-02-29", "1979-05-27 07:32:00Z",
+]
+
+// Whether both are the same document. Unlike `==` it takes two NaN for equal.
+func sameToml(_ left: TomlValue, _ right: TomlValue) -> Bool { f"{left!r}" == f"{right!r}" }
+
+// Each name comes once, because a table cannot hold it twice.
+func someTable(_ draw: testing.Draw, depth: Int) -> [(String, TomlValue)] {
+    var names: Set<String> = #{}
+    var entries: [(String, TomlValue)] = []
+    for _ in draw.steps(upTo: 4) {
+        let name = if draw.bool() { draw.pick(["a", "b", "a b", "a.b", "", "-", "1", "true", "inf"]) } else { draw.text(upTo: 3) }
+        let value = someToml(draw, depth: depth)
+        if names.contains(name) { continue }
+        names = names.inserting(name)
+        entries = entries.appending((name, value))
+    }
+    return entries
+}
+
+func someToml(_ draw: testing.Draw, depth: Int) -> TomlValue {
+    match draw.int(in: 0...(if depth > 0 { 7 } else { 5 })) {
+        case 0 => .integer(draw.int(in: Int.min...Int.max))
+        case 1 => .boolean(draw.bool())
+        case 2 => .string(draw.text(upTo: 8))
+        case 3 => .float(draw.anyFloat())
+        case 4 => .datetime(draw.pick(tomlTimes))
+        case 5 => .integer(draw.int(in: -9...9))
+        case 6 => .array(draw.list(upTo: 4) { someToml(draw, depth: depth - 1) })
+        case _ => .table(someTable(draw, depth: depth - 1))
+    }
+}
+
+// Tables come after the other entries in the text, so the order can change once.
+@Test
+func aWrittenDocumentIsReadAsTheSame(_ draw: testing.Draw) {
+    let value: TomlValue = .table(someTable(draw, depth: 3))
+    let text = #require(stringify(value))
+    let back = #require(parse(text))
+    let again = #require(stringify(back))
+    #expect(again == text)
+    #expect(sameToml(#require(parse(again)), back))
+}
+
+let tomlPieces = [
+    "a", "b", "\"a\"", "'b'", ".", "=", " = ", "\n", "\r\n", "\r", " ", "\t", "[", "]", "[[", "]]", "{", "}", ",", "#",
+    "\"", "'", "\"\"\"", "'''", "\\", "\\u00e9", "\\U0001F426", "\\ud800", "\\n", "\\x", "1", "0", "-", "+", "_", "0x", "0o7",
+    "0b1", "e", "E5", "inf", "nan", "true", "false", "9223372036854775807", "-9223372036854775808", "1979-05-27",
+    "T07:32:00", "07:32:00", ".5", "Z", "-07:00", "+24:00", "é", "🐦", "\u{0}", "\u{7f}", "\u{feff}", "[a]\n", "[a.b]\n",
+    "[[a]]\n", "[[a.b]]\n", "a = 1\n", "a.b = 1\n", "b = {a = 1}\n", "b = [{a = 1}, {}]\n",
+]
+
+// What the parser accepts, `stringify` can write, and the text means the same.
+@Test
+func anAcceptedDocumentCanBeWritten(_ draw: testing.Draw) {
+    guard case let .ok(value) = parse(draw.text(upTo: 16, of: tomlPieces)) else { return }
+    let text = #require(stringify(value))
+    let back = #require(parse(text))
+    #expect(stringify(back) == .ok(text))
+}
+
+@Test
+func aDamagedDocumentIsReadOrRefused(_ draw: testing.Draw) {
+    let bytes = #require(stringify(.table(someTable(draw, depth: 2)))).utf8.toArray()
+    let from = draw.int(in: 0...bytes.count)
+    let gone = draw.int(in: 0...3).min(bytes.count - from)
+    let text = String.fromUtf8Lossy(bytes.slice(0..<from)) + draw.text(upTo: 2, of: tomlPieces) +
+        String.fromUtf8Lossy(bytes.slice((from + gone)..<bytes.count))
+    guard case let .ok(value) = parse(text) else { return }
+    let written = #require(stringify(value))
+    #expect(parse(written).andThen { back in stringify(back) } == .ok(written))
+}

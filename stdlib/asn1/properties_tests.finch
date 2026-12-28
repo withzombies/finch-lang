@@ -1,0 +1,60 @@
+// Properties that hold for all values and bytes, with a `testing.Draw`.
+
+import testing
+
+func someAsn1(_ draw: testing.Draw, depth: Int) -> Asn1Value {
+    match draw.int(in: 0...(if depth > 0 { 11 } else { 8 })) {
+        case 0 => .nullValue
+        case 1 => .boolean(draw.bool())
+        case 2 => Asn1Value.fromInt(draw.int(in: Int.min...Int.max))
+        case 3 => .octetString(draw.bytes(upTo: 200))
+        case 4 => .bitString(0, draw.bytes(upTo: 5))
+        case 5 => .utf8String(draw.text(upTo: 9))
+        case 6 => .printableString(draw.text(upTo: 9, of: ["a", "Z", "9", " ", "'", "(", ")", "+", ",", "-", ".", "/", ":", "=", "?"]))
+        case 7 => .ia5String(draw.text(upTo: 9, of: ["a", "@", "*", "\u{0}", "\u{7f}"]))
+        case 8 => .oid(ObjectIdentifier(arcs: [2, draw.int(in: 0...999)].appending(contentsOf: draw.list(upTo: 4) { draw.int(in: 0...Int.max) })))
+        case 9 => .sequence(draw.list(upTo: 4) { someAsn1(draw, depth: depth - 1) })
+        case 10 => .explicitContext(draw.int(in: 0...40), [someAsn1(draw, depth: depth - 1)])
+        case _ => .set(draw.list(upTo: 4) { someAsn1(draw, depth: depth - 1) })
+    }
+}
+
+// The writer sorts the items of a set, so the first text can differ from the value.
+@Test
+func aValueComesBackFromDer(_ draw: testing.Draw) {
+    let wire = #require(encodeDer(someAsn1(draw, depth: 3)))
+    let value = #require(parseDer(wire))
+    #expect(encodeDer(value) == .ok(wire))
+    #expect(parseBer(wire) == .ok(value))
+}
+
+// X.690: a value has one form in DER. So what the parser accepts is what the writer writes. Only
+// a set has two, because nothing tells a SET from a SET OF.
+@Test
+func acceptedDerIsTheOnlyForm(_ draw: testing.Draw) {
+    let bytes = someTlvs(draw, depth: 2)
+    if case let .ok(value) = parseDer(bytes) {
+        let wire = #require(encodeDer(value))
+        #expect(wire == bytes || (bytes.contains(0x31) && wire.sorted() == bytes.sorted()))
+    }
+    // Text in parts stays as it is, and only BER allows it.
+    if bytes.contains(0x24) { return }
+    if case let .ok(value) = parseBer(bytes), case let .ok(wire) = encodeDer(value) {
+        #expect(parseDer(wire).andThen { back in encodeDer(back) } == .ok(wire))
+    }
+}
+
+// Tags with contents, where a length can be wrong or in another form.
+func someTlvs(_ draw: testing.Draw, depth: Int) -> [UInt8] {
+    let tags: [UInt8] = [0x02, 0x01, 0x03, 0x04, 0x05, 0x06, 0x0c, 0x13, 0x16, 0x17, 0x18, 0x24, 0x30, 0x31, 0xa0, 0x80, 0x1f, 0xbf]
+    var bytes = [draw.pick(tags)]
+    if bytes[0] & 0x1f == 0x1f { bytes = bytes.appending(contentsOf: draw.bytes(upTo: 3)) }
+    var body = draw.bytes(upTo: 4)
+    if depth > 0 { for _ in draw.steps(upTo: 3) { body = body.appending(contentsOf: someTlvs(draw, depth: depth - 1)) } }
+    match draw.int(in: 0...6) {
+        case 0 => { return bytes.appending(0x80).appending(contentsOf: body).appending(contentsOf: [0, 0]) }
+        case 1 => { return bytes.appending(contentsOf: [0x81, UInt8(body.count.min(255))]).appending(contentsOf: body) }
+        case 2 => { return bytes.appending(contentsOf: draw.bytes(upTo: 9)).appending(contentsOf: body) }
+        case _ => { return bytes.appending(contentsOf: encodeDerLength(body.count)).appending(contentsOf: body) }
+    }
+}

@@ -68,12 +68,12 @@ standard_modules! {
         "sync/edges_tests",
     ],
     "streams" = 3 => STD_STREAMS ["streams/streams"],
-    "json" = 4 => STD_JSON ["json/json", "json/json_tests"],
+    "json" = 4 => STD_JSON ["json/json", "json/json_tests", "json/properties_tests"],
     // Number 5 belonged to the retired `Tiny` codec. Keep it unused.
     /// Lexical operations on POSIX paths.
-    "path" = 45 => STD_PATH ["path/path"],
+    "path" = 45 => STD_PATH ["path/path", "path/properties_tests"],
     /// Single-command argument splitting, quoting and joining.
-    "shlex" = 46 => STD_SHLEX ["shlex/shlex"],
+    "shlex" = 46 => STD_SHLEX ["shlex/shlex", "shlex/properties_tests"],
     "io" = 6 => STD_IO [
         "io/io",
         "io/io_tests",
@@ -160,6 +160,7 @@ standard_modules! {
         "toml/accepted_tests",
         "toml/refused_tests",
         "toml/codec_tests",
+        "toml/properties_tests",
     ],
     "asn1" = 13 => STD_ASN1 [
         "asn1/asn1",
@@ -171,6 +172,7 @@ standard_modules! {
         "asn1/asn1_tests",
         "asn1/nesting_tests",
         "asn1/refused_tests",
+        "asn1/properties_tests",
     ],
     "encoding" = 14 => STD_ENCODING [
         "encoding/encoding",
@@ -183,6 +185,7 @@ standard_modules! {
         "encoding/conversion_tests",
         "encoding/csv_tests",
         "encoding/refused_tests",
+        "encoding/properties_tests",
     ],
     "bytes" = 15 => STD_BYTES [
         "bytes/bytes",
@@ -217,8 +220,8 @@ standard_modules! {
     "endian" = 51 => STD_ENDIAN ["endian/endian"],
     "random" = 52 => STD_RANDOM ["random/random", "random/random_tests"],
     "archive" = 56 => STD_ARCHIVE ["archive/archive", "archive/refused_tests"],
-    "tar" = 57 => STD_TAR ["tar/tar", "tar/refused_tests"],
-    "zip" = 58 => STD_ZIP ["zip/zip", "zip/writer", "zip/directory", "zip/zip_tests", "zip/places_tests", "zip/refused_tests"],
+    "tar" = 57 => STD_TAR ["tar/tar", "tar/refused_tests", "tar/properties_tests"],
+    "zip" = 58 => STD_ZIP ["zip/zip", "zip/writer", "zip/directory", "zip/zip_tests", "zip/places_tests", "zip/refused_tests", "zip/properties_tests"],
     "uuid" = 53 => STD_UUID ["uuid/uuid"],
     "bignum" = 18 => STD_BIGNUM [
         "bignum/bignum",
@@ -230,6 +233,7 @@ standard_modules! {
         "bignum/decimal_tests",
         "bignum/operators_tests",
         "bignum/edges_tests",
+        "bignum/properties_tests",
     ],
     /// Exact decimal numbers of up to 28 digits.
     "decimal" = 61 => STD_DECIMAL [
@@ -239,9 +243,10 @@ standard_modules! {
         "decimal/power",
         "decimal/limbs",
         "decimal/decimal_tests",
+        "decimal/properties_tests",
     ],
     /// Amounts of money with their currency.
-    "money" = 62 => STD_MONEY ["money/money", "money/currency", "money/shares", "money/money_tests"],
+    "money" = 62 => STD_MONEY ["money/money", "money/currency", "money/shares", "money/money_tests", "money/properties_tests"],
     "datetime" = 19 => STD_DATETIME [
         "datetime/datetime",
         "datetime/date",
@@ -260,6 +265,7 @@ standard_modules! {
         "datetime/zone_tests",
         "datetime/tzif_tests",
         "datetime/limits_tests",
+        "datetime/properties_tests",
     ],
     "log" = 20 => STD_LOG [
         "log/log",
@@ -328,6 +334,7 @@ standard_modules! {
         "compress/compress_tests",
         "compress/streaming_tests",
         "compress/refused_tests",
+        "compress/properties_tests",
     ],
     "regex" = 28 => STD_REGEX [
         "regex/regex",
@@ -335,6 +342,7 @@ standard_modules! {
         "regex/matches",
         "regex/regex_tests",
         "regex/builder_tests",
+        "regex/properties_tests",
     ],
     "sqlite" = 29 => STD_SQLITE [
         "sqlite/sqlite",
@@ -423,6 +431,7 @@ standard_modules! {
         "http/tls_tests",
         "http/http2_tests",
         "http/http3_tests",
+        "http/properties_tests",
     ],
     "redis" = 31 => STD_REDIS [
         "redis/redis",
@@ -450,6 +459,7 @@ standard_modules! {
         "redis/exchange_tests",
         "redis/bytes_tests",
         "redis/refused_tests",
+        "redis/properties_tests",
     ],
     "postgres" = 32 => STD_POSTGRES [
         "postgres/postgres",
@@ -483,6 +493,7 @@ standard_modules! {
         "postgres/copy_tests",
         "postgres/stored_tests",
         "postgres/url_tests",
+        "postgres/properties_tests",
     ],
     /// Database and protocol connections that tasks share.
     "connections" = 60 => STD_CONNECTIONS [
@@ -549,6 +560,7 @@ standard_modules! {
         "sql/row_stream_tests",
         "sql/insert_rows_tests",
         "sql/refused_tests",
+        "sql/properties_tests",
     ],
     "mysql" = 34 => STD_MYSQL [
         "mysql/mysql",
@@ -584,6 +596,7 @@ standard_modules! {
         "mysql/login_tests",
         "mysql/length_tests",
         "mysql/failure_tests",
+        "mysql/properties_tests",
     ],
     "tls" = 35 => STD_TLS [
         "tls/tls",
@@ -616,14 +629,14 @@ standard_modules! {
         "process/pipeline_tests",
         "process/edges_tests",
     ],
-    "uri" = 37 => STD_URI ["uri/uri", "uri/paths", "uri/percent", "uri/parser", "uri/standard_tests", "uri/uri_tests"],
-    "cli" = 38 => STD_CLI ["cli/cli", "cli/arguments", "cli/cli_tests", "cli/usage_tests"],
+    "uri" = 37 => STD_URI ["uri/uri", "uri/paths", "uri/percent", "uri/parser", "uri/standard_tests", "uri/uri_tests", "uri/properties_tests"],
+    "cli" = 38 => STD_CLI ["cli/cli", "cli/arguments", "cli/cli_tests", "cli/usage_tests", "cli/properties_tests"],
     "fmt" = 39 => STD_FMT ["fmt/fmt"],
     "term" = 40 => STD_TERM ["term/term", "term/style", "term/layout", "term/term_tests", "term/styles_tests"],
     /// Bit operations on machine integers.
     "bits" = 42 => STD_BITS ["bits/bits"],
     /// Immutable numeric IP addresses, prefixes and socket endpoints.
-    "ip" = 43 => STD_IP ["ip/ip", "ip/ip_tests"],
+    "ip" = 43 => STD_IP ["ip/ip", "ip/ip_tests", "ip/properties_tests"],
     "websocket" = 59 => STD_WEBSOCKET [
         "websocket/websocket",
         "websocket/handshake",
@@ -637,6 +650,7 @@ standard_modules! {
         "websocket/accept_tests",
         "websocket/slow_tests",
         "websocket/reference_tests",
+        "websocket/properties_tests",
     ],
     /// System name service and explicit DNS queries.
     "dns" = 44 => STD_DNS [
@@ -648,5 +662,6 @@ standard_modules! {
         "dns/wire_tests",
         "dns/refused_tests",
         "dns/https_tests",
+        "dns/properties_tests",
     ],
 }

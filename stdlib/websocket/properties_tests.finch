@@ -1,0 +1,35 @@
+// Properties of the frames that hold for all bytes, with a `testing.Draw`.
+
+import testing
+
+func readAsServer(_ wire: [UInt8]) -> Result<Frame, WebSocketError> {
+    let (client, peer) = io.MemoryDuplexTransport.pair()
+    peer.close()
+    return client.use { stream in
+        FrameInput(wire: stream, pending: wire, fromClient: true).next(1_000, fragmented: false)
+    }
+}
+
+@Test
+func aFrameComesBackFromItsBytes(_ draw: testing.Draw) {
+    let payload = draw.bytes(upTo: 300)
+    let kind = draw.pick([Opcode.text, Opcode.binary])
+    var mask = draw.bytes(upTo: 4)
+    while mask.count < 4 { mask = mask.appending(1) }
+    let back = #require(readAsServer(encodeFrame(kind, payload, mask)))
+    #expect(back.complete && back.kind == kind && back.data == payload)
+}
+
+@Test
+func anyFrameIsReadOrRefused(_ draw: testing.Draw) {
+    let wire = [UInt8(draw.int(in: 0...255)), UInt8(draw.int(in: 0...255))].appending(contentsOf: draw.bytes(upTo: 30))
+    for read in [readFrame(wire), readAsServer(wire), readFrame(wire, fragmented: true)] {
+        guard case let .ok(frame) = read else { continue }
+        #expect(frame.data.count <= 1_024 && frame.data.count + 2 <= wire.count)
+        #expect(!frame.kind.control() || (frame.complete && frame.data.count <= 125))
+    }
+    if case let .ok(.closed(code, reason)) = closeMessage(draw.bytes(upTo: 9)) {
+        #expect(reason.utf8.count <= 123)
+        if let code { #expect(validStatus(code)) }
+    }
+}
