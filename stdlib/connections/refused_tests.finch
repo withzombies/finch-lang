@@ -1,0 +1,233 @@
+// Clients and servers that break off or break the rules, the views of a stream that a driver
+// upgrades, and what the module says about a problem.
+
+import io
+import tasks
+import time
+
+@Test(arguments: [
+    (Problem.io(.closed), IOError.closed.description()), (.closed, "the connection or its pool was closed"), (.busy("a b"), "a b"), (.misuse("c"), "c"),
+    (.leftOpen("a transaction"), "a transaction was still open, so its work was undone"),
+])
+func aProblemSaysWhatItIs(_ problem: Problem, _ text: String) { #expect(problem.description() == text) }
+
+@Test
+func aReplySaysWhetherTheServerRefused() {
+    let answer: Reply<Int, String> = .answer(1)
+    let refused: Reply<Int, String> = .refused("no")
+    #expect(f"{answer!r} {refused!r}" == ".answer(1) .refused(\"no\")")
+}
+
+@Test
+func aPolicyShowsItsNameAndOnlyThePreferredOneIsOptional() {
+    let xor: any WireUpgrader & Send = XorWireUpgrader(key: 7)
+    #expect(f"{WireTlsPolicy.prefer(xor, serverName: "db")!r}" == "WireTlsPolicy(mode: WireTlsMode.prefer, serverName: \"db\")")
+    #expect(WireTlsPolicy.require(xor, serverName: "db").mode == .require && WireTlsPolicy.disabled().mode == .disable)
+    let (near, far) = WireStream.memoryPair()
+    #expect(WireTlsPolicy.disabled().apply(near).andThen { same in same.writeText("a") }.isOk && far.readByte() == .ok(97))
+    #expect(WireTlsPolicy.prefer(xor, serverName: "db").apply(near).andThen { other in other.writeText("a") }.isOk && far.readByte() == .ok(97 ^ 7))
+}
+
+@Test
+func onlyADirectConnectionReachesThisMachine() -> Result<Void, IOError> {
+    io.withListener("127.0.0.1:0") { listener in
+        let endpoint = f"127.0.0.1:{listener.localPort()}"
+        let direct = WireDialer.tcp()
+        let stream = direct.dial(endpoint)?
+        _ = listener.accept()?
+        #expect(direct.reachesLoopback(stream) && direct.reachesLoopback(stream.withXorKey(3)))
+        // The same stream, but from a dialer that can lead anywhere.
+        #expect(!WireDialer.httpConnect(proxyAddr: endpoint).reachesLoopback(stream) && !WireDialer.socks5(proxyAddr: endpoint).reachesLoopback(stream))
+        #expect(!direct.reachesLoopback(WireStream.memoryPair().0) && !direct.reachesLoopback(WireStream.wrap(stream)))
+        stream.close()
+        return .ok(())
+    }
+}
+
+@Test
+func aProxyOverTcpTunnelsToItsTarget() -> Result<Void, IOError> {
+    for viaSocks in [true, false] {
+        io.withListener("127.0.0.1:0") { target in
+            let proxy = WireListener.bindTcp("127.0.0.1:0")?
+            par let served = if viaSocks {
+                runSocks5Proxy(proxy, upstream: WireDialer.tcp(), count: 1)
+            } else {
+                runHttpConnectProxy(proxy, upstream: WireDialer.tcp(), count: 1)
+            }
+            let address = proxy.endpoint()
+            let dialer = if viaSocks {
+                WireDialer.socks5(proxyAddr: address)
+            } else {
+                WireDialer.httpConnect(proxyAddr: address)
+            }
+            let client = dialer.dial(f"127.0.0.1:{target.localPort()}")?
+            client.writeText("ping\n")?
+            let server = target.accept()?
+            #expect(server.readLine() == .ok("ping"))
+            server.close()
+            client.close()
+            #expect(served.isOk)
+            proxy.close()
+            return .ok(())
+        }?
+    }
+    return .ok(())
+}
+
+/// What the proxy answers to a client that asks for something else, and to one that asks for a
+/// target that does not exist.
+@Test
+func aProxyClosesAClientThatItCannotServe() {
+    let nowhere = WireDialer.memory(MemoryNetwork.create())
+    let cases: [(Bool, [UInt8], String, [UInt8])] = [
+        (true, [4, 1], "socks5: client sent version 4", []),
+        (true, [5, 1, 0, 5, 1, 0, 3, 2, 100, 98, 0, 1], "connection refused: db:1", [5, 0, 5, 5, 0, 1, 0, 0, 0, 0, 0, 0]),
+        (false, "GET / HTTP/1.1\r\n\r\n".utf8.toArray(), "http connect: unexpected request 'GET / HTTP/1.1'", "HTTP/1.1 405 Method Not Allowed\r\n\r\n".utf8.toArray()),
+        (false, "CONNECT db:1 HTTP/1.1\r\n\r\n".utf8.toArray(), "connection refused: db:1", "HTTP/1.1 502 Bad Gateway\r\n\r\n".utf8.toArray()),
+    ]
+    for (isSocks, request, text, answer) in cases {
+        let (client, near) = WireStream.memoryPair()
+        _ = client.writeAll(request)
+        let done = if isSocks {
+            serveSocks5Client(near, upstream: nowhere, username: "", password: "")
+        } else {
+            serveHttpConnectClient(near, upstream: nowhere)
+        }
+        #expect(done == .err(.other(text)) && near.isClosed())
+        var got: [UInt8] = []
+        while case let .ok(part) = client.readBytes(maxBytes: 100), !part.isEmpty { got = got + part }
+        #expect(got == answer)
+    }
+}
+
+/// The client leaves before it hears that its target was reached.
+@Test
+func aProxyClosesTheTargetIfItsClientHasLeft() {
+    let network = MemoryNetwork.create()
+    let target = network.listen("db:1")
+    let (client, near) = WireStream.memoryPair()
+    _ = client.writeText("CONNECT db:1 HTTP/1.1\r\n\r\n")
+    let leaving = WireDialer(open: { endpoint in
+        client.close()
+        return WireDialer.memory(network).dial(endpoint)
+    })
+    #expect(serveHttpConnectClient(near, upstream: leaving).isErr && near.isClosed())
+    let server = target.accept()
+    #expect(server.andThen { s in s.readByte() } == .err(.closed))
+}
+
+@Test
+func aProxyStopsWhenItsListenerCloses() {
+    let network = MemoryNetwork.create()
+    let listener: WireListener = .memory(network.listen("proxy"))
+    listener.close()
+    #expect(runSocks5Proxy(listener, upstream: WireDialer.memory(network), count: 5).isOk)
+    #expect(WireDialer.memory(network).dial("proxy").isErr)
+}
+
+@Test
+func aPumpEndsItsDirectionOrClosesBoth() {
+    let (client, source) = WireStream.memoryPair()
+    let (sink, server) = WireStream.memoryPair()
+    _ = client.writeText("abc")
+    _ = client.finish()
+    pumpWire(from: source, to: sink)
+    // The other direction still works.
+    #expect(server.readExact(3) == .ok([97, 98, 99]) && server.readByte() == .err(.closed) && server.writeText("d").isOk)
+    #expect(sink.readByte() == .ok(100) && !source.isClosed() && !sink.isClosed())
+    let (client, source) = WireStream.memoryPair()
+    let (sink, server) = WireStream.memoryPair()
+    _ = client.writeText("abc")
+    server.close()
+    pumpWire(from: source, to: sink)
+    #expect(source.isClosed() && sink.isClosed())
+}
+
+func pairOf(_ kind: String) -> Result<(WireStream, WireStream), IOError> {
+    let (raw, far) = WireStream.memoryPair()
+    if kind == "xor" { return .ok((raw.withXorKey(9), far.withXorKey(9))) }
+    if kind == "custom" { return .ok((WireStream.wrap(raw), far)) }
+    guard let (id, trust) = identityFor("db.example") else { return .err(.other("no certificate")) }
+    par let accepted = tls.TlsConnection.server(over: far, config: tls.TlsServerConfig.fromIdentity(id))
+    let client = raw.secured(serverName: "db.example", config: trust)?
+    let server = accepted.mapError { e in IOError.other(e.description()) }?
+    // Read what the server sends after the handshake.
+    _ = server.writeAll([1])?
+    _ = client.readByte()?
+    return .ok((client, WireStream.wrap(SecureEnd(tls: server))))
+}
+
+/// Every kind of stream must see a peer that has spoken or has left while the connection was idle.
+@Test
+func everyKindOfStreamKnowsWhetherItIsQuiet() -> Result<Void, IOError> {
+    for kind in ["tls", "xor", "custom"] {
+        let (raw, far) = WireStream.memoryPair()
+        let (near, peer) = pairOf(kind)?
+        #expect(near.isQuiet())
+        _ = peer.writeAll([1, 2, 3])?
+        // A custom link cannot be asked, so there only the local end counts.
+        #expect(near.isQuiet() == (kind == "custom"))
+        #expect(near.readByte() == .ok(1) && !near.isQuiet() && near.bufferedCount() == 2)
+        #expect(near.waitForMore(until: 2).isOk && near.consume { all, at in (all.count - at, all.dropFirst(at)) } == [2, 3])
+        #expect(near.isQuiet())
+        peer.close()
+        #expect(near.isQuiet() == (kind == "custom") && near.waitForMore() == .err(.closed))
+        near.close()
+        #expect(!near.isQuiet() && near.waitForMore() == .err(.closed) && near.consume { all, _ in (0, all.count) } == 0)
+        #expect(near.serverEndPointBinding().isSome == (kind == "tls"))
+    }
+    return .ok(())
+}
+
+struct SecureEnd { let tls: tls.TlsConnection }
+
+impl io.ByteReader for SecureEnd {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> { self.tls.read(maxBytes) }
+}
+
+impl io.ByteWriter for SecureEnd {
+    func writeAll(_ bytes: [UInt8]) -> Result<Void, IOError> { self.tls.writeAll(bytes) }
+}
+
+impl io.ByteStream for SecureEnd {
+    func finish() -> Result<Void, IOError> { self.tls.finish() }
+    func close() { self.tls.close() }
+}
+
+@Test
+func aLinkWithoutAFaultAndWithPiecesDeliversEverything() {
+    let network = MemoryNetwork.create()
+    let listener = network.listen("a")
+    let fault = Interruption.create()
+    let near = #require(fault.around(WireDialer.memory(network)).dial("a"))
+    let far = #require(listener.accept())
+    _ = far.writeAll([1, 2, 3, 4, 5, 6])
+    #expect(near.readBytes(maxBytes: 2) == .ok([1, 2]))
+    fault.set(.pieces)
+    #expect(near.readBytes(maxBytes: 2) == .ok([3]))
+    fault.set(.hangUp(after: 2))
+    #expect(near.readBytes(maxBytes: 1) == .ok([4]) && near.readBytes(maxBytes: 9) == .ok([5]) && near.readBytes(maxBytes: 9) == .ok([]))
+    #expect(near.finish().isErr || far.readByte() == .err(.closed))
+}
+
+@Test
+func aPoolHasAtLeastOneConnectionAndKnowsItsLimits() {
+    let pool = fakePool(0)
+    #expect(pool.openLimit() == time.Duration.seconds(30) && pool.openingAtMost(time.Duration.seconds(2)).openLimit() == time.Duration.seconds(2))
+    #expect(idOf(pool) == .ok(1) && pool.idleCount() == 1 && pool.peakInUse() == 1 && !pool.isLending())
+    let inside = pool.withConnection { c in
+        let part = pool.lending(c)
+        #expect(part.isLending() && idOf(part) == .ok(1) && part.refusal().isNone && pool.refusal().isSome)
+        return .ok(1)
+    }
+    #expect(inside.isOk && pool.refusal().isNone)
+}
+
+@Test
+func aLongPurposeIsCutBetweenLetters() {
+    let long = "é".repeating(81)
+    #expect(stillBusy(waiting: time.Duration.milliseconds(0), for: "x", behind: [("a", time.Duration.milliseconds(3)), (long, time.Duration.milliseconds(4))])
+            == .busy(f"waited 0 ms for x; in use by {"é".repeating(80)}... for 4 ms, a for 3 ms"))
+    #expect(beginning("é".repeating(200)).utf8.count == 400 && beginning("a" + "é".repeating(200)).utf8.count == 399)
+    #expect(beginning("a" + "🐦".repeating(100)) == "a" + "🐦".repeating(99))
+}

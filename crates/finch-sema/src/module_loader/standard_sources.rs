@@ -489,6 +489,7 @@ standard_modules! {
         "connections/link_tests",
         "connections/pool_tests",
         "connections/proxy_tests",
+        "connections/refused_tests",
         "connections/slots_tests",
         "connections/wire_tests",
         "connections/transport_tests",
