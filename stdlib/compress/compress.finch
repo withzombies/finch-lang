@@ -73,11 +73,13 @@ pub func zlibCompress(_ input: [UInt8], level: Int) -> Result<[UInt8], CompressE
 }
 
 /// Decompresses an RFC 1950 zlib stream with default zip-bomb cap (`64 MiB`).
+/// Bytes after its end are an error.
 pub func zlibDecompress(_ input: [UInt8]) -> Result<[UInt8], CompressError> {
     ZlibCodec.defaultCodec().decompress(input, maxOutputBytes: DEFAULT_MAX_OUTPUT)
 }
 
 /// Decompresses an RFC 1950 zlib stream with explicit zip-bomb cap `maxOutputBytes`.
+/// Bytes after its end are an error.
 pub func zlibDecompress(_ input: [UInt8], maxOutputBytes: Int) -> Result<[UInt8], CompressError> {
     ZlibCodec.defaultCodec().decompress(input, maxOutputBytes: maxOutputBytes)
 }
@@ -93,11 +95,13 @@ pub func deflate(_ input: [UInt8], level: Int) -> Result<[UInt8], CompressError>
 }
 
 /// Decompresses an RFC 1951 raw deflate stream with default zip-bomb cap (`64 MiB`).
+/// Bytes after its end are an error.
 pub func inflate(_ input: [UInt8]) -> Result<[UInt8], CompressError> {
     DeflateCodec.defaultCodec().decompress(input, maxOutputBytes: DEFAULT_MAX_OUTPUT)
 }
 
 /// Decompresses an RFC 1951 raw deflate stream with explicit zip-bomb cap `maxOutputBytes`.
+/// Bytes after its end are an error.
 pub func inflate(_ input: [UInt8], maxOutputBytes: Int) -> Result<[UInt8], CompressError> {
     DeflateCodec.defaultCodec().decompress(input, maxOutputBytes: maxOutputBytes)
 }

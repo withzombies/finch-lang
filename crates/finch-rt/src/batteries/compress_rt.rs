@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 
 use finch_abi::ObjHeader;
 use flate2::Compression;
-use flate2::read::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
+use flate2::bufread::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 
 use crate::batteries::wire::{
@@ -66,7 +66,7 @@ fn read_bounded<R: Read>(
     decoder: R,
     max_out: u64,
     take_limit: u64,
-) -> Result<*mut ObjHeader, (u8, &'static str)> {
+) -> Result<U8ArrayBuilder, (u8, &'static str)> {
     let mut out = U8ArrayBuilder::with_capacity(64);
     out.extend_from_slice(&[WIRE_OK]);
     let mut limited = decoder.take(take_limit);
@@ -82,7 +82,7 @@ fn read_bounded<R: Read>(
             "decompressed output exceeds max_out limit",
         ));
     }
-    Ok(out.finish())
+    Ok(out)
 }
 
 buffer_export! {
@@ -108,16 +108,22 @@ fn decompress(alg: i64, max_out: i64, bytes: &[u8]) -> *mut ObjHeader {
         Err((code, msg)) => return wire_err(code, msg),
     };
 
+    // What the decoder did not need.
+    let mut rest = bytes;
     let res = match alg_id {
         // RFC 1952 permits multiple consecutive members. Keep the byte
         // budget outside the decoder so it covers the complete file.
-        0 => read_bounded(MultiGzDecoder::new(bytes), limit, take_limit),
-        1 => read_bounded(ZlibDecoder::new(bytes), limit, take_limit),
-        _ => read_bounded(DeflateDecoder::new(bytes), limit, take_limit),
+        0 => read_bounded(MultiGzDecoder::new(&mut rest), limit, take_limit),
+        1 => read_bounded(ZlibDecoder::new(&mut rest), limit, take_limit),
+        _ => read_bounded(DeflateDecoder::new(&mut rest), limit, take_limit),
     };
 
     match res {
-        Ok(handle) => handle,
+        Ok(_) if !rest.is_empty() => wire_err(
+            ERR_INVALID_INPUT,
+            "decompression failed: bytes follow the end of the data",
+        ),
+        Ok(out) => out.finish(),
         Err((code, msg)) => wire_err(code, msg),
     }
 }

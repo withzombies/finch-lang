@@ -23,9 +23,12 @@ func aCutStreamIsRefused(_ format: String, _ hex: String) {
         if read(stream.slice(0..<end)).isOk { accepted = accepted.appending(end) }
     }
     #expect(accepted == [])
-    if format == "gzip" {
-        #expect(read(stream.appending(0)).isErr)
-        #expect(read(stream.appending(contentsOf: "more".utf8.toArray())).isErr)
+    // Nothing may follow, neither zeros nor a second stream. A second member of gzip is allowed.
+    let follows: Result<[UInt8], CompressError> = .err(.corruptStream("decompression failed: bytes follow the end of the data"))
+    let others: [[UInt8]] = [[0], "more".utf8.toArray(), stream]
+    for more in others {
+        let result = read(stream.appending(contentsOf: more))
+        if format != "gzip" { #expect(result == follows) } else { #expect(result.isOk == (more == stream)) }
     }
 }
 

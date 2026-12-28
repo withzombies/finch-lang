@@ -138,6 +138,10 @@ members. `gunzip` reads all of them in order. The limit counts their
 if the first member was valid. `gunzipString` checks UTF-8 after combining
 the bytes, so a character may cross a member boundary.
 
+`zlibDecompress` and `inflate` read one stream, because these formats have no members.
+Bytes after its end are an error, such as zeros that fill a block. Cut them off first if
+your format has them.
+
 ```finch
 import compress
 
