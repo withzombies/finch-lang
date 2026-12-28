@@ -77,7 +77,7 @@ func aHighPortIsNotLow() { #expect(!app.isLow(5000)) }
 #[test]
 fn a_report_names_each_line_with_a_change_that_no_test_notices() {
     let app = package(&[("src/lib.finch", PORTS), ("tests/ports.finch", PORTS_TESTS)]);
-    let ran = mutate(app.path(), &[]);
+    let ran = mutate(app.path(), &["--also", "exact"]);
     assert_eq!(ran.code, Some(0), "{}", ran.err);
     assert_eq!(
         ran.report(),
@@ -90,14 +90,14 @@ src/lib.finch:5: `number >= 7` could be `>`
 2 more in these lines. `--all` shows them
 12 changes: 7 noticed, 5 not"
     );
-    let all = mutate(app.path(), &["--all", "--jobs", "1"]);
+    let all = mutate(app.path(), &["--also", "exact", "--all", "--jobs", "1"]);
     assert!(!all.out.contains("more in these lines"), "{}", all.out);
     assert!(
         all.out.contains("`number >= 7` could be `==`"),
         "{}",
         all.out
     );
-    let many = mutate(app.path(), &["--all", "--jobs=7"]);
+    let many = mutate(app.path(), &["--also=exact", "--all", "--jobs=7"]);
     assert_eq!(all.report(), many.report());
     assert!(!many.err.contains("Compiling"), "{}", many.err);
 }
@@ -165,7 +165,7 @@ func low() { #expect(isLow(80) && !isLow(5000)) }
     );
     let allowed = format!("// finch-mutate: allow(border)\n{source}");
     fs::write(app.path().join("src/lib.finch"), allowed).unwrap();
-    let ran = mutate(app.path(), &["--deny-missed"]);
+    let ran = mutate(app.path(), &["--deny-missed", "--also", "exact"]);
     assert_eq!(
         (ran.code, ran.report().as_str()),
         (Some(0), "1 change: 1 noticed, 0 not")

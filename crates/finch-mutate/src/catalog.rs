@@ -60,7 +60,7 @@ static CATALOG: [Entry; 14] = [
     runs(&Condition, "A condition is always true, or always false"),
     runs(&Negate, "A condition is reversed"),
     runs(&Border, "`<` and `<=`, `>` and `>=`"),
-    runs(&Exact, "`<` and `>` to `!=`, `<=` and `>=` to `==`"),
+    asked(&Exact, "`<` and `>` to `!=`, `<=` and `>=` to `==`"),
     runs(&Equal, "`==` and `!=`"),
     runs(&Logic, "`&&` and `\\|\\|`"),
     runs(&Side, "`a && b` to `a` or `b`, the same for `\\|\\|`"),

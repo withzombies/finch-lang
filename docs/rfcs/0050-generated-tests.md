@@ -341,7 +341,7 @@ impl Transform for Border {
 | Compare and calculate otherwise | Change | Known from | Runs |
 | --- | --- | --- | --- |
 | `border` | `<` and `<=`, `>` and `>=` | PIT, Stryker, Mull, Infection | yes |
-| `exact` | `<` and `>` to `!=`, `<=` and `>=` to `==` | Major, Dextool | yes |
+| `exact` | `<` and `>` to `!=`, `<=` and `>=` to `==` | Major, Dextool | asked: none of seven entries in the trial was useful |
 | `equal` | `==` and `!=` | All | yes |
 | `order` | `.less` and `.greater` as the result of a comparison | Infection | yes |
 | `logic` | `&&` and `\|\|` | Stryker, cargo-mutants, Infection | yes |

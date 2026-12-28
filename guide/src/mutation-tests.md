@@ -104,7 +104,7 @@ finch mutate --deny-missed
 | `condition` | A condition is always true, or always false | yes |
 | `negate` | A condition is reversed | yes |
 | `border` | `<` and `<=`, `>` and `>=` | yes |
-| `exact` | `<` and `>` to `!=`, `<=` and `>=` to `==` | yes |
+| `exact` | `<` and `>` to `!=`, `<=` and `>=` to `==` | asked |
 | `equal` | `==` and `!=` | yes |
 | `logic` | `&&` and `\|\|` | yes |
 | `side` | `a && b` to `a` or `b`, the same for `\|\|` | yes |

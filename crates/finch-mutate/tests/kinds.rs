@@ -271,15 +271,7 @@ func f(_ n: Int, _ logger: log.TextLogger) {
 ";
     assert_eq!(
         all(source),
-        [
-            "self.x > 7: >=",
-            "self.x > 7: !=",
-            "n * 2 > 0: >=",
-            "n * 2 > 0: !=",
-            "n * 2: /",
-            "n >= 5: >",
-            "n >= 5: ==",
-        ]
+        ["self.x > 7: >=", "n * 2 > 0: >=", "n * 2: /", "n >= 5: >",]
     );
 }
 
@@ -316,21 +308,18 @@ fn a_comment_allows_a_change_in_a_line_a_function_or_a_file() {
     return small || large
 }
 
-// finch-mutate: allow(exact, logic)
+// finch-mutate: allow(border, logic)
 func g(_ a: Int) -> Bool {
     let small = a < 3
     return small || a > 9
 }
 ";
     let rest = [
-        "a < 3: !=",
         "small || large: &&",
         "small || large: small",
         "small || large: large",
-        "a < 3: <=",
         "small || a > 9: small",
         "small || a > 9: a > 9",
-        "a > 9: >=",
     ];
     assert_eq!(all(body), rest);
     let file = format!("// finch-mutate: allow(side)\n\n{body}");
