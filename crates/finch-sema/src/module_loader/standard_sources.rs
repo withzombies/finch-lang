@@ -307,6 +307,7 @@ standard_modules! {
         "compress/codecs",
         "compress/compress_tests",
         "compress/streaming_tests",
+        "compress/refused_tests",
     ],
     "regex" = 28 => STD_REGEX [
         "regex/regex",

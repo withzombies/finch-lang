@@ -1,0 +1,84 @@
+// Streams that another program wrote, whole and cut, and what the levels change. The bytes are
+// those of Python's `zlib` and `gzip` for "red finch, blue finch, red finch".
+
+import encoding
+
+let ZLIB_TEXT = "78da2b4a4d5148cbcc4bced05148ca294d85b18b60c200b8320b2f"
+let DEFLATE_TEXT = "2b4a4d5148cbcc4bced05148ca294d85b18b60c200"
+let GZIP_TEXT = "1f8b08000000000002ff2b4a4d5148cbcc4bced05148ca294d85b18b60c2001413a99520000000"
+
+@Test(arguments: [("gzip", GZIP_TEXT), ("zlib", ZLIB_TEXT), ("deflate", DEFLATE_TEXT)])
+func aCutStreamIsRefused(_ format: String, _ hex: String) {
+    let stream = #require(encoding.decodeHex(hex))
+    let read = { (input: [UInt8]) -> Result<[UInt8], CompressError> in
+        match format {
+            case "gzip" => gunzip(input)
+            case "zlib" => zlibDecompress(input)
+            case _ => inflate(input)
+        }
+    }
+    #expect(read(stream) == .ok("red finch, blue finch, red finch".utf8.toArray()))
+    var accepted: [Int] = []
+    for end in 0..<stream.count {
+        if read(stream.slice(0..<end)).isOk { accepted = accepted.appending(end) }
+    }
+    #expect(accepted == [])
+    if format == "gzip" {
+        #expect(read(stream.appending(0)).isErr)
+        #expect(read(stream.appending(contentsOf: "more".utf8.toArray())).isErr)
+    }
+}
+
+@Test
+func aLevelChangesOnlyTheSize() {
+    let text = "finch ".repeating(200)
+    let bytes = text.utf8.toArray()
+    for level in [0, 1, 9] {
+        let streams = [gzip(bytes, level: level), gzipWithLevel(bytes, level: level), gzipString(text, level: level), GzipCodec.withLevel(level).compress(bytes)]
+        for stream in streams {
+            #expect(stream == streams[0])
+            #expect(gunzipString(#require(stream)) == .ok(text))
+        }
+        #expect((#require(streams[0]).count > bytes.count) == (level == 0))
+    }
+    #expect(gzipString(text) == gzipString(text, level: 6))
+    #expect(gzipString(text, level: 10) == .err(.invalidLevel(10)))
+}
+
+@Test
+func aTextHasTheErrorsOfItsStream() {
+    let stream = #require(gzipString("red finch"))
+    #expect(gunzipString(stream, maxOutputBytes: 9) == .ok("red finch"))
+    #expect(gunzipString(stream, maxOutputBytes: 8) == .err(.outputLimitExceeded(8)))
+    #expect(gunzipString(stream.slice(0..<9)).isErr)
+}
+
+@Test
+func aDamagedStreamIsNotTooLarge() {
+    let bad: [UInt8] = [255, 255, 255, 255]
+    let corrupt: Result<[UInt8], CompressError> = .err(.corruptStream("decompression failed: invalid or corrupt stream"))
+    #expect(gunzip(bad) == corrupt && zlibDecompress(bad) == corrupt && inflate(bad) == corrupt)
+}
+
+@Test
+func aFinishedWriterDoesNotRunItsBlock() {
+    let sink = bytes.ByteWriter.empty()
+    let writer = gzipWriter(sink)
+    #expect(writer.finish() == .ok(()))
+    let size = sink.count()
+    var ran = false
+    let used: Result<Int, IOError> = writer.use { _ in
+        ran = true
+        return .ok(1)
+    }
+    #expect(used == .err(.closed) && !ran)
+    #expect(writer.writeAll([1]) == .err(.closed) && writer.finish() == .ok(()))
+    #expect(sink.count() == size)
+}
+
+@Test
+func aDamagedStreamEndsTheReader() {
+    let reader = gzipReader(bytes.ByteReader.fromBytes([255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]))
+    #expect(reader.read(10) == .err(.other("invalid or truncated gzip stream")))
+    #expect(reader.read(10) == .err(.closed))
+}
