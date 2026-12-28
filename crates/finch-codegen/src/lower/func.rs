@@ -20,9 +20,7 @@ use finch_mir::{BlockId, MirFunction, MirType};
 use crate::abi::{FuncAbi, FuncAbiMode};
 use crate::error::CodegenError;
 use crate::layout::{PTR_ALIGN, PTR_CLIF_TYPE, PTR_SIZE, StorageRepr, TypeLayout};
-use crate::lower::emit::{
-    ClifOutput, data_addr, emit_memcpy, stack_slot, store_const,
-};
+use crate::lower::emit::{ClifOutput, data_addr, emit_memcpy, stack_slot, store_const};
 use crate::lower::report::{Report, Written};
 use crate::lower::stack::Body;
 use crate::lower::walk::emit_walk_arc_value;

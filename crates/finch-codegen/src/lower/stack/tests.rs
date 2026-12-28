@@ -1,14 +1,12 @@
 //! Compile real frames so changes in Cranelift's call-site or relocation
 //! format cannot silently turn an unknown call into an unchecked leaf.
-use cranelift_module::Linkage;
-
 use super::*;
 use crate::layout::PTR_CLIF_TYPE as PTR;
 use crate::lower::code_module::CodeModule;
 use crate::{OptLevel, SupportedTarget};
 use cranelift_codegen::ir::{AbiParam, InstBuilder, StackSlotData, StackSlotKind};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_module::Module;
+use cranelift_module::{Linkage, Module};
 
 fn targets() -> Vec<SupportedTarget> {
     #[cfg(feature = "cross-compile")]

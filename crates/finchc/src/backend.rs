@@ -206,7 +206,7 @@ mod tests {
         for module in ["tasks", "uri"] {
             for release in [false, true] {
                 let project = load_project_for(Some(&library.join(module)), None, graph)?;
-                let checked = check_loaded_project(&project, false, graph)?;
+                let checked = check_loaded_project(&project, graph)?;
                 let program = Product::Tests
                     .lower(checked.sema, project.target, release)
                     .map_err(|error| format!("{:?}", error.diagnostics))?;

@@ -27,8 +27,8 @@ pub(super) struct Written<'a> {
     pub(super) sources: Option<&'a SourceMap>,
     pub(super) locations: Locations,
     pub(super) has_debug_info: bool,
-    /// Those of the runtime functions in `finch_abi::traps::CALLS` that the
-    /// program imports.
+    /// The imported runtime functions that name their caller
+    /// (`finch_abi::traps::names_caller`).
     pub(super) checked: Vec<FuncId>,
 }
 

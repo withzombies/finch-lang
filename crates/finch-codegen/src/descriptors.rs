@@ -343,12 +343,7 @@ impl Emitter<'_, '_, '_> {
                 return Err(invalid(message));
             };
             let symbol = format!("__finch_wt_thunk_{name}_s{slot}");
-            let thunk = self.witness_thunk(
-                &symbol,
-                &witness.concrete_ty,
-                *id,
-                function,
-            )?;
+            let thunk = self.witness_thunk(&symbol, &witness.concrete_ty, *id, function)?;
             methods.push((slot * PTR_SIZE, function));
             methods.push(((count + slot) * PTR_SIZE, thunk));
         }

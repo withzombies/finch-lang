@@ -2,7 +2,7 @@
 //!
 //! Declaration order fixes symbol ids before deterministic callee-first lowering.
 //! 1. Declare all MIR functions, runtime imports, foreign imports, and static
-//!    descriptors (`TypeDesc`, `WitnessTable`, closure envs, `ElemOps`) upfront.
+//!    descriptors (`TypeDesc`, `WitnessTable`, closure envs) upfront.
 //! 2. Lower each `MirFunction` with `FunctionBuilder`. Other threads verify its
 //!    CLIF IR once with `cranelift_codegen::verify_function` and compile it
 //!    (`stack.rs`) while this one lowers the next function.
@@ -500,7 +500,10 @@ impl<'a> ModuleCodegen<'a> {
 
     fn table(
         &mut self,
-        find: impl FnOnce(&mut DescriptorTable, &mut Emitter<'_, '_, '_>) -> Result<DataId, CodegenError>,
+        find: impl FnOnce(
+            &mut DescriptorTable,
+            &mut Emitter<'_, '_, '_>,
+        ) -> Result<DataId, CodegenError>,
     ) -> Result<DataId, CodegenError> {
         let mut output = if self.capture_clif {
             ClifOutput::Named(&mut self.clif_dumps)
