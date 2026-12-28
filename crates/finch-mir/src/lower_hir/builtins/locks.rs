@@ -137,9 +137,9 @@ impl FnLowerer<'_, '_> {
     }
 
     pub(super) fn lower_mutex_init(&mut self, value: &HirExpr, span: Span) -> Option<Operand> {
-        let ty = self.lower_ty(&value.ty);
+        let ty = self.resolve_ty(&value.ty);
         let value = self.eval(value)?;
-        let class = self.ctx.ensure_mutex_box_class(ty);
+        let class = self.ctx.ensure_mutex_box_class(&ty);
         let mutex = self.allocate(class, vec![value], span);
         let mutex = self.b.save(mutex, MirType::Class(class), span);
         let args = vec![Operand::copy_local(mutex)];

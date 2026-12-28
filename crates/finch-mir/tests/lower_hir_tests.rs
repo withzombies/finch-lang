@@ -780,14 +780,6 @@ fn a_generic_type_has_the_mark_of_a_plain_one() {
         ("struct $N { let value: $T; let next: [$N] }", true, false),
         ("enum $N { case end; case more($T, [$N]) }", true, false),
         ("class $N { let value: $T; let next: $N? }", true, false),
-        // An actor takes only what can change tasks. Its mutable field would
-        // make any other type private.
-        (
-            "actor $N { var turns: Int = 0; let value: Mutex<$T> }",
-            true,
-            true,
-        ),
-        ("class $N { let value: Mutex<$T> }", true, true),
         ("struct $N { let run: ($T) -> Int }", false, false),
         ("struct $N { let run: (($T) -> Int) & Send }", true, true),
         ("class $N { let run: (() -> $T) & Send }", true, true),
@@ -819,6 +811,41 @@ func main() {{
             assert_eq!(mark(&source, name), Some(is_send), "{name}\n{source}");
         }
     }
+}
+
+/// A mutex holds only what is `Send`, so there is no private argument to
+/// compare. The mutable field of an actor would make any other type private.
+#[test]
+fn the_owner_of_a_mutex_has_the_mark() {
+    for shape in [
+        "class $N { let value: Mutex<$T> }",
+        "actor $N { var turns: Int = 0; let value: Mutex<$T> }",
+    ] {
+        let plain = |name, stored| shape.replace("$N", name).replace("$T", stored);
+        let source = format!(
+            "{}
+{}
+func main() {{
+    let a: Generic<Int>? = nil
+    let b: Plain? = nil
+}}",
+            plain("Generic<T: Send>", "T"),
+            plain("Plain", "Int"),
+        );
+        for name in ["Generic<Int>", "Plain"] {
+            assert_eq!(mark(&source, name), Some(true), "{name}\n{source}");
+        }
+    }
+}
+
+/// Nobody can make this mutex (E0370), but a declaration may name its type. The
+/// mark of its storage then follows the private value that it would hold.
+#[test]
+fn a_mutex_of_a_private_type_can_be_declared() {
+    let source = "class Counter { var n: Int }
+class Holder { let value: Mutex<Counter> }
+func main() { let a: Holder? = nil }";
+    assert_eq!(mark(source, "MutexBox"), Some(false));
 }
 
 /// Only the use of a generic type names the implementation that chooses its

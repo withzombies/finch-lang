@@ -139,14 +139,15 @@ impl SendCondition {
     }
 
     /// Whether the type is `Send` with `args`. An argument that is missing
-    /// proves nothing.
+    /// does not count: the audit of the guide's table asks without any, which
+    /// leaves the type's own storage to decide.
     pub fn holds_for(&self, args: &[Ty], mut is_send: impl FnMut(&Ty) -> bool) -> bool {
         match self {
             Self::Never => false,
             Self::Always => true,
             Self::IfArguments(stored) => {
                 let mut stored = stored.iter();
-                stored.all(|&index| args.get(index).is_some_and(&mut is_send))
+                stored.all(|&index| args.get(index).is_none_or(&mut is_send))
             }
         }
     }

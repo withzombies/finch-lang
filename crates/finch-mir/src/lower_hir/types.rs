@@ -273,8 +273,7 @@ impl<'pkg> LowerCtx<'pkg> {
                     return MirType::Class(cid);
                 }
                 WellKnown::Mutex => {
-                    let elem = element(MirType::Void);
-                    let cid = self.ensure_mutex_box_class(elem);
+                    let cid = self.ensure_mutex_box_class(args.first().unwrap_or(&Ty::Void));
                     return MirType::Class(cid);
                 }
                 _ => {}
@@ -415,16 +414,19 @@ impl<'pkg> LowerCtx<'pkg> {
 
     /// The class of a `Mutex<T>`. Its only field is the value. The back end puts
     /// the lock of the runtime between the object header and this field.
-    pub fn ensure_mutex_box_class(&mut self, inner_ty: MirType) -> ClassId {
+    pub fn ensure_mutex_box_class(&mut self, element: &Ty) -> ClassId {
+        let inner_ty = self.lower_ty(element);
         if let Some(&cid) = self.mutex_box_class.get(&inner_ty) {
             return cid;
         }
         let reaches = inner_ty.reaches_cycle(&self.module);
+        let mutex = Ty::well_known_opaque(WellKnown::Mutex, vec![element.clone()]);
+        let is_send = self.is_ty_send(&mutex);
         let cid = self.add_own_class(
             "MutexBox",
             vec![FieldDef::mutable("value", inner_ty.clone())],
             reaches,
-            true,
+            is_send,
             ClassKind::MutexStorage,
         );
         self.mutex_box_class.insert(inner_ty, cid);
