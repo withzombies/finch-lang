@@ -672,6 +672,7 @@ parts are:
 - a literal of a number, Bool or text, `nil`, and a tuple
 - [arithmetic](basics.md#checked-vs-wrapping-arithmetic), wrapping and bitwise operators, `!`, `&&` and `||`
 - `==` and `!=`, and the comparisons `<`, `<=`, `>` and `>=` of numbers, texts and Bools
+- `+` of texts, and `??` of an optional
 - conversions between numbers, such as `UInt8(7)` and `Int8(exactly: 300)`, and `Int.max`
 - the name of another constant, also `settings.pageSize` from an imported module and `Bird.heaviest`
 - a list and a dictionary
@@ -731,8 +732,26 @@ error[E0405]: module-level `let strict` must be a compile-time constant, `Atomic
   | `measured` is a function, and a constant cannot run code
 ```
 
-**Reject** `+` between lists or texts, `??`, `if`, `match` and a range too. Write the whole
-list or text, or the value that the choice would give:
+Texts join with `+`, also with constants of other modules, and `??` replaces a missing value:
+
+```finch
+let host = "birds.example"
+let port: Int? = nil
+let home = "https://" + host + "/"
+let usedPort = port ?? 443
+
+func main() {
+    precondition(home == "https://birds.example/")
+    precondition(usedPort == 443)
+}
+```
+
+If the left side of `??` has a value, the right side is not computed, as in a function. It still has to
+be a constant. A joined text can have at most 1,048,576 bytes (1 MiB). An f-string is no constant,
+so join constant texts with `+` instead.
+
+**Reject** `+` between lists, `if`, `match` and a range. Write the whole list, or the value that
+the choice would give:
 
 ```finch,compile_fail
 let small = [180, 360]

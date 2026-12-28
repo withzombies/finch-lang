@@ -363,7 +363,8 @@ types stops only its tuples, so the evaluator needs a limit on the number of par
 
 *Done later.* Constants had only some operators. Ryan answered question 197 on 28 December 2026:
 they have [every operator and number conversion of a function body](../../guide/src/basics.md#checked-vs-wrapping-arithmetic),
-because those run no code of the program. Joined texts and lists, `??`, `if` and `match` stay refused.
+because those run no code of the program. Question 229 added joined texts, up to 1 MiB, and `??`.
+Joined lists, f-strings, `if` and `match` stay refused.
 
 ### One rule for each place
 

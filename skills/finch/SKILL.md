@@ -184,8 +184,9 @@ Details that commonly cost a compile:
 - A module `let` and a `static let` take the same constants, also long lists and dictionaries
   (E0405 for anything else). The program makes such a table once, and a read copies nothing.
 - A constant has every operator and number conversion of a function body, such as `1 << 12`,
-  `a < b` and `Float64(n) * 0.5`. An overflow there is a compile error. It has no `+` of
-  texts or lists, no `??`, `if`, `match` or range: write the resulting value.
+  `a < b` and `Float64(n) * 0.5`. An overflow there is a compile error. Texts join
+  with `+`, and `??` works. It has no `+` of lists, no f-string, `if`, `match` or range: write
+  the resulting value.
 - A `time.Duration` is never negative. A negative number stops the program, so write
   `time.Duration.milliseconds((deadline - now).max(0))`.
 - `static let` cannot share its name with a case or a `static func` that can be called
