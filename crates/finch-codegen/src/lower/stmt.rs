@@ -4,9 +4,10 @@
 
 use cranelift_codegen::ir::{InstBuilder, Value, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
-use finch_abi::symbols;
+use cranelift_module::{Linkage, Module as _};
+use finch_abi::{counts::counter_of, symbols};
 use finch_diagnostics::Span;
-use finch_mir::{OPT_SOME_TAG, Operand, Place, Statement, StatementKind};
+use finch_mir::{MarkUse, OPT_SOME_TAG, Operand, Place, Statement, StatementKind};
 
 use crate::error::CodegenError;
 use crate::layout::PTR_CLIF_TYPE;
@@ -90,7 +91,10 @@ pub fn lower_statement(
             Ok(())
         }
 
-        StatementKind::Mark(number) => lower_mark(fl, fb, *number),
+        StatementKind::Mark(number) => match fl.cg.mir.mark_use {
+            MarkUse::Tell => lower_mark(fl, fb, *number),
+            MarkUse::Count => lower_count(fl, fb, *number),
+        },
 
         // Static MIR verification markers; no runtime instructions needed.
         StatementKind::ArmExitAction(_)
@@ -128,6 +132,28 @@ fn lower_mark(
     fb.ins().jump(next, &[]);
     fb.seal_block(next);
     fb.switch_to_block(next);
+    Ok(())
+}
+
+/// Add one to the counter of a place. The number that would be zero again after
+/// 255 is one, because zero means that no try came here.
+fn lower_count(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    number: u32,
+) -> Result<(), CodegenError> {
+    let counters = symbols::TEST_COUNTS;
+    let module = &mut fl.cg.object_module;
+    let counters = module.declare_data(counters, Linkage::Import, true, false)?;
+    let counters = data_addr(module, fb, counters);
+    let counter = counter_of(number);
+    let count = load(fb, types::I8, counters, counter);
+    let count = fb.ins().uextend(types::I32, count);
+    let more = fb.ins().iadd_imm_s(count, 1);
+    let carry = fb.ins().ushr_imm_u(more, 8);
+    let more = fb.ins().iadd(more, carry);
+    let more = fb.ins().ireduce(types::I8, more);
+    store(fb, more, counters, counter);
     Ok(())
 }
 

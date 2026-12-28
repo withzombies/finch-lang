@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use crate::edit::{AddArgs, UpdateArgs};
 use crate::fetch::Pick;
 use crate::scaffold::TemplateKind;
+use crate::test_runner::fuzz::{self, args::FuzzArgs};
 use crate::test_runner::mutate::{self, args::MutateArgs};
 
 /// Parsed top-level `finch` subcommand.
@@ -21,6 +22,7 @@ pub enum Command {
     Run(RunArgs),
     Interpret(finchc::interpret::InterpretArgs),
     Test(TestArgs),
+    Fuzz(FuzzArgs),
     Mutate(MutateArgs),
     Doctest(DoctestArgs),
     Fmt(FmtArgs),
@@ -293,6 +295,7 @@ where
             Command::Interpret,
         ),
         "test" => finish("test", parse_test(rest), Command::Test),
+        "fuzz" => finish("fuzz", fuzz::args::parse(rest), Command::Fuzz),
         "mutate" => finish("mutate", mutate::args::parse(rest), Command::Mutate),
         "doctest" => finish("doctest", DoctestArgs::parse(rest), Command::Doctest),
         "fmt" => finish("fmt", parse_fmt(rest), Command::Fmt),
@@ -320,7 +323,8 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("check") => "Usage: finch check [-p <pkg>] [--workspace] [--release] [--target <name>] [--offline] [--manifest-path <path>]\n\nType-check Finch packages and workspace members without linking.\n".to_string(),
         Some("build") => "Usage: finch build [-p <pkg>] [--workspace] [--bin <name>] [--bins] [--lib] [--release] [--target <name>] [--offline] [--manifest-path <path>] [-v|--verbose]\n\nCompile shared Finch libraries (`deps/lib<pkg>.a` + `.meta`) and executables (`target/{debug,release}/<bin>`).\n".to_string(),
         Some("run") => "Usage: finch run [-p <pkg>] [--bin <name>] [--release] [--target <name>] [--offline] [--manifest-path <path>] [-- <args...>]\n\nBuild and execute a Finch binary target.\n".to_string(),
-        Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--target <name>] [--lib] [--test <name>] [--jobs <count>] [--repeat <count>] [--tries <count>] [--seed <number>] [--deny-skips] [--coverage [--changed <branch>] [--deny-untested] [--lcov <path>]] [--release] [--offline] [--manifest-path <path>] [-v|--verbose] [names...]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites. Give parts of names, such as `parses` or `rows[2]`, to run only those tests. A suite that did not change since the last run is not compiled again, and -v names it.\n\nEach test case runs in a process of its own, with a temporary folder of its own and a limit of 60 seconds unless it names another one. Up to one case for each core runs at a time, or as many as --jobs says. With --repeat each case runs that often and fails if one run does. A test that takes a `testing.Draw` runs 1,000 times with other values. They are the same in each run, unless --seed names another number, and --tries makes more or fewer tries. A test that skips itself with `testing.skip` counts as a success unless you pass --deny-skips.\n\n  --coverage       After the tests, list the code of the package that none of them came to. Write `// finch-coverage: allow(untested)` above code that needs no test. With -v each file shows its share\n  --changed        Only lines that differ from this branch, committed or not\n  --deny-untested  Exit 1 if the list has an entry\n  --lcov           Also write an LCOV file for an editor or a website\n".to_string(),
+        Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--target <name>] [--lib] [--test <name>] [--jobs <count>] [--repeat <count>] [--tries <count>] [--seed <number>] [--deny-skips] [--coverage [--changed <branch>] [--deny-untested] [--lcov <path>]] [--release] [--offline] [--manifest-path <path>] [-v|--verbose] [names...]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites. Give parts of names, such as `parses` or `rows[2]`, to run only those tests. A suite that did not change since the last run is not compiled again, and -v names it.\n\nEach test case runs in a process of its own, with a temporary folder of its own and a limit of 60 seconds unless it names another one. Up to one case for each core runs at a time, or as many as --jobs says. With --repeat each case runs that often and fails if one run does. A test that takes a `testing.Draw` runs 1,000 times with other values. They are the same in each run, unless --seed names another number, and --tries makes more or fewer tries. A failure that `finch fuzz` saved in `tests/failures/` runs before its test, and is skipped if the test draws other values by now. A test that skips itself with `testing.skip` counts as a success unless you pass --deny-skips.\n\n  --coverage       After the tests, list the code of the package that none of them came to. Write `// finch-coverage: allow(untested)` above code that needs no test. With -v each file shows its share\n  --changed        Only lines that differ from this branch, committed or not\n  --deny-untested  Exit 1 if the list has an entry\n  --lcov           Also write an LCOV file for an editor or a website\n".to_string(),
+        Some("fuzz") => fuzz::args::help(),
         Some("mutate") => mutate::args::help(),
         Some("interpret") => finchc::interpret::help("finch"),
         Some("doctest") => finchc::doctest::command::help("finch"),
@@ -346,6 +350,7 @@ pub fn render_help(topic: Option<&str>) -> String {
             "  interpret  Run verified MIR or compare optimizations\n",
             "  run      Build and execute a binary target\n",
             "  test     Run scoped unit and integration `@Test` suites\n",
+            "  fuzz     Search for values with which a test fails\n",
             "  mutate   Change the code and tell what no test notices\n",
             "  doctest  Verify (and optionally `--run`) Markdown ` ```finch ` doctests\n",
             "  fmt      Format `.finch` source files (`--check` for CI diffs)\n",

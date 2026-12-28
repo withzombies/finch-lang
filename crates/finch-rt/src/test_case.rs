@@ -310,6 +310,14 @@ fn end_case(why: impl FnOnce(&mut Case)) -> Result<(), Elsewhere> {
     Ok(())
 }
 
+/// End the case because a saved failure no longer fits it. The runner hears that
+/// at the end, whatever else the test does until it notices.
+pub(crate) fn end_unfit() {
+    or_stop(end_case(|case| case.left_out = true), || {
+        "finch runtime trap: only a running test can draw values".into()
+    });
+}
+
 /// End the case with a failure from inside the runtime. The task goes on until
 /// it notices that.
 pub(crate) fn end_with_failure(text: &str) {

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use finch_mir::{LowerOptions, lower_marked_package, lower_typed_package};
 use finch_sema::{ImportGraph, PackageInput, SemaConfig, check_loaded_package_for};
-use finch_syntax::places::{self, Marks, Place, PlaceKind};
+use finch_syntax::places::{self, MarkUse, Marks, Place, PlaceKind};
 
 /// The places of a program and which of them it came to.
 fn run(source: &str, optimize: bool) -> Vec<(Place, bool)> {
@@ -15,7 +15,7 @@ fn run(source: &str, optimize: bool) -> Vec<(Place, bool)> {
     let (loaded, package, bag) = check_loaded_package_for(&input, config, ImportGraph::Production);
     assert!(!bag.has_errors(), "{source}\n{:?}", bag.diagnostics());
     let file = loaded.written_files(&input.package_name).next().unwrap();
-    let (found, anchors) = places::find(&loaded.source_map, file).unwrap();
+    let (found, anchors) = places::find(&loaded.source_map, file, MarkUse::Tell).unwrap();
     let mut marks = Marks::default();
     marks.add(&found, &anchors);
     let options = LowerOptions {

@@ -1558,7 +1558,11 @@ pub unsafe extern "C" fn rt_runtime_main(
         }
     };
 
-    let rt = match Runtime::new() {
+    let mut config = RuntimeConfig::default();
+    if std::env::var_os(finch_abi::symbols::TEST_ONE_WORKER_ENV).is_some() {
+        config.worker_permits = 1;
+    }
+    let rt = match Runtime::with_config(config) {
         Ok(rt) => rt,
         Err(err) => {
             eprintln!("finch runtime bootstrap failed: {err}");

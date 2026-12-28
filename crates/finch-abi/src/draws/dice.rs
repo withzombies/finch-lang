@@ -1,21 +1,22 @@
 //! Values by chance for one try of a test. Values that often break a program,
-//! such as the ends of a range, come more often than the others.
+//! such as the ends of a range, come more often than the others. A test program
+//! draws them, and `finch fuzz` changes old lists with them.
 
-use finch_abi::draws::{FloatLimits, simplest_int};
+use super::{FloatLimits, simplest_int};
 
 /// SplitMix64. A try has a generator of its own, so its values depend on the
 /// seed and on its number alone.
-pub(super) struct Dice(u64);
+pub struct Dice(u64);
 
 const STEP: u64 = 0x9e37_79b9_7f4a_7c15;
 
 impl Dice {
-    pub(super) fn new(seed: u64, number: u64) -> Self {
+    pub fn new(seed: u64, number: u64) -> Self {
         let mixed = Self(seed).word() ^ Self(!number).word().rotate_left(17);
         Self(mixed)
     }
 
-    fn word(&mut self) -> u64 {
+    pub fn word(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(STEP);
         let mut word = self.0;
         word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -24,12 +25,12 @@ impl Dice {
     }
 
     /// From zero up to and including `most`.
-    fn up_to(&mut self, most: u64) -> u64 {
+    pub fn up_to(&mut self, most: u64) -> u64 {
         let places = u128::from(most) + 1;
         ((u128::from(self.word()) * places) >> 64) as u64
     }
 
-    fn one_in(&mut self, count: u64) -> bool {
+    pub fn one_in(&mut self, count: u64) -> bool {
         self.up_to(count.saturating_sub(1)) == 0
     }
 
@@ -42,11 +43,11 @@ impl Dice {
     }
 
     /// Every value of the range is as likely as any other.
-    pub(super) fn even(&mut self, low: i64, high: i64) -> i64 {
+    pub fn even(&mut self, low: i64, high: i64) -> i64 {
         low.wrapping_add_unsigned(self.up_to(high.abs_diff(low)))
     }
 
-    pub(super) fn int(&mut self, low: i64, high: i64) -> i64 {
+    pub fn int(&mut self, low: i64, high: i64) -> i64 {
         let simplest = simplest_int(low, high);
         if self.one_in(10) {
             return self.any_of(&[low, high, simplest], simplest);
@@ -70,7 +71,7 @@ impl Dice {
         (self.word() >> 11) as f64 / (1_u64 << 53) as f64
     }
 
-    pub(super) fn float(&mut self, limits: FloatLimits) -> f64 {
+    pub fn float(&mut self, limits: FloatLimits) -> f64 {
         let FloatLimits::Range { low, high } = limits else {
             return self.any_float();
         };
@@ -113,11 +114,11 @@ impl Dice {
         }
     }
 
-    pub(super) fn text(&mut self, most: u64) -> String {
+    pub fn text(&mut self, most: u64) -> String {
         (0..self.length(most)).map(|_| self.scalar()).collect()
     }
 
-    pub(super) fn bytes(&mut self, most: u64) -> Vec<u8> {
+    pub fn bytes(&mut self, most: u64) -> Vec<u8> {
         (0..self.length(most)).map(|_| self.byte()).collect()
     }
 
@@ -126,7 +127,7 @@ impl Dice {
         self.int(0, most).unsigned_abs()
     }
 
-    fn byte(&mut self) -> u8 {
+    pub fn byte(&mut self) -> u8 {
         match self.up_to(7) {
             0 => self.any_of(&[0, 1, 0x7f, 0x80, 0xff], 0),
             1 | 2 => self.even(0x20, 0x7e) as u8,
@@ -134,7 +135,7 @@ impl Dice {
         }
     }
 
-    fn scalar(&mut self) -> char {
+    pub fn scalar(&mut self) -> char {
         /// Ends of lines, invisible characters, some that join their
         /// neighbours and some that change their length with their case.
         const ODD: [char; 21] = [
@@ -176,7 +177,7 @@ impl Dice {
 
     /// Whether a list gets one more item, when `left` more are allowed. So
     /// every length is as likely as any other.
-    pub(super) fn more(&mut self, left: u64) -> bool {
+    pub fn more(&mut self, left: u64) -> bool {
         self.up_to(left) > 0
     }
 }

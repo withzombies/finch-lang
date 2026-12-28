@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use finch_diagnostics::{BytePos, SourceFile as Source, Span};
 
 use super::flow::{End, Here, Way};
-use super::{Anchor, Place, PlaceKind, Point};
+use super::{Anchor, MarkUse, Place, PlaceKind, Point};
 use crate::ast::{
     AssignTarget, Block, DeclKind, ExprKind, FuncDecl, IfCondition, ImplItem, SourceFile, Stmt,
     StmtKind, TypeExpr, TypeKind,
@@ -17,6 +17,7 @@ pub(super) fn walk(
     source: &Source,
     ast: &SourceFile,
     is_allowed: &dyn Fn(Span) -> bool,
+    mark_use: MarkUse,
 ) -> (Vec<Place>, Vec<(Anchor, u32)>) {
     let mut walker = Walker {
         source,
@@ -28,6 +29,7 @@ pub(super) fn walk(
         decisions: 0,
         here: Here::at(0),
         leaves: Leaves::default(),
+        mark_use,
     };
     for decl in &ast.decls {
         walker.declaration(&decl.kind);
@@ -60,6 +62,7 @@ struct Walker<'a> {
     decisions: u32,
     here: Here,
     leaves: Leaves,
+    mark_use: MarkUse,
 }
 
 /// The decision that leads to a place.
@@ -131,7 +134,8 @@ impl Walker<'_> {
     }
 
     fn function(&mut self, owner: Option<&str>, func: &FuncDecl) {
-        let (Some(body), false) = (&func.body, func.is_test()) else {
+        let (Some(body), false) = (&func.body, func.is_test() && self.mark_use == MarkUse::Tell)
+        else {
             return;
         };
         let word = if func.is_property { "var" } else { "func" };

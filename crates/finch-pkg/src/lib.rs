@@ -393,6 +393,16 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             let passed = run_workspace_tests(&ws, &selected, &opts, &cfg)?;
             Ok(i32::from(!passed))
         }
+        Command::Fuzz(args) => {
+            let config = BuildConfig {
+                release: true,
+                verbose: args.verbose,
+                color,
+                runtime_lib: args.runtime_lib.clone(),
+            };
+            let passed = test_runner::fuzz::run(&args, cwd, &config)?;
+            Ok(i32::from(!passed))
+        }
         Command::Mutate(args) => {
             let config = BuildConfig {
                 release: args.release,

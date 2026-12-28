@@ -5,8 +5,9 @@ use finch_codegen::{CodegenOptions, EntryMode, dump_clif, dump_clif_with_options
 use finch_diagnostics::Span;
 use finch_mir::{
     AggregateKind, BinaryOp, Borrow, ClassKind, EnumVariantDef, FieldDef, FuncId, HandoffArg,
-    HandoffMeta, HandoffMode, LocalId, MirBuilder, MirCallee, MirConst, MirModule, MirType,
-    Operand, PipelineOptions, Place, Rvalue, TraitId, run_module_passes, run_module_pipeline,
+    HandoffMeta, HandoffMode, LocalId, MarkUse, MirBuilder, MirCallee, MirConst, MirModule,
+    MirType, Operand, PipelineOptions, Place, Rvalue, StatementKind, TraitId, run_module_passes,
+    run_module_pipeline,
 };
 
 /// A trap of Finch carries its reason from the trap table as its code.
@@ -1136,4 +1137,53 @@ fn a_discriminant_needs_an_integer_destination() {
     assert_eq!(function, "tag_of");
     assert_eq!(message, "discriminant requires an integer destination");
     assert_eq!(span, at);
+}
+
+/// Only a program for `finch fuzz` counts, and only one for `finch test --coverage`
+/// tells. The usual program has nothing of both.
+#[test]
+fn a_place_costs_nothing_unless_somebody_asked_for_it() {
+    let module = |mark_use: Option<MarkUse>| {
+        let mut module = MirModule::new("places");
+        let mut body = MirBuilder::new_function(
+            FuncId::new(0),
+            "f",
+            vec![(None, MirType::i64(), Span::DUMMY)],
+            MirType::i64(),
+            Span::DUMMY,
+        );
+        body.func_mut().is_cancellable = false;
+        if let Some(mark_use) = mark_use {
+            module.mark_use = mark_use;
+            module.marks = 8;
+            body.emit(StatementKind::Mark(7), Span::DUMMY);
+        }
+        body.assign(
+            LocalId::RETURN_PLACE,
+            Rvalue::Use(Operand::copy_local(LocalId::new(1))),
+            Span::DUMMY,
+        );
+        body.ret(Span::DUMMY);
+        module.add_function(body.finish());
+        dump_clif(&module).unwrap()
+    };
+    let plain = module(None);
+    let (told, counted) = (module(Some(MarkUse::Tell)), module(Some(MarkUse::Count)));
+    for name in [symbols::RT_TEST_REACHED, symbols::TEST_COUNTS] {
+        assert!(!plain.contains(name), "{plain}");
+    }
+    assert!(told.contains("brif"), "{told}");
+    // A load, an addition that skips zero, and a store. No call and no branch.
+    assert!(
+        counted.contains("ushr_imm") || counted.contains("ushr"),
+        "{counted}"
+    );
+    assert!(
+        !counted.contains("brif") && !counted.contains("call"),
+        "{counted}"
+    );
+    assert!(
+        !plain.contains("uload8") && !plain.contains("store"),
+        "{plain}"
+    );
 }

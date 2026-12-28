@@ -2,14 +2,20 @@
 //! The CLI, package builder and doctests select a product and build profile.
 //! All use the same lowering flags, entry-point convention and verified MIR.
 
+mod constants;
+
+use std::collections::BTreeSet;
+
 use finch_abi::SupportedTarget;
 use finch_codegen::{
     CodegenError, CodegenOptions, CompiledObject, EntryMode, OptLevel, compile_verified,
 };
-use finch_diagnostics::{Diagnostic, DiagnosticBag, SourceMap, Span, codes};
+use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, Span, codes};
 use finch_mir::{Borrow, LowerOptions, VerifiedModule, lower_marked_package};
 use finch_sema::{ImportGraph, SemaOutput};
 use finch_syntax::places::Marks;
+
+use crate::testing::fuzz::Constants;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Product {
@@ -112,7 +118,7 @@ impl Product {
         Self::Tests.lower_with(sema, target, release, &options, None)
     }
 
-    /// A test program that notes which `marks` it comes to.
+    /// A test program that notes which `marks` it comes to, or how often.
     pub fn lower_marked_tests(
         sema: SemaOutput,
         target: SupportedTarget,
@@ -175,6 +181,11 @@ impl LoweredProgram {
     pub(crate) fn into_test(mut self) -> Self {
         self.options.hash_seed = Some(self.build_seed);
         self
+    }
+
+    /// The texts and numbers that the code in `files` holds or compares with.
+    pub fn constants(&self, files: &BTreeSet<FileId>) -> Constants {
+        constants::constants(self.mir.as_module(), files)
     }
 
     /// Keep source locations in user binaries. Text dumps and doctests

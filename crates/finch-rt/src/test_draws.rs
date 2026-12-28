@@ -3,28 +3,32 @@
 //! draws by chance or repeats a list of choices.
 
 pub mod calls;
-mod dice;
 
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use finch_abi::draws::{
-    Choice, DEFAULT_SEED, FloatLimits, MOST_BYTES, MOST_CHOICES, Plan, Tries, simplest_int,
+    Choice, DEFAULT_SEED, FloatLimits, MOST_BYTES, MOST_CHOICES, Plan, Tries, dice::Dice,
+    list_to_bytes, simplest_int, size,
 };
 use finch_abi::symbols::TEST_DRAWS_ENV;
 use finch_abi::test_case::RecordKind;
 
 use crate::sync::bridge::{Clock as _, RuntimeClock};
 use crate::test_case::{self, Limit};
+use crate::test_counts::Counts;
 use crate::test_log::record_bytes;
-
-use dice::Dice;
+use crate::test_memory;
 
 /// Where the values of a try come from.
 enum Source {
     Dice(Dice),
     /// What is left of the list that this try repeats.
     List(VecDeque<Choice>),
+    /// The same, and where the other values come from.
+    Grown(VecDeque<Choice>, Dice),
+    /// The same for a list that has to fit.
+    Exact(VecDeque<Choice>),
 }
 
 impl Source {
@@ -53,8 +57,12 @@ impl Source {
 struct Try {
     source: Source,
     traces: bool,
+    /// Everything that it drew, if somebody could ask for it.
+    kept: Option<Vec<Choice>>,
     choices: usize,
     bytes: usize,
+    /// It draws something else than its exact list has.
+    is_unfit: bool,
     /// It has drawn too much, and gets only the simplest values from now on.
     is_full: bool,
     /// How many drawn values the report has now.
@@ -66,8 +74,10 @@ impl Try {
         Self {
             source,
             traces,
+            kept: None,
             choices: 0,
             bytes: 0,
+            is_unfit: false,
             is_full: false,
             shown: 0,
         }
@@ -80,29 +90,50 @@ impl Try {
         by_chance: impl FnOnce(&mut Dice) -> T,
         fits: impl FnOnce(Choice) -> Option<T>,
         simplest: T,
-        choice: impl FnOnce(&T) -> Choice,
+        choice: impl Fn(&T) -> Choice,
     ) -> T {
         let value = match &mut self.source {
-            _ if self.is_full => return simplest,
+            _ if self.is_full || self.is_unfit => return simplest,
             Source::Dice(dice) => by_chance(dice),
             Source::List(list) => Source::value(list).and_then(fits).unwrap_or(simplest),
+            Source::Grown(list, dice) => Source::value(list)
+                .and_then(fits)
+                .unwrap_or_else(|| by_chance(dice)),
+            Source::Exact(list) => match list.pop_front() {
+                None => simplest,
+                // The limits are a part of what the test asks for.
+                Some(next) => {
+                    match fits(next.clone()).filter(|value| is_same(&choice(value), &next)) {
+                        Some(value) => value,
+                        None => {
+                            self.note_unfit();
+                            return simplest;
+                        }
+                    }
+                }
+            },
         };
         self.note(choice(&value));
         value
     }
 
+    /// The next choice of an exact list is none of the test.
+    fn note_unfit(&mut self) {
+        self.is_unfit = true;
+        record_bytes(RecordKind::Unfit, &(self.choices as u64).to_le_bytes());
+    }
+
     fn note(&mut self, choice: Choice) {
         self.choices += 1;
-        self.bytes += match &choice {
-            Choice::Text { value, .. } => value.len(),
-            Choice::Bytes { value, .. } => value.len(),
-            _ => 0,
-        };
+        self.bytes += choice.bytes();
         self.is_full = self.choices > MOST_CHOICES || self.bytes > MOST_BYTES;
         if self.traces && !self.is_full {
             let mut bytes = Vec::new();
             choice.write(&mut bytes);
             record_bytes(RecordKind::Choice, &bytes);
+        }
+        if let Some(kept) = &mut self.kept {
+            kept.push(choice);
         }
     }
 
@@ -163,9 +194,20 @@ impl Try {
     /// Whether `list` gets one more item, when `left` more are allowed.
     fn more(&mut self, list: u64, left: u64) -> bool {
         let more = match &mut self.source {
-            _ if self.is_full => return false,
+            _ if self.is_full || self.is_unfit => return false,
             Source::Dice(dice) => dice.more(left),
             Source::List(choices) => Source::item(choices) && left > 0,
+            // After the list, chance decides.
+            Source::Grown(choices, dice) if choices.is_empty() => dice.more(left),
+            Source::Grown(choices, _) => Source::item(choices) && left > 0,
+            Source::Exact(choices) => match choices.pop_front() {
+                None | Some(Choice::End { .. }) => false,
+                Some(Choice::Item { .. }) if left > 0 => true,
+                Some(_) => {
+                    self.note_unfit();
+                    return false;
+                }
+            },
         };
         self.note(if more {
             Choice::Item { list }
@@ -173,6 +215,20 @@ impl Try {
             Choice::End { list }
         });
         more
+    }
+}
+
+/// Whether two choices are one. A NaN is the same as itself here.
+fn is_same(left: &Choice, right: &Choice) -> bool {
+    match (left, right) {
+        (
+            Choice::Float { limits, value },
+            Choice::Float {
+                limits: other_limits,
+                value: other,
+            },
+        ) => limits == other_limits && value.to_bits() == other.to_bits(),
+        _ => left == right,
     }
 }
 
@@ -185,44 +241,74 @@ struct Drawing {
     end: Option<u64>,
     is_reported: bool,
     current: Try,
+    counts: Option<Counts>,
 }
 
 const NS_PER_MS: u64 = 1_000_000;
 
 impl Drawing {
-    fn new(plan: Plan, now: u64, is_reported: bool) -> Self {
+    fn new(mut plan: Plan, now: u64, is_reported: bool) -> Self {
         let end = |left: u64| now.saturating_add(left.saturating_mul(NS_PER_MS));
         Self {
             end: plan.left_ms.map(end),
             is_reported,
             next: 0,
+            counts: plan
+                .counts
+                .take()
+                .map(|counting| Counts::new(counting, now)),
             current: Try::new(Source::List(VecDeque::new()), false),
             plan,
         }
     }
 
-    fn has_next(&self) -> bool {
+    fn has_next(&self, now: u64) -> bool {
         self.next < self.plan.tries.count()
+            && self.counts.as_ref().is_none_or(|counts| counts.go_on(now))
+    }
+
+    /// Look at a try that has ended.
+    fn end_try(&mut self, has_failed: bool) {
+        let current = &mut self.current;
+        if let Source::Exact(left) = &current.source
+            && !(has_failed || current.is_unfit || left.is_empty())
+        {
+            current.note_unfit();
+        }
+        // The runner makes a failure again and looks for the list there.
+        if let Some(counts) = &mut self.counts
+            && let Some(kept) = current.kept.take()
+            && !has_failed
+            && !current.is_full
+        {
+            counts.end_try(size(&kept), || list_to_bytes(&kept));
+        }
     }
 
     fn begin_try(&mut self, now: u64) -> Limit {
         let position = self.next;
         self.next += 1;
+        // Nobody asks for the same list again.
+        let take = |lists: &mut Vec<Vec<Choice>>| {
+            let position = usize::try_from(position).ok();
+            let list = position.and_then(|position| lists.get_mut(position));
+            list.map(std::mem::take).unwrap_or_default().into()
+        };
         let source = match &mut self.plan.tries {
             Tries::Seeded { seed, first, .. } => {
                 Source::Dice(Dice::new(*seed, first.wrapping_add(position)))
             }
-            // Nobody asks for the same list again.
-            Tries::Lists(lists) => Source::List(
-                usize::try_from(position)
-                    .ok()
-                    .and_then(|position| lists.get_mut(position))
-                    .map(std::mem::take)
-                    .unwrap_or_default()
-                    .into(),
-            ),
+            Tries::Lists(lists) => Source::List(take(lists)),
+            Tries::Grown { seed, first, lists } => {
+                Source::Grown(take(lists), Dice::new(*seed, first.wrapping_add(position)))
+            }
+            Tries::Exact(list) => Source::Exact(std::mem::take(list).into()),
         };
         self.current = Try::new(source, self.plan.traces);
+        if let Some(counts) = &self.counts {
+            self.current.kept = Some(Vec::new());
+            counts.begin_try();
+        }
         record_bytes(RecordKind::Try, &position.to_le_bytes());
         let ms = self.plan.limit_ms;
         Limit {
@@ -265,6 +351,8 @@ pub(crate) fn begin_try(tries: u64, limit_ms: u64) -> (Limit, bool) {
             limit_ms,
             left_ms: Some(limit_ms),
             traces: false,
+            memory: None,
+            counts: None,
             tries: Tries::Seeded {
                 seed: DEFAULT_SEED,
                 first: 1,
@@ -274,6 +362,9 @@ pub(crate) fn begin_try(tries: u64, limit_ms: u64) -> (Limit, bool) {
         let is_reported = is_alone || plan.traces;
         Drawing::new(plan, now, is_reported)
     });
+    if let Some(bytes) = drawing.plan.memory {
+        test_memory::limit_try(bytes, drawing.next > 0);
+    }
     (drawing.begin_try(now), drawing.is_reported)
 }
 
@@ -281,7 +372,14 @@ pub(crate) fn begin_try(tries: u64, limit_ms: u64) -> (Limit, bool) {
 /// case can begin.
 pub(crate) fn goes_on(has_failed: bool) -> bool {
     let mut drawing = drawing();
-    let goes_on = !has_failed && drawing.as_ref().is_some_and(Drawing::has_next);
+    if let Some(drawing) = drawing.as_mut() {
+        drawing.end_try(has_failed);
+    }
+    let now = RuntimeClock.now_ns();
+    let goes_on = !has_failed
+        && drawing
+            .as_ref()
+            .is_some_and(|drawing| drawing.has_next(now));
     if !goes_on {
         *drawing = None;
     }
@@ -314,10 +412,14 @@ fn draw<T>(value: impl FnOnce(&mut Try) -> T) -> T {
             "finch runtime trap: only the test that takes a `testing.Draw` can use it",
         );
     };
-    let was_full = current.is_full;
+    let [was_full, was_unfit] = [current.is_full, current.is_unfit];
     let value = value(current);
     let is_new = current.is_full && !was_full;
+    let ends = current.is_unfit && !was_unfit;
     drop(drawing);
+    if ends {
+        test_case::end_unfit();
+    }
     if is_new {
         test_case::end_with_failure(&format!(
             "one try drew more than {MOST_CHOICES} values or {} MiB of text and bytes. Draw a seed for \
@@ -397,6 +499,8 @@ mod tests {
             limit_ms: 10,
             left_ms,
             traces: false,
+            memory: None,
+            counts: None,
             tries: Tries::Seeded {
                 seed: 1,
                 first: 1,
@@ -406,7 +510,7 @@ mod tests {
         let mut together = Drawing::new(plan(Some(10)), 100, true);
         assert_eq!(together.begin_try(100).ns, 10 * NS_PER_MS);
         assert_eq!(together.begin_try(4 * NS_PER_MS + 100).ns, 6 * NS_PER_MS);
-        assert!(!together.has_next());
+        assert!(!together.has_next(100));
         assert_eq!(together.begin_try(u64::MAX).ns, 1);
         let mut each = Drawing::new(plan(None), 100, true);
         each.begin_try(100);

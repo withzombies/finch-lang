@@ -3,6 +3,7 @@
 
 use finch_abi::TypeFlags;
 use finch_diagnostics::Span;
+use finch_syntax::places::MarkUse;
 
 use crate::ir::func::{LocalDecl, MirFunction};
 use crate::ir::layout::{
@@ -115,6 +116,7 @@ pub struct MirModule {
     pub declared: DeclaredFunctions,
     /// How many places can have a [`StatementKind::Mark`](crate::ir::StatementKind::Mark).
     pub marks: u32,
+    pub mark_use: MarkUse,
     /// The handle of a task scope, once a function names one.
     pub scope_handle: Option<OpaqueId>,
 }

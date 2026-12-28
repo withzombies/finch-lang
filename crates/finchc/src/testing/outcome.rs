@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 use std::process::ExitStatus;
 
 use finch_abi::changes::{ChangeNote, Used, read_change_record, read_used_record};
-use finch_abi::draws::Choice;
+use finch_abi::counts::read_new_record;
+use finch_abi::draws::{Choice, list_from_bytes};
 use finch_abi::test_case::{RecordKind, read_reached_record, split_record};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +36,18 @@ pub(super) struct Tried {
     /// The same for the report.
     pub drawn: Vec<String>,
     pub met: Met,
+    /// Tries that reached something new, in their order.
+    pub new: Vec<New>,
+    /// The first choice of a saved failure that the test did not want.
+    pub unfit: Option<usize>,
+}
+
+/// A try that reached something new.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct New {
+    /// The numbers of all places that it came to, and the class of each count.
+    pub reached: Vec<(u32, u8)>,
+    pub list: Vec<Choice>,
 }
 
 /// What a test met of the changes in its program while none was in use.
@@ -56,10 +69,17 @@ impl Tried {
     }
 
     /// Add tries that came before these. Their last one is the first one here.
-    pub(super) fn after(&mut self, earlier: Self) {
+    pub(super) fn after(&mut self, mut earlier: Self) {
+        earlier.new.append(&mut self.new);
+        self.new = earlier.new;
         self.last += earlier.last;
         self.left_out += earlier.left_out;
         self.why = self.why.take().or(earlier.why);
+    }
+
+    /// Whether the test left out the last try.
+    pub(super) fn is_left_out(&self) -> bool {
+        self.is_last_left_out
     }
 
     fn begin(&mut self, position: usize) {
@@ -191,6 +211,15 @@ impl Records {
                 RecordKind::LeftOut => {
                     tried.is_last_left_out = true;
                     tried.why = Some(reason());
+                }
+                RecordKind::New => {
+                    let (reached, list) = read_new_record(text)?;
+                    let list = list_from_bytes(list)?;
+                    tried.new.push(New { reached, list });
+                }
+                RecordKind::Unfit => {
+                    let position = u64::from_le_bytes(text.try_into().ok()?);
+                    tried.unfit = usize::try_from(position).ok();
                 }
                 RecordKind::Choice => tried.choices.push(Choice::read(text)?),
                 RecordKind::Drawn => tried.show(text)?,

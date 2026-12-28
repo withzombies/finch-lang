@@ -14,7 +14,7 @@ use finch_diagnostics::lines::FileLines;
 use finch_diagnostics::{DiagnosticBag, SourceMap};
 use finch_sema::target_env_for;
 use finch_syntax::parse_with_target;
-use finch_syntax::places::{self, FilePlaces, Place, PlaceKind};
+use finch_syntax::places::{self, FilePlaces, MarkUse, Place, PlaceKind};
 use finchc::DriverError;
 use finchc::live::ScopedDir;
 use finchc::testing::Tally;
@@ -143,7 +143,7 @@ impl PackageCoverage {
             let mut ignored = DiagnosticBag::new();
             let target = target_env_for(ws.target);
             let ast = parse_with_target(file, &source, target, &mut ignored);
-            if let Some((places, _)) = places::find(&sources, &ast) {
+            if let Some((places, _)) = places::find(&sources, &ast, MarkUse::Tell) {
                 self.hold(&[places]);
             }
         }

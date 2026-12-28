@@ -42,6 +42,8 @@ pub(crate) enum Extra<'a> {
     Mutants(&'a Mutants),
     /// A mark at each place, for `finch test --coverage`.
     Marks,
+    /// A counter at each place, also in the library, for `finch fuzz`.
+    Counters,
 }
 
 impl Extra<'_> {
@@ -51,6 +53,7 @@ impl Extra<'_> {
             Self::Nothing => "",
             Self::Mutants(_) => "--mutants",
             Self::Marks => "--coverage",
+            Self::Counters => "--fuzz",
         }
     }
 }
@@ -122,6 +125,7 @@ pub(crate) fn compute(
             match suite.extra {
                 Extra::Nothing => {}
                 Extra::Marks => hash.update_str("marks"),
+                Extra::Counters => hash.update_str("counters"),
                 Extra::Mutants(mutants) => {
                     hash.update_str("mutants");
                     hash.update_u64(mutants.selection.iter().count() as u64);

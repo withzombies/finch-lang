@@ -153,6 +153,12 @@ pub struct LoadedModule {
 }
 
 impl LoadedModule {
+    /// The files that are not for its tests as a whole.
+    fn code(&self) -> impl Iterator<Item = &SourceFile> {
+        let is_test = |file: &&SourceFile| self.test_files.contains(&file.span.file);
+        self.files.iter().filter(move |file| !is_test(file))
+    }
+
     /// A module without files or imports. It trusts no toolchain source.
     fn new(id: ModuleId, package_id: PackageId, package_name: String, name: String) -> Self {
         Self {
@@ -244,10 +250,19 @@ impl LoadedPackage {
             .modules
             .values()
             .filter(move |module| module.package_name == package && module.packed_files.is_none());
-        modules.flat_map(|module| {
-            let is_test = |file: &&SourceFile| module.test_files.contains(&file.span.file);
-            module.files.iter().filter(move |file| !is_test(file))
-        })
+        modules.flat_map(LoadedModule::code)
+    }
+
+    /// The files whose places `finch fuzz` counts: those of `package`, also of its
+    /// tests, and those of the library modules under it. The module `testing` is
+    /// left out, because it makes the values and does not look at them.
+    pub fn counted_files(&self, package: &str) -> impl Iterator<Item = &SourceFile> {
+        let counted = self.modules.values().filter(move |module| {
+            let is_library = module.package_id == PackageId::STD && module.name != "testing";
+            let is_own = module.package_name == package;
+            module.packed_files.is_none() && (is_own || is_library)
+        });
+        counted.flat_map(|module| &module.files)
     }
 }
 

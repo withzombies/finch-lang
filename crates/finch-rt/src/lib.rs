@@ -24,6 +24,7 @@ pub mod stream;
 pub mod sync;
 pub mod test_case;
 pub mod test_changes;
+pub mod test_counts;
 pub mod test_draws;
 pub mod test_log;
 pub mod test_memory;

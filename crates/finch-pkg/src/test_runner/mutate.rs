@@ -8,7 +8,7 @@ mod report;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use finch_mutate::{Change, ChangePlace, Dropped, Selection};
@@ -16,14 +16,12 @@ use finchc::DriverError;
 use finchc::live::ScopedDir;
 use finchc::testing::changes::{ChangedProgram, Check, Fate, Progress, Unready, notice};
 
+use super::project::{Named, Project};
 use super::suites::{BuiltSuite, Suites};
 use super::text::{Paths, count};
 use super::{TestRunOptions, changed_lines, find_suites};
 use crate::linker::fingerprint::{Extra, Mutants};
 use crate::linker::{BuildConfig, BuildError};
-use crate::manifest::MANIFEST_FILE_NAME;
-use crate::sources::SourceAccess;
-use crate::workspace::Workspace;
 use args::MutateArgs;
 
 /// What `finch mutate` found.
@@ -33,15 +31,6 @@ pub struct Outcome {
     pub changes: Vec<(Change, Fate)>,
     /// Tests that fail without a change. Then there are no changes.
     pub unready: Vec<Unready>,
-}
-
-/// The project that the arguments name, and the part of it that changes.
-struct Project {
-    ws: Workspace,
-    packages: Vec<String>,
-    within: Option<PathBuf>,
-    /// Holds what is built for a folder without a manifest.
-    _output: Option<ScopedDir>,
 }
 
 /// Run the command. The result says whether it is a success.
@@ -81,52 +70,15 @@ pub fn check_every_pair(
 }
 
 fn project(args: &MutateArgs, cwd: &Path) -> Result<Project, BuildError> {
-    let target = args.target.as_deref();
-    let access = if args.offline {
-        SourceAccess::Offline
-    } else {
-        SourceAccess::Download
+    let named = Named {
+        path: args.path.as_deref(),
+        manifest: args.manifest_path.as_deref(),
+        package: args.package.as_deref(),
+        workspace: args.workspace,
+        target: args.target.as_deref(),
+        offline: args.offline,
     };
-    let mut manifest = args.manifest_path.clone();
-    let mut within = None;
-    if let Some(path) = &args.path {
-        let path = cwd.join(path);
-        let path = path
-            .canonicalize()
-            .map_err(DriverError::io("open", &path))?;
-        let is_manifest = path.ends_with(MANIFEST_FILE_NAME);
-        if is_manifest || path.join(MANIFEST_FILE_NAME).is_file() {
-            manifest = Some(path);
-        } else if let Some(package) = package_of(&path) {
-            manifest = Some(package);
-            within = Some(path);
-        } else {
-            let output = ScopedDir::create()?;
-            let ws = Workspace::of_folder(&path, output.path(), target)?;
-            return Ok(Project {
-                packages: ws.members.clone(),
-                ws,
-                within: None,
-                _output: Some(output),
-            });
-        }
-    }
-    let ws = Workspace::discover(cwd, manifest.as_deref(), target, access)?;
-    let packages = ws.select_packages(args.package.as_deref(), args.workspace)?;
-    Ok(Project {
-        ws: ws.with_dev_dependencies(&packages)?,
-        packages,
-        within,
-        _output: None,
-    })
-}
-
-/// The manifest of the package that has `path` in its `src`.
-fn package_of(path: &Path) -> Option<PathBuf> {
-    let mut folders = path.ancestors();
-    let package = folders.find(|folder| folder.join(MANIFEST_FILE_NAME).is_file())?;
-    let is_source = path.starts_with(package.join("src"));
-    is_source.then(|| package.join(MANIFEST_FILE_NAME))
+    Project::find(&named, cwd)
 }
 
 fn suites_wanted(args: &MutateArgs) -> TestRunOptions {

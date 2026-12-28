@@ -424,6 +424,15 @@ impl Sequence {
     }
 }
 
+/// The choices of each item, for each list that has some.
+pub(super) fn items(list: &[Choice]) -> Vec<Vec<Range<usize>>> {
+    let items = |sequence| match sequence {
+        Sequence::Items(items) => Some(items),
+        Sequence::Elements { .. } => None,
+    };
+    sequences(list).into_iter().filter_map(items).collect()
+}
+
 /// Everything in `list` that can lose elements, from the front.
 fn sequences(list: &[Choice]) -> Vec<Sequence> {
     let mut found = Vec::new();

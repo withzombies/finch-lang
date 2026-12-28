@@ -29,6 +29,7 @@ pub use builder::{
 pub use captured::TaskCaptures;
 pub use finch_abi::CallStatus;
 pub use finch_diagnostics::Span;
+pub use finch_syntax::places::MarkUse;
 pub use ir::{
     AggregateKind, BasicBlock, BinaryOp, BlockId, ClassDef, ClassId, ClassKind, ClosureEntry,
     EnumDef, EnumId, EnumShape, EnumVariantDef, ExitActionId, ExitActionMeta, FieldDef, FuncId,

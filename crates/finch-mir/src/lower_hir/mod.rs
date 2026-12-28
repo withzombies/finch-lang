@@ -380,6 +380,7 @@ pub fn lower_marked_package(
 ) -> Result<VerifiedModule, DiagnosticBag> {
     let mut ctx = LowerCtx::new(package, *options);
     ctx.module.marks = marks.map_or(0, Marks::count);
+    ctx.module.mark_use = marks.map(|marks| marks.mark_use).unwrap_or_default();
     ctx.marks = marks;
 
     // 1. Enqueue roots (main or @Test harness) and all reachable functions/methods/witnesses.

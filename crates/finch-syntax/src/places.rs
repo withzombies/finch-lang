@@ -139,9 +139,20 @@ pub struct FilePlaces {
     pub places: Vec<Place>,
 }
 
+/// What a mark does when a test comes to its place.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MarkUse {
+    /// Tell the runner the first time, for `finch test --coverage`.
+    #[default]
+    Tell,
+    /// Count each time, for `finch fuzz`.
+    Count,
+}
+
 /// Which mark of a program stands at an anchor.
 #[derive(Debug, Clone, Default)]
 pub struct Marks {
+    pub mark_use: MarkUse,
     numbers: HashMap<Anchor, u32>,
     count: u32,
 }
@@ -184,12 +195,18 @@ impl Allowed for Untested {
 }
 
 /// Find the places of `ast`, and where the program can mark each one by its
-/// position in the list. Several anchors can stand for one place.
-pub fn find(sources: &SourceMap, ast: &SourceFile) -> Option<(FilePlaces, Vec<(Anchor, u32)>)> {
+/// position in the list. Several anchors can stand for one place. The code of a
+/// test has places only to [`MarkUse::Count`]: which way a test goes says something
+/// about its values, and nobody asks whether a test reaches itself.
+pub fn find(
+    sources: &SourceMap,
+    ast: &SourceFile,
+    mark_use: MarkUse,
+) -> Option<(FilePlaces, Vec<(Anchor, u32)>)> {
     let source = sources.get(ast.file)?;
     let allowed = AllowMap::<Untested>::build(sources, &BTreeMap::from([(ast.file, ast)]));
     let is_allowed = |span| allowed.is_allowed(sources, span, Untested);
-    let (places, anchors) = walk::walk(source, ast, &is_allowed);
+    let (places, anchors) = walk::walk(source, ast, &is_allowed, mark_use);
     let path = PathBuf::from(source.name());
     Some((FilePlaces { path, places }, anchors))
 }

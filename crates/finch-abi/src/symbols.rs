@@ -151,6 +151,9 @@ pub const TEST_CASE_INDEX_ENV: &str = "FINCH_INTERNAL_TEST_CASE_INDEX";
 /// The file with the [`crate::draws::Plan`] of a test that draws values. Without
 /// it the program makes all tries with the usual seed.
 pub const TEST_DRAWS_ENV: &str = "FINCH_INTERNAL_TEST_DRAWS";
+/// Present if the tasks of a test program run on one thread. Several would lose
+/// counts of [`TEST_COUNTS`].
+pub const TEST_ONE_WORKER_ENV: &str = "FINCH_INTERNAL_TEST_ONE_WORKER";
 /// What a program with changes does about them, as a [`crate::changes::ChangeRun`].
 pub const TEST_CHANGE_ENV: &str = "FINCH_INTERNAL_TEST_CHANGE";
 
@@ -172,6 +175,10 @@ pub fn takes_argument(name: &str, index: usize) -> bool {
 /// The runtime descriptor of a string, which the text literals of a program
 /// name in their header.
 pub const STRING_DESCRIPTOR: &str = "rt_string_type_desc";
+
+/// The runtime's [`COUNTERS`](crate::counts::COUNTERS) bytes, which only a program
+/// for `finch fuzz` changes.
+pub const TEST_COUNTS: &str = "rt_test_counts";
 
 /// Does this call edit or release the collection or string in argument 0?
 pub fn consumes_first_argument(name: &str) -> bool {

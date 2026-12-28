@@ -2,6 +2,10 @@
 //! of it. The values that one try draws are a list of choices. This list is the
 //! test case: a try that gets the same list draws the same values.
 
+use crate::counts::Known;
+
+pub mod dice;
+
 /// One drawn value with its limits.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Choice {
@@ -85,7 +89,20 @@ pub struct Plan {
     /// Record every choice before the test gets its value, and prepare for a
     /// report. Other tries only have to tell whether they fail.
     pub traces: bool,
+    /// The most bytes that a try may take, besides what the test itself allows.
+    pub memory: Option<u64>,
+    /// Count how often each try comes to each place, and tell what is new.
+    pub counts: Option<Counting>,
     pub tries: Tries,
+}
+
+/// What `finch fuzz` asks of a program that counts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Counting {
+    /// What earlier tries reached, for each place.
+    pub known: Vec<Known>,
+    /// Begin no other try after this time.
+    pub time_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -94,13 +111,26 @@ pub enum Tries {
     Seeded { seed: u64, first: u64, count: u64 },
     /// Repeat these lists. A value that no longer fits becomes the simplest.
     Lists(Vec<Vec<Choice>>),
+    /// Repeat these lists as far as they go. A value that does not fit and all that
+    /// come after the list are drawn by chance, as in the try with the number
+    /// `first` and those after it. An empty list is a try by chance.
+    Grown {
+        seed: u64,
+        first: u64,
+        lists: Vec<Vec<Choice>>,
+    },
+    /// Repeat one list from a file. The try ends where the test asks for something
+    /// else. After the end of the list, it draws the simplest values: when the list
+    /// was written, the test had failed there.
+    Exact(Vec<Choice>),
 }
 
 impl Tries {
     pub fn count(&self) -> u64 {
         match self {
             Self::Seeded { count, .. } => *count,
-            Self::Lists(lists) => lists.len() as u64,
+            Self::Lists(lists) | Self::Grown { lists, .. } => lists.len() as u64,
+            Self::Exact(_) => 1,
         }
     }
 
@@ -114,6 +144,12 @@ impl Tries {
             Self::Lists(lists) => {
                 lists.drain(..done.min(lists.len()));
             }
+            Self::Grown { first, lists, .. } => {
+                *first = first.saturating_add(done as u64);
+                lists.drain(..done.min(lists.len()));
+            }
+            // Nothing comes before the only try.
+            Self::Exact(_) => {}
         }
     }
 }
@@ -128,6 +164,8 @@ mod wire {
     pub const END: u8 = 7;
     pub const SEEDED: u8 = 1;
     pub const LISTS: u8 = 2;
+    pub const GROWN: u8 = 3;
+    pub const EXACT: u8 = 4;
 }
 
 /// Reads little-endian numbers from the front.
@@ -198,6 +236,57 @@ impl<'a> Reader<'a> {
     }
 }
 
+impl Reader<'_> {
+    fn list(&mut self) -> Option<Vec<Choice>> {
+        (0..self.number()?).map(|_| self.choice()).collect()
+    }
+
+    fn lists(&mut self) -> Option<Vec<Vec<Choice>>> {
+        (0..self.number()?).map(|_| self.list()).collect()
+    }
+
+    /// A number that can be missing.
+    fn some(&mut self) -> Option<Option<u64>> {
+        let is_some = self.byte()? != 0;
+        self.number().map(|number| is_some.then_some(number))
+    }
+
+    fn counting(&mut self) -> Option<Counting> {
+        Some(Counting {
+            time_ms: self.some()?,
+            known: (0..self.number()?)
+                .map(|_| {
+                    let classes = self.byte()?;
+                    let (shortest, rest) = self.0.split_first_chunk::<4>()?;
+                    self.0 = rest;
+                    Some(Known {
+                        classes,
+                        shortest: u32::from_le_bytes(*shortest),
+                    })
+                })
+                .collect::<Option<_>>()?,
+        })
+    }
+}
+
+fn put_list(out: &mut Vec<u8>, list: &[Choice]) {
+    out.extend((list.len() as u64).to_le_bytes());
+    for choice in list {
+        choice.write(out);
+    }
+}
+
+fn put_lists(out: &mut Vec<u8>, lists: &[Vec<Choice>]) {
+    out.extend((lists.len() as u64).to_le_bytes());
+    for list in lists {
+        put_list(out, list);
+    }
+}
+
+fn put_some(out: &mut Vec<u8>, number: Option<u64>) {
+    put_numbers(out, u8::from(number.is_some()), &[number.unwrap_or(0)]);
+}
+
 fn put_numbers(out: &mut Vec<u8>, kind: u8, numbers: &[u64]) {
     out.push(kind);
     for number in numbers {
@@ -242,21 +331,34 @@ impl Choice {
 
 impl Plan {
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = vec![u8::from(self.left_ms.is_some()), u8::from(self.traces)];
+        let mut out = vec![u8::from(self.traces)];
         out.extend(self.limit_ms.to_le_bytes());
-        out.extend(self.left_ms.unwrap_or(0).to_le_bytes());
+        put_some(&mut out, self.left_ms);
+        put_some(&mut out, self.memory);
+        out.push(u8::from(self.counts.is_some()));
+        if let Some(counts) = &self.counts {
+            put_some(&mut out, counts.time_ms);
+            out.extend((counts.known.len() as u64).to_le_bytes());
+            for known in &counts.known {
+                out.push(known.classes);
+                out.extend(known.shortest.to_le_bytes());
+            }
+        }
         match &self.tries {
             Tries::Seeded { seed, first, count } => {
                 put_numbers(&mut out, wire::SEEDED, &[*seed, *first, *count]);
             }
             Tries::Lists(lists) => {
-                put_numbers(&mut out, wire::LISTS, &[lists.len() as u64]);
-                for list in lists {
-                    out.extend((list.len() as u64).to_le_bytes());
-                    for choice in list {
-                        choice.write(&mut out);
-                    }
-                }
+                out.push(wire::LISTS);
+                put_lists(&mut out, lists);
+            }
+            Tries::Grown { seed, first, lists } => {
+                put_numbers(&mut out, wire::GROWN, &[*seed, *first]);
+                put_lists(&mut out, lists);
+            }
+            Tries::Exact(list) => {
+                out.push(wire::EXACT);
+                put_list(&mut out, list);
             }
         }
         out
@@ -265,35 +367,67 @@ impl Plan {
     /// `None` if `bytes` is damaged.
     pub fn read(bytes: &[u8]) -> Option<Self> {
         let mut reader = Reader(bytes);
-        let [has_left, traces] = [reader.byte()? != 0, reader.byte()? != 0];
+        let traces = reader.byte()? != 0;
         let limit_ms = reader.number()?;
-        let left_ms = Some(reader.number()?).filter(|_| has_left);
+        let [left_ms, memory] = [reader.some()?, reader.some()?];
+        let counts = match reader.byte()? {
+            0 => None,
+            _ => Some(reader.counting()?),
+        };
         let tries = match reader.byte()? {
             wire::SEEDED => Tries::Seeded {
                 seed: reader.number()?,
                 first: reader.number()?,
                 count: reader.number()?,
             },
-            wire::LISTS => {
-                let mut lists = Vec::new();
-                for _ in 0..reader.number()? {
-                    let mut list = Vec::new();
-                    for _ in 0..reader.number()? {
-                        list.push(reader.choice()?);
-                    }
-                    lists.push(list);
-                }
-                Tries::Lists(lists)
-            }
+            wire::LISTS => Tries::Lists(reader.lists()?),
+            wire::GROWN => Tries::Grown {
+                seed: reader.number()?,
+                first: reader.number()?,
+                lists: reader.lists()?,
+            },
+            wire::EXACT => Tries::Exact(reader.list()?),
             _ => return None,
         };
         reader.0.is_empty().then_some(Self {
             limit_ms,
             left_ms,
             traces,
+            memory,
+            counts,
             tries,
         })
     }
+}
+
+impl Choice {
+    /// The bytes of a text or of bytes.
+    pub fn bytes(&self) -> usize {
+        match self {
+            Self::Text { value, .. } => value.len(),
+            Self::Bytes { value, .. } => value.len(),
+            _ => 0,
+        }
+    }
+}
+
+/// How long a list is: its choices, and the bytes in them.
+pub fn size(list: &[Choice]) -> u32 {
+    let bytes: usize = list.iter().map(Choice::bytes).sum();
+    u32::try_from(list.len() + bytes).unwrap_or(u32::MAX)
+}
+
+/// Several choices, one after the other.
+pub fn list_to_bytes(list: &[Choice]) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_list(&mut out, list);
+    out
+}
+
+/// `None` if `bytes` is damaged.
+pub fn list_from_bytes(bytes: &[u8]) -> Option<Vec<Choice>> {
+    let mut reader = Reader(bytes);
+    reader.list().filter(|_| reader.0.is_empty())
 }
 
 #[cfg(test)]
@@ -331,6 +465,12 @@ mod tests {
             Choice::End { list: 3 },
         ];
         let plans = [
+            Tries::Exact(list.clone()),
+            Tries::Grown {
+                seed: 3,
+                first: 9,
+                lists: vec![Vec::new(), list.clone()],
+            },
             Tries::Lists(vec![list, Vec::new()]),
             Tries::Seeded {
                 seed: u64::MAX,
@@ -343,6 +483,17 @@ mod tests {
                 limit_ms: 60_000,
                 left_ms: Some(20),
                 traces: false,
+                memory: Some(1 << 29),
+                counts: Some(Counting {
+                    known: vec![
+                        Known::default(),
+                        Known {
+                            classes: 0x81,
+                            shortest: 7,
+                        },
+                    ],
+                    time_ms: Some(1000),
+                }),
                 tries,
             };
             let mut bytes = plan.to_bytes();

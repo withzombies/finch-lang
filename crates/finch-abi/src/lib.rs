@@ -20,6 +20,7 @@ pub mod builtins;
 pub mod changes;
 pub mod child;
 pub mod collections;
+pub mod counts;
 pub mod descriptor;
 pub mod draws;
 pub mod fnv;
