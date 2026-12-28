@@ -58,6 +58,9 @@ func aReplyPassesOverOtherRecords() {
     let loud = "05 4249524453 c012 0001 0001 0000001e 0004 c0000207"
     #expect(replyWith("8180 0001 0001 0000 0000", loud).map { found in found.records.map { record in record.name } } == .ok(["BIRDS.test."]))
     #expect(replyWith("8180 0001 0000 0000 0000", "") == .ok(DnsAnswer(records: [])))
+    // A text that a server adds is not an address, and an address of the zone is not an answer.
+    #expect(replyWith("8180 0001 0002 0000 0000", "c00c 0010 0001 0000001e 0002 0161" + birdRecord) == birdFound())
+    #expect(replyWith("8180 0001 0000 0001 0000", birdRecord) == .ok(DnsAnswer(records: [])))
     // Another class among the answers.
     #expect(replyWith("8180 0001 0001 0000 0000", "c00c 0001 0003 0000001e 0004 c0000207") == .err(.protocolError))
     // 256 records are enough for every zone that answers in one packet.
@@ -223,4 +226,31 @@ func everyFailureHasItsText() {
     #expect([RecordType.a, .aaaa, .ptr, .cname, .mx, .srv, .txt].map { kind in f"{kind} {kind.number()}" } == ["A 1", "AAAA 28", "PTR 12", "CNAME 5", "MX 15", "SRV 33", "TXT 16"])
     #expect([IOError.closed, .limitExceeded, .other("x")].map(transportError) == [.protocolError, .protocolError, .transport("x")])
     #expect(httpsFailure(.protocolError("x")) == .protocolError)
+}
+
+/// A web server that answers with something else has not answered.
+// https://www.rfc-editor.org/rfc/rfc8484#section-4.2.1
+@Test
+func aReplyOverHttpsSaysThatItIsDns() {
+    let answer = { (status: Int, types: [String]) -> Result<DnsAnswer, ResolveError> in
+        let mock = http.MockHttpTransport.create()
+        var reply = http.Response.bytes(status, birdAnswer(), contentType: "x")
+        reply = reply.copy(headers: http.Headers.empty())
+        for media in types { reply = reply.copy(headers: reply.headers.append("Content-Type", media)) }
+        mock.always(.post, "/", .respond(reply))
+        return (DnsClient.https("https://dns.example/", using: mock)?).query("birds.test", type: .a, timeout: time.Duration.seconds(2))
+    }
+    for good in ["application/dns-message", "Application/DNS-message ; a=b"] { #expect(answer(200, [good]) == birdFound()) }
+    let none: [String] = []
+    for wrong in [none, [""], ["text/html"], ["application/dns-messages"], ["application/dns-json"], ["application/dns-message", "application/dns-message"]] {
+        #expect(answer(200, wrong) == .err(.protocolError))
+    }
+    #expect(answer(299, ["application/dns-message"]) == birdFound())
+    for status in [199, 300, 404] { #expect(answer(status, ["application/dns-message"]) == .err(.httpStatus(status))) }
+}
+
+@Test
+func aNameMayHaveCapitalsAndHyphens() {
+    #expect(question("A-b.Zz09", .a, 0).map { query in query.owner } == .ok("a-b.zz09."))
+    for name in ["a@b", "a[b", "a`b", "a{b", "a/b", "a:b", "a,b", "a\0b"] { #expect(question(name, .a, 0) .map { _ in () } == .err(.invalidHost(name))) }
 }

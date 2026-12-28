@@ -228,7 +228,7 @@ func aResetIsNoEnd() {
 /// The answers of the runtime are read with every length checked.
 @Test
 func aCutAnswerOfTheRuntimeIsAnError() {
-    let long: [UInt8] = [0, 0, 0, 2, 8, 9]
+    let long: [UInt8] = [0, 0, 0, 2, 8, 9, 7]
     #expect(tlsReadLenU32Bytes(long, 0) == .ok(([8, 9], 6)) && tlsReadLenU16Bytes(long, 2) == .ok(([8, 9], 6)))
     #expect(tlsReadLenU32Bytes(long.prefix(3), 0) == .err(.protocolError("truncated u32 in TLS wire response")))
     #expect(tlsReadLenU32Bytes(long.prefix(5), 0) == .err(.protocolError("truncated length-prefixed slice in TLS wire response")))
