@@ -119,7 +119,9 @@ func removeDotSegments(_ path: String, resolving: Bool) -> String {
     if path.hasSuffix("/.") || path.hasSuffix("/..") {
         stack = stack.appending("")
     }
-    return stack.join("/")
+    let result = stack.join("/")
+    // In "a/..//b" an empty segment comes first now. It must not turn into a root.
+    return if !resolving && !rooted && result.hasPrefix("/") { "./" + result } else { result }
 }
 
 func pathSegments(_ path: String) -> [String] {

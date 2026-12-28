@@ -241,3 +241,50 @@ func relativeLinksLeadToTheTarget(_ draw: testing.Draw) {
 func theDirectoryOfAPageIsWhereItsPathStops() {
     #expect(relativePath(from: "/a/b/..", to: "/a/c") == "../c")
 }
+
+@Test
+func aHostThatOthersReadDifferentlyIsRefused() {
+    let authorities = ["a@b@c", "good.test\\@evil.test", "good.test\\.evil.test", "a b", "a@b@[::1]", "u@a<b", "a\tb", "a|b:80", "u@[::1\\]"]
+    for authority in authorities {
+        #expect(parse(f"http://{authority}/x") == .err(.invalidAuthority(authority)))
+        #expect(parseReference("//" + authority) == .err(.invalidAuthority(authority)))
+    }
+}
+
+@Test
+func aHostKeepsWhatTheStandardAllows() {
+    let hosts = ["a-b.c_d~e", "x%20y", "a!$&'()*+,;=b", "bücher.example", "[fe80::1%25en0]", "[v1.a:b]"]
+    for host in hosts {
+        #expect(#require(parse(f"http://user@{host}:80/")).host == host)
+    }
+    // Text before the `@` may hold more than the standard says, as passwords do.
+    #expect(#require(parse("postgres://u:p^s|w@db/x")).userinfo == .some("u:p^s|w"))
+}
+
+@Test
+func aSchemeHasLettersDigitsAndThreeSigns() {
+    #expect(#require(parse("git+ssh://host/a")).scheme == "git+ssh")
+    #expect(#require(parse("H2.x-1:a")).scheme == "h2.x-1")
+    for scheme in ["", "1a", "+a", "a_b", "a%b"] {
+        #expect(parse(scheme + ":b") == .err(.invalidScheme(scheme)))
+    }
+}
+
+@Test
+func aRelativePathStaysRelative() {
+    for (path, expected) in [("a/..//b", ".//b"), (".//b", ".//b"), ("a/../..//b", "..//b"), ("a/..", ""), ("a/../b", "b"), ("/a/..//b", "//b")] {
+        #expect(normalizePath(path) == expected)
+    }
+    // Both forms lead to the same place from any page.
+    let page = #require(parse("http://x/d/page"))
+    #expect(page.resolve(normalizePath("a/..//b")) == page.resolve("a/..//b"))
+}
+
+@Test
+func aPathIsNeverWrittenAsAHost() {
+    let page = #require(#require(parse("tag:/a/b")).resolve("/a/..//evil/x"))
+    #expect(page.path == "//evil/x")
+    #expect(page.toString() == "tag:/.//evil/x")
+    let again = #require(parse(page.toString()))
+    #expect(again.host == "" && normalizePath(again.path) == page.path)
+}

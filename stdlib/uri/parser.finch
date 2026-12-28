@@ -121,6 +121,12 @@ func parseAuthority(_ raw: String, scheme: String) -> Result<ParsedAuthority, Ur
         userinfo = .some(user)
         hostPort = after
     }
+    // A browser ends the host at a backslash, and at the last `@` of several.
+    // Refuse both, so that no other program goes to another host than we name.
+    let refused = hostPort.utf8.firstIndex(where: { byte in !canBeInHost(Int(byte)) })
+    if raw.contains("\\") || refused != nil {
+        return .err(.invalidAuthority(raw))
+    }
     if hostPort.hasPrefix("[") {
         return parseBracketedAuthority(hostPort, userinfo: userinfo, scheme: scheme, raw: raw)
     }
@@ -137,6 +143,17 @@ func parseAuthority(_ raw: String, scheme: String) -> Result<ParsedAuthority, Ur
         host = foldedHost(host)
     }
     return .ok(ParsedAuthority(userinfo: userinfo, host: host, port: port))
+}
+
+/// Whether a host or port can hold this byte. Of the ASCII characters, RFC 3986
+/// allows letters, digits, `-._~`, `%`, `!$&'()*+,;=`, `:` and brackets.
+/// A byte above ASCII belongs to a name in another script.
+func canBeInHost(_ byte: Int) -> Bool {
+    let isRefused = match byte {
+        case 34 | 35 | 47 | 60 | 62 | 63 | 64 | 92 | 94 | 96 | 123 | 124 | 125 | 127 => true
+        case _ => byte <= 32
+    }
+    return !isRefused
 }
 
 func parseBracketedAuthority(

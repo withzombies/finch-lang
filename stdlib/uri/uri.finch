@@ -150,6 +150,9 @@ impl Uri {
         if self.hasAuthority() {
             // A direct initializer or .copy can supply an unprefixed path.
             out = out + "//" + self.authority() + authorityPath(self.path)
+        } else if self.path.hasPrefix("//") {
+            // Without the dot, the path would be read as a host.
+            out = out + "/." + self.path
         } else {
             out = out + self.path
         }

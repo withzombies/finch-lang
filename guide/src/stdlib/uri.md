@@ -45,7 +45,7 @@ pub struct Uri: Equatable, Hashable, Debug, Encode, Decode {
 | :--- | :--- |
 | `.empty` | Input string was empty. |
 | `.invalidScheme(String)` | Scheme was missing or violated `[A-Za-z][A-Za-z0-9+.-]*`. |
-| `.invalidAuthority(String)` | Authority component (such as an IPv6 bracket) was malformed. |
+| `.invalidAuthority(String)` | The authority was malformed, for example an IPv6 bracket, or its host has a character that RFC 3986 does not allow, such as a second `@`, a space or `\`. |
 | `.invalidPort(String)` | Port was non-numeric or outside `0...65535`. |
 | `.invalidPercentEncoding(String)` | `%XX` escape was incomplete, non-hex, or invalid UTF-8. |
 | `.relativeWithoutBase(String)` | A relative URI reference was passed where an absolute URI is required. |
@@ -202,9 +202,12 @@ stay unchanged.
 Adjacent slashes enclose an empty URI path segment.
 `uri.normalizePath("/a//../b")` gives `"/a/b"` because `..`
 removes the empty segment. `uri.normalizePath("/a///b")` preserves
-all three slashes. A trailing slash identifies a directory when
+all three slashes. `uri.normalizePath("a/..//b")` gives `".//b"`,
+because a relative path stays relative. A trailing slash identifies a directory when
 computing a relative link. For local file URLs, `toString()` writes
-the empty authority explicitly, as in `file:///tmp/report`.
+the empty authority explicitly, as in `file:///tmp/report`. Without an
+authority, it writes `/.` before a path that starts with two slashes, as
+in `tag:/.//a`, so that `a` is not read as the host.
 
 | Function | Signature | Description |
 | :--- | :--- | :--- |
