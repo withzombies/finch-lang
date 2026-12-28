@@ -3,7 +3,7 @@
 //! binding integration.
 
 use core::fmt;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -33,8 +33,6 @@ pub enum ProjectKind {
 pub struct ResolvedFinchDep {
     pub package_name: String,
     pub import_name: String,
-    /// The summaries of the Rust bindings this package declares itself.
-    pub rust_externals: Vec<ExternalModuleSummary>,
 }
 
 /// Complete loaded Finch project ready for parsing, semantic checking,
@@ -381,8 +379,7 @@ fn collect_rust_deps(
     (target, cargo): (SupportedTarget, &CargoPolicy),
     rust_deps: &mut Vec<ResolvedRustDep>,
     external_modules: &mut Vec<ExternalModuleSummary>,
-) -> Result<BTreeMap<String, u64>, ProjectError> {
-    let mut fingerprints = BTreeMap::new();
+) -> Result<(), ProjectError> {
     for (alias, config) in &manifest.rust {
         let import = RustImport {
             manifest_dir,
@@ -392,11 +389,9 @@ fn collect_rust_deps(
             cargo,
         };
         let dep = ResolvedRustDep::resolve(import)?;
-        let fingerprint = dep.binding.summary.fingerprint;
-        let name = dep.register(&manifest.package.name, import, rust_deps, external_modules)?;
-        fingerprints.insert(format!("rust:{name}"), fingerprint);
+        dep.register(&manifest.package.name, import, rust_deps, external_modules)?;
     }
-    Ok(fingerprints)
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -479,19 +474,9 @@ fn resolve_finch_dependencies(
             return Err(ProjectError::NoSourceFiles { root: dep_src });
         }
 
-        let mut dep_rust_externals = Vec::new();
-
         // Resolve transitive dependencies first so `finch_deps_out` is bottom-up topological.
         if let Some(dm) = &dep_manifest {
-            let dep_rust_fingerprints =
-                collect_rust_deps(&dep_dir, dm, (target, cargo), rust_deps, external_modules)?;
-            // The program links each wrapper once. These are this package's own.
-            let own = external_modules.iter().filter(|m| {
-                let key = format!("rust:{}", m.package_name);
-                matches!(m.origin, finch_sema::ExternalOrigin::Rust(_))
-                    && dep_rust_fingerprints.contains_key(&key)
-            });
-            dep_rust_externals.extend(own.cloned());
+            collect_rust_deps(&dep_dir, dm, (target, cargo), rust_deps, external_modules)?;
             resolve_finch_dependencies(
                 &dep_dir,
                 dm,
@@ -513,7 +498,6 @@ fn resolve_finch_dependencies(
         finch_deps_out.push(ResolvedFinchDep {
             package_name: dep_pkg_name,
             import_name: dep_name.clone(),
-            rust_externals: dep_rust_externals,
         });
 
         stack.pop();
