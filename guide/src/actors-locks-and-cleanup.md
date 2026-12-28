@@ -670,7 +670,9 @@ A constant is a value that you can write down completely. These are constants if
 parts are:
 
 - a literal of a number, Bool or text, `nil`, and a tuple
-- arithmetic on integers, comparisons with `==` and `!=`, conversions such as `UInt8(7)`, and `Int.max`
+- [arithmetic](basics.md#checked-vs-wrapping-arithmetic), wrapping and bitwise operators, `!`, `&&` and `||`
+- `==` and `!=`, and the comparisons `<`, `<=`, `>` and `>=` of numbers, texts and Bools
+- conversions between numbers, such as `UInt8(7)` and `Int8(exactly: 300)`, and `Int.max`
 - the name of another constant, also `settings.pageSize` from an imported module and `Bird.heaviest`
 - a list and a dictionary
 - an enum case with its values
@@ -727,6 +729,20 @@ let strict = Limit(most: measured())
 ```text
 error[E0405]: module-level `let strict` must be a compile-time constant, `Atomic(...)`, or `Service<State>()`
   | `measured` is a function, and a constant cannot run code
+```
+
+**Reject** `+` between lists or texts, `??`, `if`, `match` and a range too. Write the whole
+list or text, or the value that the choice would give:
+
+```finch,compile_fail
+let small = [180, 360]
+let sizes = small + [720]
+
+func main() { print(sizes) }
+```
+
+```text
+  | a constant cannot join lists; write one list with all items
 ```
 
 The keys of a dictionary need generated `Equatable` and `Hashable`, because your own `equals`

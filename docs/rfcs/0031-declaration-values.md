@@ -361,9 +361,9 @@ The last one uses the walk that finds cycles between module constants today. A c
 doubles itself through names would grow without end. The existing limit for the size of
 types stops only its tuples, so the evaluator needs a limit on the number of parts too.
 
-[Shifts, division of floats and joined text](../../guide/src/actors-locks-and-cleanup.md#module-level-state-rules)
-are refused in constants today. Whether to allow them is a separate question that is held for
-Ryan. It fits this rule, because operators on numbers and text run no code of the program.
+*Done later.* Constants had only some operators. Ryan answered question 197 on 28 December 2026:
+they have [every operator and number conversion of a function body](../../guide/src/basics.md#checked-vs-wrapping-arithmetic),
+because those run no code of the program. Joined texts and lists, `??`, `if` and `match` stay refused.
 
 ### One rule for each place
 

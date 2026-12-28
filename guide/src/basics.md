@@ -126,24 +126,34 @@ price /= 2.0
 assert(price == 2.5)
 ```
 
-Module constants and default arguments use the same arithmetic as a
-function body. In a comparison, the left operand gives the literal on
+[Constants](actors-locks-and-cleanup.md#what-a-constant-can-hold) and default
+arguments have the operators and number conversions of a function body, with
+the same results. In a comparison, the left operand gives the literal on
 the right its type. An explicit conversion applies after the expression
 inside the parentheses has been evaluated.
 
 ```finch
 let full = UInt8.max == 255
 let last = Int8(128 - 1)
+let blockSize = 1 << 12
+let mask = ~(blockSize - 1)
+let isLarge = blockSize >= 4096 && Float64(blockSize) * 1.5 < 8192.0
+let low = UInt8(truncatingIfNeeded: 0x1234)
+
+func start(of offset: Int, mask: Int = mask | 0) -> Int { offset & mask }
 
 func main() {
-    precondition(full)
+    precondition(full && isLarge)
     precondition(last == Int8.max)
+    precondition(low == 0x34)
+    precondition(start(of: 5000) == 4096)
     precondition(Int8.min % 3 == -2)
 }
 ```
 
-**Reject** this module constant. Finch reports `E0405` at the initializer
-because the quotient overflows `Int8` during constant evaluation.
+What would stop a program is an error of the compiler in a constant. **Reject**
+this module constant. Finch reports `E0405` at the operation, with its numbers,
+because the quotient overflows `Int8`. In a default argument the code is `E0301`.
 
 ```finch,compile_fail
 let remainder = Int8.min % -1
@@ -151,6 +161,14 @@ func main() {
     print(remainder)
 }
 ```
+
+```text
+  | remainder overflows `Int8`: the quotient `-128 / -1` is 128
+```
+
+As in a function, `&&` and `||` can decide without their right side, so
+`count != 0 && total / count > 1` is a constant even if `count` is 0. The right
+side still has to be made of constants.
 
 ### Floating-point literals
 
@@ -202,6 +220,8 @@ func mixHash(_ state: UInt64, _ word: UInt64) -> UInt64 {
 ```
 
 Integer types also support bitwise operators: `&` (AND), `|` (OR), `^` (XOR), `~` (NOT), `<<` (left shift), and `>>` (right shift).
+A shift uses only the low bits of its count that select a place in the type. So `1 << 64` is `1`
+for an `Int`, and no shift stops the program.
 
 ### Assignments with an operator
 
