@@ -59,11 +59,13 @@ func aMalformedUrlSaysWhatIsWrongAndNothingElse() {
         ("notes://ada:secret@h%6fst", "percent escape"),
         ("notes://ada:sec/ret@host", "%2F"),
         ("notes://ada:sec?ret@host", "%3F"),
+        ("notes://ada:sec://ret@host", "%2F"),
         ("notes://ada:sec#ret@host", "%23"),
         ("notes://ada:sec@ret@host", "%40"),
         ("notes://host/a#secret", "#"),
         ("notes://ada:sec ret@host", "%20"),
         ("notes://host\n", "line break"),
+        ("notes://ho\u{7f}st", "control character"),
         ("notes://ada:secret%@host", "the password has a wrong percent escape"),
         ("notes://ada:%zzsecret@host", "the password has a wrong percent escape"),
         ("notes://ada:secret%ff@host", "the password has a wrong percent escape"),
@@ -95,6 +97,8 @@ func aMalformedUrlSaysWhatIsWrongAndNothingElse() {
         ("notes://ada?secret=host", "an unknown parameter, which is not shown because the URL has no @. Known are color, size, tls"),
         ("notes://ada:secret@host?hue=secret&color=a&user=b", "\"hue\", \"user\". Known are color, size, tls"),
     ]
+    let none = ServerUrl.parse("notes://ada@host?a=1", schemes: ["notes"], port: 1, parameters: []).err()
+    #expect((none ?? "").hasSuffix("None are known"))
     for (text, want) in cases {
         guard case let .err(why) = readNotes(text) else {
             #expect(text == "")
@@ -124,6 +128,12 @@ func everyValueThatRequiresTlsChecksTheServer() {
     for query in ["?tls=", "?tls=secret", "?tls=full%20"] {
         #expect(ask(query).err() == .some("tls has an unknown value. Known are no, full, some"))
     }
+    // A driver can write its words in capitals too.
+    let words = { (value: String) -> Result<WireTlsMode, String> in
+        (readNotes("notes://host?tls=" + value)?).tls("tls", off: "OFF", mayBePlain: ["Maybe"], checked: ["Full"]).map { p in p.mode }
+    }
+    #expect(words("off") == .ok(.disable) && words("full") == .ok(.require))
+    #expect((words("maybe").err() ?? "").hasPrefix("tls=Maybe is not supported"))
 }
 
 /// Any text, and any damage to a good one, gives an answer. A password that is encoded comes back.

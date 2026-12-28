@@ -430,6 +430,26 @@ func turnsTryAgainToUndoWhatFailed() {
     let one = { () -> Result<Int, TestError> in .ok(1) }
     #expect(turns.run(one) == .err(.server("cannot undo")))
     #expect(turns.run(one) == .ok(1))
+    // The next work must not see what is left, and does not begin if undoing fails again.
+    _ = broken.isOpen.add(2)
+    let look = { () -> Result<Int, TestError> in .ok(broken.isOpen.read()) }
+    #expect(turns.run(look) == .err(.server("cannot undo")))
+    let begun = Atomic(0)
+    #expect(turns.run { () -> Result<Int, TestError> in .ok(begun.add(1)) } == .err(.server("cannot undo")) && begun.read() == 0)
+    #expect(turns.run(look) == .ok(0))
+}
+
+/// Undoing asks the server, so it happens once for each piece of work.
+@Test
+func turnsUndoOnceAfterEachWork() {
+    let asked = OpenFlag()
+    let turns = Turns<TestError>.create {
+        _ = asked.isOpen.add(1)
+        return .ok(nil)
+    }
+    let one = { () -> Result<Int, TestError> in .ok(1) }
+    #expect(turns.run(one) == .ok(1) && turns.run(one) == .ok(1) && asked.isOpen.read() == 2)
+    #expect(turns.hold { held in held.run(one).andThen { _ in held.run(one) } } == .ok(1) && asked.isOpen.read() == 3)
 }
 
 @Test
@@ -448,7 +468,7 @@ func turnsOfALoanEndWithIt() {
         #expect(block == .ok(1))
     }
     let old = #require(kept.read())
-    #expect(isRefused(old.run(one)) && isRefused(old.hold { held in held.run(one) }))
+    #expect(isRefused(old.run(one)) && isRefused(old.hold { held in held.run(one) }) && old.runIfIdle(one).isNone)
     #expect(turns.run(one) == .ok(1))
     // A request that waited while its loan ended.
     withScope { scope in

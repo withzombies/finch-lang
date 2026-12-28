@@ -1,0 +1,294 @@
+// The kit with drivers that are wrong in one way each. Each check has to name what it saw.
+
+enum Mistake: Equatable, Debug {
+    // The request with this number returns an error.
+    case denies(Int)
+    // The request with this number works without a turn, also after its loan or block.
+    case answersAnyway(Int)
+    // The request with this number gets another answer.
+    case confuses(Int)
+    case refusesEverything
+    case acceptsEverything
+    case closesAfterARefusal
+    // A task that kept a connection closes the one of the next borrower.
+    case closesForAll
+    case looksReady
+    case looksUnusable
+    case undoesNothing
+    case cannotSkip
+    // The first attempt to connect fails.
+    case opensLate
+}
+
+class Desk {
+    let turns: Turns<TestError>
+    let state: DeskState
+}
+
+class DeskState {
+    let closed: Atomic<Int> = Atomic(0)
+    // 1 while something is open on the server.
+    let open: Atomic<Int> = Atomic(0)
+}
+
+class DeskCounts {
+    let attempts: Atomic<Int> = Atomic(0)
+    let closed: Atomic<Int> = Atomic(0)
+}
+
+// A server without a network.
+struct DeskServer {
+    let mistakes: [Mistake]
+    let counts: DeskCounts
+}
+
+impl DeskServer {
+    func makes(_ mistake: Mistake) -> Bool { self.mistakes.contains(mistake) }
+}
+
+impl Driver for DeskServer {
+    func open() -> Result<Desk, TestError> {
+        if self.counts.attempts.add(1) == 1 && self.makes(.opensLate) { return .err(.server("too many clients")) }
+        let state = DeskState()
+        let isUndone = !self.makes(.undoesNothing)
+        let turns = Turns<TestError>.create {
+            if !isUndone || state.open.read() == 0 { return .ok(nil) }
+            _ = state.open.add(-1)
+            return .ok(.some("a transaction"))
+        }
+        return .ok(Desk(turns: turns, state: state))
+    }
+    func close(_ connection: Desk) {
+        if connection.turns.hasEnded() && !self.makes(.closesForAll) { return }
+        if connection.state.closed.fetchAdd(1) == 0 { _ = self.counts.closed.add(1) }
+    }
+    func readiness(_ connection: Desk) -> Readiness {
+        if self.makes(.looksReady) { return .ready }
+        if self.makes(.looksUnusable) || connection.state.closed.read() > 0 { return .unusable }
+        if connection.state.open.read() > 0 { return .leftOpen("a transaction") }
+        return if connection.turns.isIdle() { .ready } else { .unusable }
+    }
+    func lend<T>(_ connection: Desk, _ body: (Desk) -> Result<T, TestError>) -> Result<T, TestError> {
+        connection.turns.lend { turns in body(Desk(turns: turns, state: connection.state)) }
+    }
+}
+
+impl TestedDriver for DeskServer {
+    func accepted(_ connection: Desk) -> Result<Void, TestError> {
+        if self.makes(.refusesEverything) { .err(.server("no")) } else { connection.turns.run { .ok(()) } }
+    }
+    func refused(_ connection: Desk) -> Result<Void, TestError> {
+        if self.makes(.acceptsEverything) { return .ok(()) }
+        if self.makes(.closesAfterARefusal) { self.close(connection) }
+        return connection.turns.run { .err(.server("no")) }
+    }
+    func number(_ connection: Desk, _ n: Int) -> Result<Int, TestError>? {
+        if self.makes(.denies(n)) { return .some(.err(.server("no"))) }
+        if self.makes(.answersAnyway(n)) { return .some(.ok(n)) }
+        return .some(connection.turns.run {
+            if connection.state.closed.read() > 0 { return .err(.problem(.closed)) }
+            return .ok(if self.makes(.confuses(n)) { n + 1 } else { n })
+        })
+    }
+    func block<T>(_ connection: Desk, _ body: (Desk) -> Result<T, TestError>) -> Result<T, TestError>? {
+        .some(connection.turns.hold { turns in body(Desk(turns: turns, state: connection.state)) })
+    }
+    func leaveOpen(_ connection: Desk) -> Result<Void, TestError>? {
+        .some(connection.turns.run {
+            if connection.state.open.read() == 0 { _ = connection.state.open.add(1) }
+            return .ok(())
+        })
+    }
+    func hangUp(_ connection: Desk) -> Result<Void, TestError>? {
+        _ = connection.state.closed.add(1)
+        return .some(.ok(()))
+    }
+    func dialing(_ change: (WireDialer) -> WireDialer) -> DeskServer? { .some(self) }
+    func skipOne(_ connection: Desk) -> Result<Void, TestError>? {
+        .some(if self.makes(.cannotSkip) { .err(.server("no")) } else { .ok(()) })
+    }
+}
+
+func deskServer(_ mistakes: [Mistake]) -> DeskServer { DeskServer(mistakes: mistakes, counts: DeskCounts()) }
+
+// What one check says about a driver with these mistakes.
+func seen(_ mistakes: [Mistake], _ check: (Kit<DeskServer>) -> Void) -> [String] {
+    let kit = Kit(driver: deskServer(mistakes), limit: 2, longest: time.Duration.seconds(30), findings: Findings())
+    check(kit)
+    return kit.findings.failures.read()
+}
+
+func seenOnOne(_ mistakes: [Mistake], _ check: (Kit<DeskServer>, Desk) -> Void) -> [String] {
+    seen(mistakes) { kit in kit.onOneConnection("one") { c in check(kit, c) } }
+}
+
+@Test
+func kitNamesTheMistakeInARequest() {
+    let answers: [([Mistake], [String])] = [
+        ([], []),
+        ([.refusesEverything], ["a request that should succeed returned an error"]),
+        ([.confuses(300)], ["tasks that share a connection got a wrong answer", "tasks that share a pool got a wrong answer"]),
+    ]
+    for (mistakes, want) in answers { #expect(seenOnOne(mistakes) { kit, c in kit.answers(c) } == want) }
+    let changed = "a refused request changed the next answer"
+    let refusals: [([Mistake], [String])] = [
+        ([], []),
+        ([.acceptsEverything], ["a refused request returned no error"]),
+        ([.closesAfterARefusal], ["a refused request made the connection unusable", changed]),
+        ([.confuses(7)], [changed]),
+    ]
+    for (mistakes, want) in refusals { #expect(seenOnOne(mistakes) { kit, c in kit.refusal(c) } == want) }
+    let skips: [([Mistake], [String])] = [
+        ([], []),
+        ([.cannotSkip], ["skip did not end at the end of the reply"]),
+        ([.denies(11)], ["skip did not end at the end of the reply"]),
+    ]
+    for (mistakes, want) in skips { #expect(seenOnOne(mistakes) { kit, c in kit.skipping(c) } == want) }
+}
+
+@Test
+func kitNamesTheMistakeOfAKeptConnection() {
+    let disturbed = "a kept connection disturbed the next loan"
+    let loans: [([Mistake], [String])] = [
+        ([], []),
+        ([.denies(1)], ["a request inside a loan failed"]),
+        ([.answersAnyway(2)], ["a kept connection worked after its loan"]),
+        ([.answersAnyway(3)], ["a kept connection worked during the next loan"]),
+        ([.closesForAll], [disturbed]),
+        ([.confuses(4)], [disturbed]),
+        // The pool then opens a second connection.
+        ([.looksUnusable], [disturbed]),
+    ]
+    for (mistakes, want) in loans { #expect(seen(mistakes) { kit in kit.keptLoan() } == want) }
+    let blocks: [([Mistake], [String])] = [
+        ([], []),
+        ([.denies(1)], ["a request inside a block failed"]),
+        ([.denies(2)], ["a child task could not use the connection of its block"]),
+        ([.answersAnyway(3)], ["the outer connection worked inside its block"]),
+        ([.confuses(4)], ["a block returned a wrong answer"]),
+        ([.denies(5)], ["a request inside a smaller block failed"]),
+        ([.answersAnyway(5)], ["a kept connection worked after its block"]),
+        ([.answersAnyway(6)], [
+            "the connection of a block worked inside a smaller block", "a kept connection worked inside a later block",
+        ]),
+        ([.confuses(7)], ["a block failed after a smaller one"]),
+        ([.denies(8)], ["a block failed after a smaller one", "a connection failed after its blocks"]),
+    ]
+    for (mistakes, want) in blocks { #expect(seenOnOne(mistakes) { kit, c in kit.blocks(c) } == want) }
+}
+
+@Test
+func kitNamesWhatADriverLeftOpen() {
+    let cases: [([Mistake], [String])] = [
+        ([], []),
+        ([.confuses(9)], ["a shared connection failed after something was left open"]),
+        ([.confuses(10)], ["the next borrower failed after something was left open"]),
+        ([.undoesNothing], ["a request could leave something open on a shared connection"]),
+        ([.undoesNothing, .looksReady], [
+            "a request could leave something open on a shared connection", "a block in the pool could leave something open",
+        ]),
+    ]
+    for (mistakes, want) in cases { #expect(seenOnOne(mistakes) { kit, c in kit.leftOpen(c) } == want) }
+    let cancelled: [([Mistake], [String])] = [
+        ([], []),
+        ([.confuses(3)], ["a cancelled block changed the next answer"]),
+        ([.denies(3)], []),
+        ([.undoesNothing], ["a request became part of a cancelled block"]),
+    ]
+    for (mistakes, want) in cancelled { #expect(seenOnOne(mistakes) { kit, c in kit.cancelledBlock(c) } == want) }
+}
+
+@Test
+func kitNamesTheMistakeInAPool() {
+    #expect(seen([.denies(2)]) { kit in kit.insideThePool() } == ["a call inside a block of the pool broke the connection"])
+    #expect(seen([.looksReady]) { kit in kit.idleHangUp() } == ["the pool lent a connection that the server had closed"])
+    #expect(seen([]) { kit in kit.cancelling(0) } == [])
+    let lost = seen([.denies(1), .looksUnusable]) { kit in kit.cancelling(0) }
+    #expect(lost == [
+        "a connection was unusable after cancelled requests: TestError.server(\"no\")",
+        "not every connection answered after cancelled requests", "not every connection came back to the pool",
+    ])
+    // No reply came late enough to be cut.
+    #expect(seen([]) { kit in kit.interrupting() } == [
+        "no reply was cut for a server that closed", "no reply was cut for a server that went silent",
+    ])
+}
+
+@Test
+func kitTriesAgainAndEndsAndRepeatsNothing() {
+    let late = deskServer([.opensLate])
+    let kit = Kit(driver: late, limit: 1, longest: time.Duration.milliseconds(20), findings: Findings())
+    kit.onOneConnection("slow") { _ in tasks.sleep(time.Duration.minutes(1)) }
+    kit.limited("slow") { tasks.sleep(time.Duration.minutes(1)) }
+    #expect(kit.findings.failures.read() == ["slow: did not end within 20 ms"])
+    #expect(late.counts.attempts.read() == 2 && late.counts.closed.read() == 1)
+}
+
+/// The whole kit runs each check, and closes what it opened.
+@Test
+func kitRunsEveryCheck() {
+    let bad = deskServer([.acceptsEverything, .undoesNothing, .looksReady, .denies(2), .confuses(3)])
+    let report = checkDriver(bad, limit: 2, cancelled: 0)
+    for want in [
+        "a refused request returned no error", "a cancelled block changed the next answer",
+        "a call inside a block of the pool broke the connection", "the pool lent a connection that the server had closed",
+        "no reply was cut for a server that closed",
+    ] { #expect(report.failures.contains(want)) }
+    #expect(report.skipped == ["a slow request"])
+    // The check of a hang-up closes one connection itself.
+    #expect(bad.counts.closed.read() >= bad.counts.attempts.read() - 1)
+}
+
+// Reads until the end of the line or of the stream, and takes what it has for the reply.
+struct LooseServer {
+    let inner: NoteServer
+    // Whether it takes the bytes of one read for the reply.
+    let readsOnce: Bool
+}
+
+impl LooseServer {
+    func ask(_ stream: WireStream, _ n: Int) -> Result<Int, NoteError> {
+        stream.writeText(f"GET {n}\n").mapError { e in NoteError.connection(.io(e)) }?
+        var reply: [UInt8] = []
+        while true {
+            let bytes = stream.readBytes(maxBytes: if self.readsOnce { 100 } else { 1 }).mapError { e in NoteError.connection(.io(e)) }?
+            reply = reply.appending(contentsOf: bytes)
+            if self.readsOnce || bytes.isEmpty || bytes.last == .some(UInt8(10)) { break }
+        }
+        let text = String.fromUtf8Lossy(reply)
+        return Int.parse(text.dropFirst(3).trimmed()).mapError { _ in NoteError.notAReply(text) }
+    }
+}
+
+impl Driver for LooseServer {
+    func open() -> Result<CarelessNotes, NoteError> { CarelessServer(inner: self.inner).open() }
+    func close(_ connection: CarelessNotes) { connection.stream.close() }
+    func readiness(_ connection: CarelessNotes) -> Readiness { .ready }
+}
+
+impl TestedDriver for LooseServer {
+    func accepted(_ connection: CarelessNotes) -> Result<Void, NoteError> { self.ask(connection.stream, 1).map { _ in () } }
+    func refused(_ connection: CarelessNotes) -> Result<Void, NoteError> { .err(.server("no")) }
+    func number(_ connection: CarelessNotes, _ n: Int) -> Result<Int, NoteError>? { .some(self.ask(connection.stream, n)) }
+    func dialing(_ change: (WireDialer) -> WireDialer) -> LooseServer? {
+        .some(self.copy(inner: NoteServer(dialer: change(self.inner.dialer))))
+    }
+}
+
+@Test
+func kitNamesTheMistakeInAnInterruptedReply() {
+    withNoteServer { server in
+        let look = { (readsOnce: Bool) -> [String] in
+            let kit = Kit(driver: LooseServer(inner: server, readsOnce: readsOnce), limit: 1, longest: time.Duration.seconds(30), findings: Findings())
+            kit.interrupting()
+            return kit.findings.failures.read()
+        }
+        #expect(look(false) == [
+            "a connection stayed usable after the server closed in the middle",
+            "a wrong answer from a server that closed in the middle",
+            "a connection stayed usable after the server went silent in the middle",
+            "a request got the rest of a reply that went silent",
+        ])
+        #expect(look(true).contains("a reply in single bytes was misread"))
+    }
+}

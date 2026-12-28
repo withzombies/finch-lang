@@ -53,7 +53,12 @@ func linkFarewellIsSentOnlyBetweenRequests() {
 @Test
 func linkGivesAnIdleTurnOnlyWhenNobodyUsesIt() {
     let (link, server) = linked()
-    let tidy = { () -> Result<Int, TestError>? in link.withTurnIfIdle { _ in .ok(.answer(1)) } }
+    let tidy = { () -> Result<Int, TestError>? in
+        link.withTurnIfIdle { stream in
+            #expect(stream.writeText("x").isOk)
+            return .ok(.answer(1))
+        }
+    }
     #expect(tidy() == .some(.ok(1)))
     let inTurn: Result<Bool, TestError> = link.withTurn { _ in .ok(.answer(tidy().isNone)) }
     let inBlock: Result<Bool, TestError> = link.hold { held in
@@ -62,6 +67,21 @@ func linkGivesAnIdleTurnOnlyWhenNobodyUsesIt() {
     }
     #expect(inTurn == .ok(true) && inBlock == .ok(true) && tidy() == .some(.ok(1)))
     server.close()
+}
+
+@Test
+func linkOfOneBlockClosesWithIt() {
+    let (used, first) = linked()
+    #expect(used.use { link in readOne(link) } == .ok(1) && used.isClosed())
+    #expect(first.readByte() == .ok(1) && first.readByte() == .err(.closed))
+    let (cut, second) = linked()
+    let ended = tasks.withTimeout(time.Duration.milliseconds(5)) {
+        cut.use { _ in
+            tasks.sleep(time.Duration.minutes(1))
+            return Result<Int, TestError>.ok(1)
+        }
+    }
+    #expect(ended.isErr && cut.isClosed() && second.readByte() == .err(.closed))
 }
 
 @Test

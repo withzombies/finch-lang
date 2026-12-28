@@ -207,7 +207,81 @@ func aLinkWithoutAFaultAndWithPiecesDeliversEverything() {
     #expect(near.readBytes(maxBytes: 2) == .ok([3]))
     fault.set(.hangUp(after: 2))
     #expect(near.readBytes(maxBytes: 1) == .ok([4]) && near.readBytes(maxBytes: 9) == .ok([5]) && near.readBytes(maxBytes: 9) == .ok([]))
-    #expect(near.finish().isErr || far.readByte() == .err(.closed))
+    #expect(far.readByte() == .err(.closed))
+}
+
+@Test
+func anInterruptedLinkIsSilentAndClosesTheOneInside() {
+    let network = MemoryNetwork.create()
+    let listener = network.listen("a")
+    let fault = Interruption.create()
+    let near = #require(fault.around(WireDialer.memory(network)).dial("a"))
+    let far = #require(listener.accept())
+    _ = far.writeAll([1, 2, 3, 4, 5, 6])
+    fault.set(.hangUp(after: 100))
+    #expect(near.readBytes(maxBytes: 1) == .ok([1]))
+    fault.set(.silence(after: 2))
+    #expect(near.readBytes(maxBytes: 1) == .ok([2]) && near.readBytes(maxBytes: 9) == .ok([3]))
+    // The rest is there, but this end never hears of it.
+    #expect(tasks.withTimeout(time.Duration.milliseconds(5)) { near.readBytes(maxBytes: 9) }.isErr)
+    near.close()
+    #expect(far.readByte() == .err(.closed))
+}
+
+struct RefusingUpgrader {}
+impl WireUpgrader for RefusingUpgrader {
+    func upgradeStream(_ stream: WireStream, serverName: String) -> Result<WireStream, IOError> { .err(.other("no TLS for " + serverName)) }
+}
+
+// What a client sends first. RFC 1928, section 3, and RFC 9110, section 11.7.2.
+@Test
+func aDialerOffersALoginOnlyIfItHasOne() {
+    let network = MemoryNetwork.create()
+    let proxy = network.listen("proxy")
+    let inner = WireDialer.memory(network)
+    let first = { (dialer: WireDialer) -> [UInt8] in
+        par let dialed = dialer.dial("db:1")
+        let server = #require(proxy.accept())
+        let sent = server.readBytes(maxBytes: 1000).unwrapOr([])
+        server.close()
+        #expect(dialed.isErr)
+        return sent
+    }
+    #expect(first(WireDialer.socks5(proxyAddr: "proxy", inner: inner)) == [5, 1, 0])
+    #expect(first(WireDialer.socks5(proxyAddr: "proxy", username: "", password: "pw", inner: inner)) == [5, 1, 0])
+    #expect(first(WireDialer.socks5(proxyAddr: "proxy", username: "ada", password: "pw", inner: inner)) == [5, 2, 0, 2])
+    let connect = { (login: String) -> String in
+        String.fromUtf8Lossy(first(WireDialer.httpConnect(proxyAddr: "proxy", proxyAuthorization: login, inner: inner)))
+    }
+    #expect(connect("").hasPrefix("CONNECT db:1 HTTP/1.1\r\n") && !connect("").contains("Authorization"))
+    #expect(connect("Basic YTpi").contains("\r\nProxy-Authorization: Basic YTpi\r\n"))
+
+    par let refused = WireDialer.withTlsUpgrade(RefusingUpgrader(), serverName: "db", inner: inner).dial("proxy")
+    let server = #require(proxy.accept())
+    #expect(refused.err() == .some(.other("no TLS for db")) && server.readByte() == .err(.closed))
+}
+
+/// A client without a login offers only access without one.
+@Test
+func aProxyWithoutALoginAsksForNone() {
+    let (client, near) = WireStream.memoryPair()
+    par let served = serveSocks5Client(near, upstream: WireDialer.memory(MemoryNetwork.create()), username: "", password: "")
+    _ = client.writeAll([5, 1, 0])
+    #expect(client.readExact(2) == .ok([5, 0]))
+    client.close()
+    #expect(served.isErr)
+}
+
+/// Two listeners with one name take turns with its clients.
+@Test
+func aNameHasOneQueueOfClients() {
+    let network = MemoryNetwork.create()
+    let first = network.listen("a")
+    let second = network.listen("a")
+    let near = #require(WireDialer.memory(network).dial("a"))
+    _ = near.writeText("x")
+    second.use { listener in #expect(#require(listener.accept()).readByte() == .ok(120)) }
+    #expect(first.accept().err() == .some(.closed) && WireDialer.memory(network).dial("a").isErr)
 }
 
 @Test
@@ -226,9 +300,31 @@ func aPoolHasAtLeastOneConnectionAndKnowsItsLimits() {
 
 @Test
 func aLongPurposeIsCutBetweenLetters() {
-    let long = "é".repeating(81)
+    let long = "é".repeating(80) + "ab"
     #expect(stillBusy(waiting: time.Duration.milliseconds(0), for: "x", behind: [("a", time.Duration.milliseconds(3)), (long, time.Duration.milliseconds(4))])
             == .busy(f"waited 0 ms for x; in use by {"é".repeating(80)}... for 4 ms, a for 3 ms"))
     #expect(beginning("é".repeating(200)).utf8.count == 400 && beginning("a" + "é".repeating(200)).utf8.count == 399)
     #expect(beginning("a" + "🐦".repeating(100)) == "a" + "🐦".repeating(99))
+}
+
+/// A task that outlives the block that started it can borrow for itself.
+@Test
+func aLateTaskOfABlockCanUseThePool() {
+    let pool = fakePool(1)
+    let looked = sync.Gate()
+    let ended = sync.Gate()
+    withScope { scope in
+        let first = pool.withConnection { c in
+            scope.spawn {
+                #expect(pool.refusal().isSome)
+                looked.open()
+                ended.wait()
+                #expect(pool.refusal().isNone && idOf(pool) == .ok(1))
+            }
+            looked.wait()
+            return .ok(c.id)
+        }
+        #expect(first == .ok(1))
+        ended.open()
+    }
 }

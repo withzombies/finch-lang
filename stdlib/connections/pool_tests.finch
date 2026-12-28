@@ -272,7 +272,7 @@ func openTwo(_ pool: Pool<FakeServer>) {
             return .ok(c.id)
         }
     }
-    #expect(ids.count == 2 && pool.idleCount() == 2)
+    #expect(ids.count == 2 && pool.idleCount() == 2 && pool.peakInUse() == 2)
 }
 
 @Test
@@ -281,6 +281,12 @@ func poolUsesTheSameConnectionWhileItIsFree() {
     openTwo(pool)
     let last = idOf(pool)
     #expect(idOf(pool) == last && idOf(pool) == last && pool.openedCount() == 2)
+    let free = pool.withConnection { c in
+        _ = c.closed.add(1)
+        return .ok(pool.idleCount())
+    }
+    // The place that lost its connection is not the next one while another place has one.
+    #expect(free == .ok(1) && idOf(pool) == .ok(3 - (last.ok() ?? 0)) && pool.openedCount() == 2)
 }
 
 @Test

@@ -501,6 +501,7 @@ standard_modules! {
         "connections/interruptions",
         "connections/example_tests",
         "connections/turns_tests",
+        "connections/kit_tests",
         "connections/link_tests",
         "connections/pool_tests",
         "connections/proxy_tests",

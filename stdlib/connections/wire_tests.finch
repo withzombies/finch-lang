@@ -358,8 +358,24 @@ func wireWaitsForTheRestOfAMessageWithoutTakingWhatArrived() {
     par let rest = server.writeText("c")
     #expect(client.waitForMore().isOk)
     #expect(rest.isOk && client.readExact(3) == .ok("abc".utf8.toArray()))
+    par let parts = server.writeText("de").andThen { _ in
+        tasks.yieldNow()
+        return server.writeText("fgh")
+    }
+    #expect(client.waitForMore(until: 5) == .ok(()) && client.bufferedCount() == 5 && parts.isOk)
+    #expect(client.waitForMore(until: 3) == .ok(()) && client.readExact(5) == .ok("defgh".utf8.toArray()))
     server.close()
-    #expect(client.waitForMore() == .err(.closed))
+    #expect(client.waitForMore() == .err(.closed) && client.waitForMore(until: 1) == .err(.closed))
+}
+
+/// What arrived before the end does not count any more, and the peer can send nothing.
+@Test
+func wireThatWasDiscardedGivesNothing() {
+    let (client, server) = WireStream.memoryPair()
+    #expect(server.writeText("ab").isOk && client.waitForMore().isOk)
+    client.discard()
+    #expect(client.consume { bytes, start in (0, bytes.count - start) } == 0)
+    #expect(client.waitForMore() == .err(.closed) && server.writeText("c").isErr && server.readByte() == .err(.closed))
 }
 
 @Test
