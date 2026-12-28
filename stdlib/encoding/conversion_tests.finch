@@ -228,6 +228,7 @@ func formTextDecodesEscapedUnicodeAndSplitsOnlyBeforeDecoding() {
     let fields = [("clé", "🚀 café"), ("a+b", "=&"), ("empty", ""), ("nul", "\0")]
     #expect(decodeFormQuery(encodeFormQuery(fields)).unwrapOr([]) == fields)
     #expect(decodeFormQuery("clé=%F0%9F%9A%80+caf%c3%a9&a%2bb=%3D%26&empty&nul=%00").unwrapOr([]) == fields)
+    #expect(decodeFormQuery("a=b=c&=d&e==").unwrapOr([]) == [("a", "b=c"), ("", "d"), ("e", "=")])
     #expect(decodeFormQuery("x=%ed%a0%80").err() == .some(.invalidUtf8))
     #expect(decodeFormQuery("%ff=x").err() == .some(.invalidUtf8))
     #expect(decodeFormQuery("x=a%2").err() == .some(.malformedEscape(1)))

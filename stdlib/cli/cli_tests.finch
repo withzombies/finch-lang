@@ -100,6 +100,10 @@ func optionalPositionalsLeaveRoomForRequiredArguments() {
     #expect(one.arg("source") == ".")
     #expect(one.arg("destination") == "there")
 
+    // Two values are for the two that have to be there.
+    let full = #require(move.arg(Arg.required("tag")).parseArgs(["there", "blue"]))
+    #expect(full.arg("source") == "." && full.arg("destination") == "there" && full.arg("tag") == "blue")
+
     let command = move
         .arg(Arg.optional("prefix", default: "item"))
         .arg(Arg.required("tag"))
@@ -132,6 +136,7 @@ func rejectAmbiguousOrUnusableCommandSpecs() {
     ]
     for invalid in collisions { expectInvalidSpec(invalid) }
     #expect(cmd.option(Opt.int("offset", default: -1)).parseArgs([]).ok()?.int("offset") == .some(-1))
+    #expect(cmd.option(Opt.int("offset")).parseArgs(["--offset=-5"]).ok()?.int("offset") == .some(-5))
     #expect(output.flag(Flag.bool("overwrite")).parseArgs(["-o", "report"]).isOk)
 }
 

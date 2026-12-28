@@ -79,6 +79,32 @@ func aFinishedWriterDoesNotRunItsBlock() {
     #expect(sink.count() == size)
 }
 
+// A sink that takes `left` writes and no more, so that a failure can come in the middle.
+class FullSink {
+    var left: Int
+}
+
+impl io.ByteWriter for FullSink {
+    func writeAll(_ chunk: [UInt8]) -> Result<Void, IOError> {
+        self.left -= 1
+        return if self.left >= 0 { .ok(()) } else { .err(.other("full")) }
+    }
+}
+
+/// Bytes are lost when a sink fails, so nothing written after it would be a stream.
+@Test
+func aWriterIsClosedByItsFirstFailure() {
+    let noise = SmallRng.seeded(7).bytes(200_000).unwrapOr([])
+    let full = IOError.other("full")
+    let first = gzipWriter(FullSink(left: 0))
+    #expect(first.writeAll(noise) == .err(full) && first.writeAll([1]) == .err(.closed) && first.finish() == .err(.closed))
+    let last = gzipWriter(FullSink(left: 0))
+    #expect(last.finish() == .err(full) && last.finish() == .err(.closed) && last.writeAll([1]) == .err(.closed))
+    let left = gzipWriter(FullSink(left: 9))
+    let used: Result<Int, IOError> = left.use { _ in .err(.other("mine")) }
+    #expect(used == .err(.other("mine")) && left.finish() == .err(.closed) && left.writeAll([1]) == .err(.closed))
+}
+
 @Test
 func aDamagedStreamEndsTheReader() {
     let reader = gzipReader(bytes.ByteReader.fromBytes([255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]))

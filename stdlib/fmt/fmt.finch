@@ -263,14 +263,31 @@ func tablePreservesStylesAndAlignsCellsBeforeRendering() {
 }
 
 @Test
+func aColumnIsAsWideAsItsWidestCell() {
+    let line = { (texts: [String]) in texts.map { text in term.Line.from([term.Span.text(text)]) } }
+    let rows = terminalTable(headers: ["ID", "n", "place"], rows: [line(["swift", "1", "x"]), line(["a", "12", "abcd", "extra"])], alignments: [.center, .right, .center])
+    // An odd space goes to the right, and a column without a name has a rule too.
+    #expect(rows.map { row in row.plain() } == [
+        " ID     n  place       ",
+        "─────  ──  ─────  ─────",
+        "swift   1    x         ",
+        "  a    12  abcd   extra",
+    ])
+    let none: [[term.Line]] = []
+    #expect(terminalTable(headers: [], rows: none, alignments: []).isEmpty && renderTable(headers: [], rows: []) == "")
+    #expect(renderTable(headers: ["ID"], rows: [["a", "extra"], []], alignments: [.right]).lines() == ["ID       ", "──  ─────", " a  extra", "         "])
+    #expect(renderTable(headers: ["a", "b", "c"], rows: [["1", "22", "333"]], alignments: [.left, .left, .right]).lines() == ["a  b     c", "─  ──  ───", "1  22  333"])
+}
+
+@Test
 func fmtPaddingTruncationAndColumns() {
     #expect(padRight("hi", width: 5) == "hi   ")
     #expect(padLeft("42", width: 5, fill: "0") == "00042")
     #expect(padCenter("ok", width: 6, fill: "-") == "--ok--")
-    #expect(padCenter("a", width: 4) == " a  ")
+    #expect(padCenter("a", width: 4) == " a  " && padCenter("abc", width: 2) == "abc" && padCenter("a", width: 4, fill: "") == "a")
     #expect(truncate("hello world", width: 8) == "hello...")
     #expect(truncate("hello", width: 5) == "hello")
-    #expect(truncate("hello", width: 2) == "..")
+    #expect(truncate("hello", width: 2) == ".." && truncate("hello", width: 2, ellipsis: "[+]") == "[+" && truncate("hello", width: 0) == "" && truncate("hello", width: -1) == "")
     #expect(column("hi", width: 5, align: .right) == "   hi")
     #expect(column("abcdefg", width: 5, align: .left) == "ab...")
     #expect(repeatGlyph("=", count: 4) == "====")

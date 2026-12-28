@@ -530,5 +530,30 @@ func aValueOfAnotherKindIsRefused() {
     #expect(AllKinds.decode(from: MemoryReader(value: .null)) == .err(.invalidValue("AllKinds")) && AllKinds.decode(from: MemoryReader(value: .record([:]))) == .err(.missingKey("isOn")))
     #expect(MemoryRecordReader(fields: good).keys().sorted() == ["count", "isOn", "note", "text"])
     #expect(encodeWithJsonWriter(AllKinds(isOn: true, text: "\"", count: -1, note: nil)) == .ok(#"{"isOn":true,"text":"\"","count":-1,"note":null}"#))
+    #expect(encodeWithJsonWriter(AllKinds(isOn: false, text: "a", count: 1, note: .some("b"))) == .ok(#"{"isOn":false,"text":"a","count":1,"note":"b"}"#))
     #expect(encodeWithTinyWriter(AllKinds(isOn: true, text: "", count: 1, note: nil)).isErr)
+}
+
+// A record with one field, both with names of its own.
+struct Named {
+    let record: String
+    let field: String
+}
+
+impl Encode for Named {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.beginRecord(self.record)?
+        encoder.field(self.field, value: 1)?
+        return encoder.endRecord()
+    }
+}
+
+/// The small format writes names without quotes, so some of them cannot stand there.
+@Test
+func aNameThatNeedsQuotesIsRefused() {
+    #expect(encodeWithTinyWriter(Named(record: "Bird", field: "eggs")) == .ok("Bird{eggs=1;}"))
+    for name in ["", "a b", "a-b"] {
+        #expect(encodeWithTinyWriter(Named(record: name, field: "eggs")) == .err(.unsupportedName(name)))
+        #expect(encodeWithTinyWriter(Named(record: "Bird", field: name)) == .err(.unsupportedName(name)))
+    }
 }

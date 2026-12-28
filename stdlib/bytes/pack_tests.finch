@@ -270,6 +270,9 @@ func repeatCountsAndPaddingHaveDistinctValueCounts() {
 
 @Test
 func formatDiagnosticsPointToTheOffendingByte() {
+    // The order comes first or not at all, and `struct` of Python ignores the same spaces.
+    for (format, at) in [("i<", 1), ("4<i", 1), ("<>i", 1), ("i>", 1), ("i@", 1)] { #expect(calcSize(format) == .err(.invalidFormat("unsupported format specifier", at))) }
+    for format in ["=ih", "@ih", "<i h", "<\ti\r\nh "] { #expect(pack(format, [.i32(1), .i16(2)]) == .ok([1, 0, 0, 0, 2, 0])) }
     #expect(calcSize("Bé") == .err(.invalidFormat("unsupported format specifier", 1)))
     #expect(calcSize("B\u{301}") == .err(.invalidFormat("unsupported format specifier", 1)))
     #expect(calcSize("<1 H") == .err(.invalidFormat("unsupported format specifier", 2)))
