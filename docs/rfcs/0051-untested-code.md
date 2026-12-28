@@ -1,6 +1,6 @@
 # RFC 0051: Show the code that no test runs
 
-**Status:** Proposed, not implemented. *Today* describes the compiler at `305a65c6` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It takes over `finch test --coverage` from the future possibilities of [RFC 0050 on generated tests](0050-generated-tests.md#future-possibilities).
+**Status:** Accepted by Ryan on 27 December 2026, with every recommendation. Not implemented. It begins when the first version of `finch mutate` is on `main`. *Today* describes the compiler at `305a65c6` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It takes over `finch test --coverage` from the future possibilities of [RFC 0050 on generated tests](0050-generated-tests.md#future-possibilities).
 
 ## Summary
 
@@ -230,11 +230,11 @@ Does more coverage mean better tests? [A study of large Java programs](https://c
 
 ## Unresolved questions
 
-- **220. Should this be built after the first version of `finch mutate`, and before its other kinds?** Recommended: yes. It is the smaller step, and more people know what it means.
-- **221. Should it list only code that never ran, and leave the values of conditions to `finch mutate`?** Recommended: yes. The other answer gives longer lists that say the same as `condition` and `side`.
-- **222. Should there be no required percentage, only `--deny-untested`, best with `--changed`?** Recommended: yes. A share per file is there with `-v` for those who want to follow it.
-- **223. Should a comment leave a place out, as `// finch-coverage: allow(untested)`?** Recommended: yes. Without it, `--deny-untested` forces somebody to write a test without use.
-- **224. Should LCOV carry the number of tests that reach a line, in the field for how often it ran?** Recommended: yes. The other answer is always 1, and we do not count runs.
+- **220. Should this be built after the first version of `finch mutate`, and before its other kinds?** **Answered** on 27 December 2026: yes. It is the smaller step, and more people know what it means.
+- **221. Should it list only code that never ran, and leave the values of conditions to `finch mutate`?** **Answered** on 27 December 2026: yes. The other answer gives longer lists that say the same as `condition` and `side`.
+- **222. Should there be no required percentage, only `--deny-untested`, best with `--changed`?** **Answered** on 27 December 2026: yes. A share per file is there with `-v` for those who want to follow it.
+- **223. Should a comment leave a place out, as `// finch-coverage: allow(untested)`?** **Answered** on 27 December 2026: yes. Without it, `--deny-untested` forces somebody to write a test without use.
+- **224. Should LCOV carry the number of tests that reach a line, in the field for how often it ran?** **Answered** on 27 December 2026: yes. The other answer is always 1, and we do not count runs.
 
 ## Future possibilities
 

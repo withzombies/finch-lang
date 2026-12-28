@@ -10,12 +10,6 @@ Those of a paused RFC stay in the RFC.
 - **198.** Should `[T]` and `[K: V]` encode and decode through an `Encoder` or `Decoder` that a program writes? Today an array or a dictionary codes only through the encoder and decoder of the runtime, so a handwritten format cannot carry one. Recommended: yes, by calls on the `Encoder` and `Decoder` traits, with the runtime's own pair kept as the fast path.
 
 - **219.** Should each try of a property test have a memory limit of its own, besides the limit of the test ([RFC 0050](0050-generated-tests.md))? Recommended: no.
-- **220 to 224**, on `finch test --coverage`, in [RFC 0051](0051-untested-code.md#unresolved-questions):
-  - **220.** Build it after the first version of `finch mutate`, and before its other kinds? Recommended: yes.
-  - **221.** List only code that never ran, and leave the values of conditions to `finch mutate`? Recommended: yes.
-  - **222.** No required percentage, only `--deny-untested`? Recommended: yes.
-  - **223.** A comment that leaves a place out, `// finch-coverage: allow(untested)`? Recommended: yes.
-  - **224.** Let LCOV carry the number of tests that reach a line? Recommended: yes.
 
 ## Answered lately
 
@@ -59,6 +53,8 @@ Questions 129 to 135 of [RFC 0044](0044-collections.md#unresolved-questions) and
 Questions 113 to 122 of [RFC 0042](0042-published-libraries.md#unresolved-questions) were all answered on 26 December 2026. Ryan confirmed the reading of answer 120 and the design for archives.
 
 Questions 105 to 112 are in the paused [RFC 0039](0039-locale-formats.md#unresolved-questions), all answered on 26 December 2026.
+
+Questions 220 to 224 of [RFC 0051](0051-untested-code.md#unresolved-questions) were answered on 27 December 2026: all yes.
 
 Questions 200 to 218 were answered on 27 December 2026, in [RFC 0047](0047-test-support.md), [RFC 0049](0049-bulk-rows.md) and [RFC 0050](0050-generated-tests.md).
 

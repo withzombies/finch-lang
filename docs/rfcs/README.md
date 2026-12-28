@@ -27,7 +27,7 @@ right where an old RFC differs.
 | [0043 Join arrays with `+` and grow them with `+=`](0043-array-operators.md) | Stage 1 implemented | On `main` since 26 December 2026. `+` and `+=` work for two arrays of one type. Building a chain at once is open. `appending(contentsOf:)` stays. |
 | [0045 Smaller traits that compose](0045-smaller-traits.md) | Built | Accepted by Ryan on 26 December 2026. A few traits are split, five merged and six removed. All is done. |
 | [0050 Tests that find what nobody thought of](0050-generated-tests.md) | Accepted | By Ryan on 27 December 2026. Property tests first, then `finch mutate`, and `finch fuzz` if the first two are used. Begins when each test has a process of its own (RFC 0047). Mutations get 55 kinds and an interface that is internal first and public later. |
-| [0051 Show the code that no test runs](0051-untested-code.md) | Proposed | A decision on questions 220 to 224. `finch test --coverage` lists the places that no test reaches. |
+| [0051 Show the code that no test runs](0051-untested-code.md) | Accepted | By Ryan on 27 December 2026. Begins when the first version of `finch mutate` is on `main`. `finch test --coverage` lists the places that no test reaches. |
 
 [All open questions on one page](questions.md), with a recommendation for each.
 
