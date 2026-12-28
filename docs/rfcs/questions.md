@@ -9,6 +9,14 @@ Those of a paused RFC stay in the RFC.
 - **197.** Should a module constant and a default argument accept every operator that a function body does? [The guide](../../guide/src/basics.md#checked-vs-wrapping-arithmetic) says they "use the same arithmetic as a function body", but the compiler evaluates only part of it there: it refuses `<` and the other comparisons of two computed values, `&`, `|`, `^`, `<<`, `>>`, `~`, `Float64` arithmetic and a truncating conversion. Recommended: yes, evaluate them with the rules of a function body, including its overflow errors, so that the sentence in the guide is true.
 - **198.** Should `[T]` and `[K: V]` encode and decode through an `Encoder` or `Decoder` that a program writes? Today an array or a dictionary codes only through the encoder and decoder of the runtime, so a handwritten format cannot carry one. Recommended: yes, by calls on the `Encoder` and `Decoder` traits, with the runtime's own pair kept as the fast path.
 
+- **219.** Should each try of a property test have a memory limit of its own, besides the limit of the test ([RFC 0050](0050-generated-tests.md))? Recommended: no.
+- **220 to 224**, on `finch test --coverage`, in [RFC 0051](0051-untested-code.md#unresolved-questions):
+  - **220.** Build it after the first version of `finch mutate`, and before its other kinds? Recommended: yes.
+  - **221.** List only code that never ran, and leave the values of conditions to `finch mutate`? Recommended: yes.
+  - **222.** No required percentage, only `--deny-untested`? Recommended: yes.
+  - **223.** A comment that leaves a place out, `// finch-coverage: allow(untested)`? Recommended: yes.
+  - **224.** Let LCOV carry the number of tests that reach a line? Recommended: yes.
+
 ## Answered lately
 
 Ryan answered these on 26 December 2026.
@@ -52,4 +60,6 @@ Questions 113 to 122 of [RFC 0042](0042-published-libraries.md#unresolved-questi
 
 Questions 105 to 112 are in the paused [RFC 0039](0039-locale-formats.md#unresolved-questions), all answered on 26 December 2026.
 
-The next free number is 199.
+Questions 200 to 218 were answered on 27 December 2026, in [RFC 0047](0047-test-support.md), [RFC 0049](0049-bulk-rows.md) and [RFC 0050](0050-generated-tests.md).
+
+The next free number is 225.
