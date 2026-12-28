@@ -162,7 +162,8 @@ always. A name runs only some tests, and the list shows what these do not reach.
 With `--lib` or `--test` it leaves out programs in `src/bin`.
 
 A place is noted once in each process and only read afterwards. So tasks do
-not wait for each other, and the tests stay nearly as fast. A test that traps, is
+not wait for each other. The tests of the library take up to 4% longer. A test that
+spends its time in calls of very small functions can take more than twice as long. A test that traps, is
 stopped by its limit or ends its process keeps what it reached.
 
 One thing differs in a program for coverage. A function that ends with a call

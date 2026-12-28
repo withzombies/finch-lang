@@ -171,7 +171,7 @@ The LCOV file has `SF`, `FN`, `FNDA`, `DA` and `BRDA` records with paths from th
 - One more kind of build, with a cached program of its own.
 - Some entries are not worth a test, and people may write empty tests to make them go away. This is why there is no percentage to reach.
 - One list more to keep right: each new form in the language has to say which places it has.
-- Tests run slower with it. We have only a related number, under [What was checked](#what-was-checked).
+- Tests run slower with it, a loop of small calls more than twice as slow. See [What was checked](#what-was-checked).
 
 ## Rationale and alternatives
 
@@ -259,6 +259,16 @@ Does more coverage mean better tests? [A study of large Java programs](https://c
 | `shlex` | 212 | 40 | 0 | 1.3 s |
 
 **Measured before, for RFC 0050:** counters in every block made TOML 9% and CSV 18% slower, optimized, on one core. The marks here are different, and I have not measured them.
+
+**Measured on 28 December 2026 with the marks of step 1**, on Linux arm64 with other work on the machine, best of 4 to 9 runs. The time of a loop includes the start of `finch`. I measured `uri` and `compress` in release again, because their first numbers, -24% and 9%, came from other work on the machine.
+
+| Test | Without | With | More |
+| --- | --- | --- | --- |
+| 8 modules of the library, both profiles, one core | 0.07 to 4.5 s | 0.07 to 4.6 s | -1% to 4% |
+| Loop that calls a function with two decisions, one task | 3.16 s | 7.78 s | 146% |
+| Such a loop with the same decisions in its own body, one task | 2.18 s | 2.68 s | 23% |
+
+**The limit of 20% holds for the library and not for the loops.** The read and the jump are the smaller part. A small function that calls nothing has no check of the stack. The first time at a place calls the runtime, so with a mark the function gets that check, and each call of it pays. On the 8 fast cores the first loop needs 7.7 s of processor time with 1, 10 and 40 tasks, so the tasks do not disturb each other. The machine was too busy to tell from the clock whether 10 cores gain as much as before.
 
 **Read:** the linked pages. The claims on Google's papers come from the papers themselves. For SlipCover I read only the abstract. For the study of Java programs, for JaCoCo and for branches in Swift, Rust and Go I read summaries of the linked pages.
 
