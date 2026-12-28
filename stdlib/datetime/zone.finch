@@ -27,7 +27,6 @@ pub struct TimeZone: Equatable, Debug {
     let transitions: [Int]
     let typeIndices: [Int]
     let infos: [TzInfo]
-    let initialInfoIndex: Int
     let posixFooter: PosixTzRule?
 }
 
@@ -45,7 +44,6 @@ impl TimeZone {
             transitions: [],
             typeIndices: [],
             infos: [],
-            initialInfoIndex: 0,
             posixFooter: nil
         )
     }
@@ -59,7 +57,6 @@ impl TimeZone {
             transitions: [],
             typeIndices: [],
             infos: [],
-            initialInfoIndex: 0,
             posixFooter: nil
         )
     }
@@ -114,7 +111,6 @@ impl TimeZone {
                 transitions: block.transitions,
                 typeIndices: block.typeIndices,
                 infos: block.infos,
-                initialInfoIndex: block.initialInfoIndex,
                 posixFooter: footerRule
             )
         )
@@ -257,12 +253,13 @@ impl TimeZone {
                 return evalPosixRule(rule, utcSeconds: utcSeconds)
             }
             if !self.infos.isEmpty {
-                return self.infos[self.initialInfoIndex]
+                return self.infos[0]
             }
             return TzInfo(utOffset: 0, isDst: false, abbrev: "UTC")
         }
+        // RFC 9636, section 3.2: the first type holds until the first change.
         if utcSeconds < self.transitions[0] {
-            return self.infos[self.initialInfoIndex]
+            return self.infos[0]
         }
         if utcSeconds >= self.transitions[count - 1] {
             if let rule = self.posixFooter {

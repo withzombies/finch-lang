@@ -348,7 +348,6 @@ struct TzifBlock {
     let transitions: [Int]
     let typeIndices: [Int]
     let infos: [TzInfo]
-    let initialInfoIndex: Int
 }
 
 func parseTzifBlock(
@@ -411,25 +410,15 @@ func parseTzifBlock(
     mapTzPack(reader.skip(skipTail), f"truncated TZif tail metadata for '{tzName}'")?
 
     var infos: [TzInfo] = []
-    var initialIdx = 0
-    var foundInitialStd = false
     i = 0
     while i < header.typeCnt {
         let abbr = extractAbbrev(abbrevs, offset: rawDesigIdx[i])
         infos = infos.appending(TzInfo(utOffset: rawOffsets[i], isDst: rawIsDst[i], abbrev: abbr))
-        if !foundInitialStd && !rawIsDst[i] {
-            initialIdx = i
-            foundInitialStd = true
-        }
         i += 1
-    }
-    if header.timeCnt == 0 {
-        initialIdx = 0
     }
     return .ok(TzifBlock(
         transitions: transitions,
         typeIndices: typeIndices,
         infos: infos,
-        initialInfoIndex: initialIdx
     ))
 }

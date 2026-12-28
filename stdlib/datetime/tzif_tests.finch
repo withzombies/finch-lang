@@ -9,12 +9,12 @@ struct ZoneType {
 }
 
 // `version` is the byte in the file. Everything but the first version has the block twice.
-func zoneFile(version: String, times: [Int], types: [Int], kinds: [ZoneType], names: String, footer: String = "") -> [UInt8] {
+func zoneFile(version: String, times: [Int], types: [Int], kinds: [ZoneType], names: String, footer: String = "", leaps: Int = 0, marks: Int = 0) -> [UInt8] {
     let out = ByteWriter.empty()
     let block = { (isWide: Bool) in
         out.writeBytes(("TZif" + version).utf8.toArray())
         out.writeBytes("\0".repeating(15).utf8.toArray())
-        for count in [0, 0, 0, times.count, kinds.count, names.utf8.count] { out.writeU32BE(UInt32(count)) }
+        for count in [marks, marks, leaps, times.count, kinds.count, names.utf8.count] { out.writeU32BE(UInt32(count)) }
         for t in times { if isWide { out.writeI64BE(Int64(t)) } else { out.writeI32BE(Int32(t)) } }
         for index in types { out.writeU8(UInt8(index)) }
         for kind in kinds {
@@ -23,6 +23,8 @@ func zoneFile(version: String, times: [Int], types: [Int], kinds: [ZoneType], na
             out.writeU8(UInt8(kind.name))
         }
         out.writeBytes(names.utf8.toArray())
+        // Leap seconds and two flags for each type. No program here needs them.
+        out.writeBytes("\u{1}".repeating(leaps * (if isWide { 12 } else { 8 }) + marks * 2).utf8.toArray())
     }
     block(false)
     if version != "\0" {
@@ -57,6 +59,13 @@ func eachVersionOfAFileIsRead() {
     // Only the wide block has room for this one.
     let late = zoneFile(version: "2", times: [], types: [], kinds: twoKinds, names: "A\0BC\0", footer: "D-5")
     #expect(readZone(late).map { zone in shown(zone, 0) } == .ok("18000 D"))
+    let full = zoneFile(version: "3", times: [100], types: [1], kinds: twoKinds, names: "A\0BC\0", footer: "D-5", leaps: 27, marks: 2)
+    #expect(readZone(full).map { zone in [99, 100].map { t in shown(zone, t) } } == .ok(["3600 A", "18000 D"]))
+    let first = zoneFile(version: "\0", times: [100], types: [1], kinds: twoKinds, names: "A\0BC\0", leaps: 27, marks: 2)
+    #expect(readZone(first).map { zone in [99, 100].map { t in shown(zone, t) } } == .ok(["3600 A", "7200 BC*"]))
+    // The first type holds until the first change, in summer too.
+    let summer = readZone(smallFile(times: [100], types: [1], kinds: [twoKinds[1], twoKinds[0]]))
+    #expect(summer.map { zone in [99, 100].map { t in shown(zone, t) } } == .ok(["7200 BC*", "3600 A"]))
     // Names can share their end, and a name can be empty.
     let shared = readZone(smallFile(times: [], types: [], kinds: [ZoneType(offset: 0, isDst: false, name: 1)], names: "LMT\0"))
     #expect(shared.map { zone in shown(zone, 0) } == .ok("0 MT"))
