@@ -69,8 +69,9 @@ func instantCalendarProjectionPreservesTheActualInstant() {
 
 @Test
 func instantCodecChecksCalendarBoundsInsideEvents() {
-    for text in ["-9999-01-01T00:00:00Z", "0000-01-01T00:00:00Z", "9999-12-31T23:59:59.999999999Z"] {
-        let instant = Instant.parseRfc3339(text).unwrapOr(Instant.unixEpoch())
+    for text in ["-9999-01-01T00:00:00Z", "-0001-12-31T23:59:59.5Z", "0000-01-01T00:00:00Z", "9999-12-31T23:59:59.999999999Z"] {
+        let civil = #require(CivilDateTime.parseIso(text.dropLast(1)))
+        let instant = #require(civil.inZone(TimeZone.utc())).instant
         #expect(instant.checkedRfc3339() == .ok(text))
         let decoded: Result<Instant, JsonError> = json.decode(json.encode(instant).unwrapOr(""))
         #expect(decoded == .ok(instant))

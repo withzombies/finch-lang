@@ -68,7 +68,8 @@ impl UtcOffset {
 }
 
 impl strings.FromText for UtcOffset {
-    /// Parses an ISO 8601 / RFC 3339 UTC offset (`"Z"`, `"z"`, `"+05:30"`, `"-05:00"`, `"+0530"`, `"-04:56:02"`).
+    /// Parses an ISO 8601 UTC offset (`"Z"`, `"z"`, `"+05:30"`, `"-05:00"`, `"+0530"`, `"-04:56:02"`).
+    /// A timestamp of RFC 3339 allows only `"Z"` and `"+05:30"`.
     static func parse(_ text: String) -> Result<UtcOffset, DateTimeError> {
         let raw = text.utf8.toArray()
         if raw.isEmpty {

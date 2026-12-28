@@ -133,7 +133,10 @@ impl Zoned {
     /// Parses an RFC 9557 IXDTF timestamp (e.g. `"2026-12-17T10:16:47-05:00[America/New_York]"`),
     /// checking any local offset against the zone. `Z` and `-00:00` give only the instant.
     /// Valid elective extensions are ignored. Unsupported critical extensions fail.
-    pub static func parseRfc9557(_ text: String) -> Result<Zoned, DateTimeError> {
+    /// The part before the zone has the form of `Instant.parseRfc3339`.
+    pub static func parseRfc9557(_ text: String) -> Result<Zoned, DateTimeError> { Zoned.read(text, isOwn: false) }
+
+    static func read(_ text: String, isOwn: Bool) -> Result<Zoned, DateTimeError> {
         let raw = text.utf8
         guard let bracketStart = text.byteOffset(of: "[") else {
             return .err(.invalidFormat(f"missing RFC 9557 '[TimeZone]' annotation in '{text}'"))
@@ -155,11 +158,11 @@ impl Zoned {
             return .err(.invalidFormat("invalid UTF-8 time zone annotation"))
         }
         validateRfc9557Suffixes(text, from: bracketEnd + 1)?
-        let (inst, assertedOffset) = parseRfc3339Parts(rfc3339Part)?
+        let (inst, assertedOffset) = timestampParts(rfc3339Part, beforeZero: isOwn, offsetSeconds: isOwn)?
         let tz: TimeZone = if tzName == "UTC" || tzName == "Z" {
             TimeZone.utc()
         } else if tzName.hasPrefix("+") || tzName.hasPrefix("-") {
-            TimeZone.fixed(UtcOffset.parse(tzName)?)
+            TimeZone.fixed(timestampOffset(tzName, seconds: isOwn)?)
         } else {
             TimeZone.iana(tzName)?
         }
@@ -204,7 +207,8 @@ impl Encode for Zoned {
 impl Decode for Zoned {
     static func decode<D: Decoder>(from decoder: D) -> Result<Zoned, DecodeError> {
         let raw = decoder.string()?
-        return match Zoned.parseRfc9557(raw) {
+        // `encode` can write a year before 0, and an offset with seconds from before the time zones.
+        return match Zoned.read(raw, isOwn: true) {
             case let .ok(z) => .ok(z)
             case .err(_) => .err(.invalidValue("Zoned"))
         }

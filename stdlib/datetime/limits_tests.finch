@@ -71,6 +71,50 @@ func aTimestampHasADateATimeAndAnOffset(_ text: String, _ kind: String) {
     #expect(kindOf(Instant.parseRfc3339(text)) == kind)
 }
 
+/// ISO 8601 has more forms than RFC 3339 and RFC 9557, and the RFC has fractions and leap seconds that
+/// this library does not. The first lines are examples of the RFC, section 5.8.
+// https://www.rfc-editor.org/rfc/rfc3339.html#section-5.6
+@Test(arguments: [
+    ("1985-04-12T23:20:50.52Z", "fine"), ("1996-12-19T16:39:57-08:00", "fine"), ("1937-01-01T12:00:27.87+00:20", "fine"), ("2024-01-01T00:00:00-00:00", "fine"), ("0000-01-01T00:00:00Z", "fine"),
+    ("1985-04-12t23:20:50.52z", "fine"), ("1985-04-12 23:20:50.52Z", "fine"), ("2024-01-01T00:00:00.123456789Z", "fine"),
+    ("2024-01-01T00:00:00,5Z", "format"), ("2024-01-01T00:00:00,5+01:00", "format"), ("2024-01-01T00:00:00+0100", "format"), ("2024-01-01T00:00:00+010000", "format"), ("2024-01-01T00:00:00+01:00:00", "format"),
+    ("+2024-01-01T00:00:00Z", "format"), ("-2024-01-01T00:00:00Z", "format"), ("-0001-01-01T00:00:00Z", "format"), ("-0000-01-01T00:00:00Z", "format"), ("12024-01-01T00:00:00Z", "format"),
+    ("2024-01-01T00:00:00.Z", "format"), ("2024-01-01T00:00:00.1234567890Z", "format"), ("2024-01-01T00:00:00-24:00", "range"), ("2024-01-01T00:00:00+00:60", "range"),
+    ("1990-12-31T23:59:60Z", "time 23 59 60 0"), ("1990-12-31T15:59:60-08:00", "time 15 59 60 0"),
+])
+func aTimestampHasTheFormOfTheRfc(_ text: String, _ kind: String) {
+    #expect(kindOf(Instant.parseRfc3339(text)) == kind)
+    // A year before 0 is the one form that only the codec reads, because it writes it.
+    let read: Result<Instant, JsonError> = json.decode(f"\"{text}\"")
+    #expect(read.isOk == (kind == "fine" || text.hasPrefix("-2024") || text.hasPrefix("-0001")))
+    #expect(kindOf(Zoned.parseRfc9557(text + "[UTC]")) == if text.contains("+") && kind == "fine" || text.contains("-08:00") && kind == "fine" { "format" } else { kind })
+}
+
+@Test
+func aZoneNameThatIsAnOffsetHasHoursAndMinutes() {
+    for (zone, kind) in [("+05:30", "fine"), ("+0530", "format"), ("+05:30:00", "format"), ("+05", "format")] {
+        #expect(kindOf(Zoned.parseRfc9557(f"2024-01-01T00:00:00Z[{zone}]")) == kind)
+    }
+}
+
+/// What the codec writes comes back, also in years and offsets that the RFC does not have.
+@Test
+func theCodecReadsWhatItWrites() {
+    let newYork = #require(TimeZone.iana("America/New_York"))
+    let odd = TimeZone.fixed(#require(UtcOffset.fromSeconds(-3601)))
+    for zone in [TimeZone.utc(), newYork, odd] {
+        for text in ["-0044-03-15T12:00:00", "1800-01-01T00:00:00.5", "2024-07-01T00:00:00"] {
+            let zoned = #require(#require(CivilDateTime.parseIso(text)).inZone(zone))
+            let read: Result<Zoned, JsonError> = json.encode(zoned).andThen { written in json.decode(written) }
+            #expect(read == .ok(zoned))
+        }
+    }
+    let old = #require(#require(CivilDateTime.parseIso("1800-01-01T00:00:00")).inZone(newYork)).toRfc9557()
+    #expect(old == "1800-01-01T00:00:00-04:56:02[America/New_York]" && kindOf(Zoned.parseRfc9557(old)) == "format")
+    let instant: Result<Instant, JsonError> = json.decode("\"1800-01-01T00:00:00-04:56:02\"")
+    #expect(instant.isErr)
+}
+
 @Test
 func aLocalTimestampHasASeparator() {
     #expect(CivilDateTime.parseIso("2024-02-29 23:59") == CivilDateTime.of(year: 2024, month: 2, day: 29, hour: 23, minute: 59, second: 0))

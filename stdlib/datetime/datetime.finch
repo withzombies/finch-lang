@@ -170,15 +170,19 @@ impl Instant {
     }
 
     /// Formats the UTC calendar date and time, or returns `.outOfRange` when
-    /// the instant lies outside the supported calendar.
+    /// the instant lies outside the supported calendar. A year before 0 has a sign.
+    /// RFC 3339 has no such years, so `parseRfc3339` refuses them.
     pub func checkedRfc3339() -> Result<String, DateTimeError> {
         let dt = epochSecondsToCivilParts(self.epochSeconds, nanos: self.nanosecond)?
         return .ok(f"{dt.formatIso()}Z")
     }
 
     /// Parses an RFC 3339 timestamp with `Z` or numeric `±HH:MM` offset into a UTC `Instant`.
+    /// Other forms of ISO 8601 are errors: a comma before a fraction, `+0100`, a year with a
+    /// sign. `t` and `z` can be small, and a space can stand for `T`. A fraction has at most
+    /// 9 digits, and a leap second (`:60`) is an error.
     pub static func parseRfc3339(_ text: String) -> Result<Instant, DateTimeError> {
-        let (instant, _) = parseRfc3339Parts(text)?
+        let (instant, _) = timestampParts(text)?
         return .ok(instant)
     }
 
@@ -261,8 +265,9 @@ impl Encode for Instant {
 impl Decode for Instant {
     static func decode<D: Decoder>(from decoder: D) -> Result<Instant, DecodeError> {
         let raw = decoder.string()?
-        return match Instant.parseRfc3339(raw) {
-            case let .ok(inst) => .ok(inst)
+        // `encode` can write a year before 0.
+        return match timestampParts(raw, beforeZero: true) {
+            case let .ok(parts) => .ok(parts.0)
             case .err(_) => .err(.invalidValue("Instant"))
         }
     }
@@ -284,7 +289,8 @@ impl Display for DateTimeError {
 
 // Private helpers
 
-// Accept 'T', 't' or a space between the ISO date and clock fields.
+// Accept 'T', 't' or a space between the ISO date and clock fields. RFC 3339 section 5.6 leaves
+// the space to the program.
 func dateTimeSeparator(_ text: String) -> Int? {
     text.utf8.firstIndex(where: { byte in byte == 84 || byte == 116 || byte == 32 })
 }
@@ -292,36 +298,36 @@ func dateTimeSeparator(_ text: String) -> Int? {
 // Keep the optional local-offset assertion separate from the instant.
 // RFC 9557 section 3.4 lets Z and -00:00 describe a UTC instant in any zone.
 // +00:00 makes the stronger claim that the local offset is zero.
-func parseRfc3339Parts(_ text: String) -> Result<(Instant, UtcOffset?), DateTimeError> {
+//
+// RFC 3339 has one form: four digits for the year, seconds, a point before a fraction and an
+// offset of hours and minutes. The codecs also read what they write and the RFC does not allow:
+// a year before 0 with its sign, and in `Zoned` an offset with seconds.
+func timestampParts(_ text: String, beforeZero: Bool = false, offsetSeconds: Bool = false) -> Result<(Instant, UtcOffset?), DateTimeError> {
     let raw = text.utf8
     if raw.count < 20 {
         return .err(.invalidFormat(f"RFC 3339 timestamp too short: '{text}'"))
     }
-    guard let sepPos = dateTimeSeparator(text) else {
-        return .err(.invalidFormat(f"missing date/time separator in '{text}'"))
+    let isBeforeZero = beforeZero && raw[0] == 45
+    let sepPos = if isBeforeZero { 11 } else { 10 }
+    guard let dateStr = text.slice(utf8: 0..<sepPos), dateTimeSeparator(text) == .some(sepPos) else {
+        return .err(.invalidFormat(f"expected YYYY-MM-DD and a separator in '{text}'"))
     }
     // The offset starts with 'Z', 'z', '+' or '-' after the separator.
     guard let offPos = raw.firstIndex(where: { byte in
         byte == 90 || byte == 122 || byte == 43 || byte == 45
-    }, in: (sepPos + 1)..<raw.count) else {
+    }, in: (sepPos + 1)..<raw.count),
+    let timeStr = text.slice(utf8: (sepPos + 1)..<offPos), let offStr = text.slice(utf8: offPos..<raw.count) else {
         return .err(.invalidFormat(f"missing UTC offset ('Z' or '±HH:MM') in '{text}'"))
     }
-    guard let dateStr = text.slice(utf8: 0..<sepPos) else {
-        return .err(.invalidFormat("invalid UTF-8 date slice"))
-    }
-    guard let timeStr = text.slice(utf8: (sepPos + 1)..<offPos) else {
-        return .err(.invalidFormat("invalid UTF-8 time slice"))
-    }
-    guard let offStr = text.slice(utf8: offPos..<raw.count) else {
-        return .err(.invalidFormat("invalid UTF-8 offset slice"))
-    }
     let date = CivilDate.parseIso(dateStr)?
-    // RFC 3339 requires HH:MM:SS[.frac] (at least 8 bytes)
+    if isBeforeZero && date.year == 0 { return .err(.invalidFormat(f"the year 0 has no sign in '{text}'")) }
+    // At least HH:MM:SS. ISO 8601 also allows a comma before a fraction.
     if timeStr.utf8.count < 8 {
         return .err(.invalidFormat(f"RFC 3339 time requires seconds (HH:MM:SS): '{timeStr}'"))
     }
+    if timeStr.contains(",") { return .err(.invalidFormat(f"expected '.' before a fraction in '{text}'")) }
     let time = CivilTime.parseIso(timeStr)?
-    let off = UtcOffset.parse(offStr)?
+    let off = timestampOffset(offStr, seconds: offsetSeconds)?
     let localSecs = civilPartsToLocalEpochSeconds(CivilDateTime(date: date, time: time))
     guard let utcSecs = localSecs.checkedSubtract(off.totalSeconds) else {
         return .err(.outOfRange("RFC 3339 timestamp epoch overflow"))
@@ -331,6 +337,15 @@ func parseRfc3339Parts(_ text: String) -> Result<(Instant, UtcOffset?), DateTime
         return .ok((instant, nil))
     }
     return .ok((instant, .some(off)))
+}
+
+// `UtcOffset.parse` also reads other forms of ISO 8601, such as +0100.
+func timestampOffset(_ text: String, seconds: Bool) -> Result<UtcOffset, DateTimeError> {
+    match text.utf8.count {
+        case 1 | 6 => UtcOffset.parse(text)
+        case 9 if seconds => UtcOffset.parse(text)
+        case _ => .err(.invalidFormat(f"expected 'Z' or '±HH:MM', got '{text}'"))
+    }
 }
 
 let NANOS_PER_SEC: Int = 1_000_000_000

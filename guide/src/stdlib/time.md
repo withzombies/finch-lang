@@ -317,6 +317,32 @@ it. The same limit applies when reading a timestamp written by
 `Zoned.toRfc3339()` or `Zoned.toRfc9557()`. To preserve a wider fixed
 offset, save its `totalSeconds` alongside the instant.
 
+### Reading a timestamp
+
+`Instant.parseRfc3339` reads the form of [RFC
+3339](https://www.rfc-editor.org/rfc/rfc3339.html#section-5.6) and no other form of ISO 8601:
+
+```finch
+import datetime
+
+func main() {
+    precondition(Instant.parseRfc3339("2026-07-15T02:30:00.5+01:00").isOk)
+    // `t` and `z` may be small, and a space may stand for `T`.
+    precondition(Instant.parseRfc3339("2026-07-15 02:30:00z").isOk)
+    for text in ["2026-07-15T02:30:00,5Z", "2026-07-15T02:30:00+0100", "+2026-07-15T02:30:00Z", "-0044-03-15T12:00:00Z"] {
+        precondition(Instant.parseRfc3339(text).isErr)
+    }
+}
+```
+
+A leap second (`:60`) and a fraction with more than 9 digits are errors too, although the RFC
+allows them. `toRfc3339` writes a year before 0 with its sign, which the RFC does not have. JSON
+and other codecs read such an `Instant` back. In your own code, use `CivilDateTime.parseIso` for
+the part before the offset, and `inZone`. It reads a year with a sign.
+
+PostgreSQL writes an offset as `+00`. In a query, let it write the form of the RFC:
+`to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.
+
 ### Dates in mail and HTTP headers
 
 Both headers have a fixed form with English names. `toRfc5322()` writes the date of a mail and
@@ -369,7 +395,9 @@ func main() -> Result<Void, DateTimeError> {
 Finch requires one zone. After it, the parser checks the syntax of
 elective tags such as `[u-ca=iso8601]` and discards them. A second
 zone, a malformed tag, or a critical extension Finch cannot interpret
-returns an error. Decoding a `Zoned` value from JSON follows the same rules.
+returns an error. The part before the zone has [the form of RFC 3339](#reading-a-timestamp).
+Decoding a `Zoned` value from JSON follows the same rules, and also reads a year before 0 and
+an offset with seconds, because `Zoned` writes them. New York had `-04:56:02` in 1800.
 
 ### Constructing a local meeting
 
