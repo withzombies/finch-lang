@@ -119,10 +119,12 @@ func sqlRewriteSkipsQuotesAndComments() {
     ("SELECT 1 --\n, ? -- ?", .mysql, "SELECT 1 --\n, ? -- ?", 1),
     // In PostgreSQL only E'...' has escapes, and only there does the quote continue.
     ("SELECT E'a\\'?', 'b\\', ?, type'c\\'", .postgres, "SELECT E'a\\'?', 'b\\', $1, type'c\\'", 1),
+    ("SELECT e'a\\'?', ?", .postgres, "SELECT e'a\\'?', $1", 1),
     ("SELECT $$?$$, $a$ $1 $b$ ? $a$, $1", .postgres, "SELECT $$?$$, $a$ $1 $b$ ? $a$, $1", 1),
     // The second part continues the first and has the same escapes.
     ("SELECT E'a' -- ?\n  'b\\'?', ?, 'c' 'd\\', ?", .postgres, "SELECT E'a' -- ?\n  'b\\'?', $1, 'c' 'd\\', $2", 2),
     ("SELECT 1 -- a\r, ?", .postgres, "SELECT 1 -- a\r, $1", 1),
+    ("SELECT 1 # a\r, ?\n, ?", .mysql, "SELECT 1 # a\r, ?\n, ?", 1),
     ("SELECT ?, $a$ ? $b$ ?", .postgres, "SELECT $1, $a$ ? $b$ ?", 1),
     ("SELECT cost$1, /* a /* ? */ ? */ ?", .postgres, "SELECT cost$1, /* a /* ? */ ? */ $1", 1),
     ("SELECT tags ? $1, data @? $2", .postgres, "SELECT tags ? $1, data @? $2", 2),
