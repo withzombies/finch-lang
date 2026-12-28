@@ -114,25 +114,27 @@ impl BigUInt {
     }
 
     /// Shifts left by `bits` positions (returns `self` unchanged if `bits <= 0` or `self` is zero).
+    /// Stops the program for more than 16,777,216 bits.
     pub func shl(_ bits: Int) -> BigUInt {
         if bits <= 0 || self.bytes.isEmpty {
             return self
         }
-        return match rt_bignum_shl(self.bytes, bits) {
-            case let .ok(bytes) => makeBigUInt(bytes)
-            case .err(_) => self
+        guard case let .ok(bytes) = rt_bignum_shl(self.bytes, bits) else {
+            while true { precondition(false) }
         }
+        return makeBigUInt(bytes)
     }
 
     /// Shifts right by `bits` positions (returns `self` unchanged if `bits <= 0`).
     pub func shr(_ bits: Int) -> BigUInt {
-        if bits <= 0 || self.bytes.isEmpty {
-            return self
+        var kept = self
+        var left = bits
+        while left > 0 && !kept.isZero() {
+            guard case let .ok(bytes) = rt_bignum_shr(kept.bytes, left.min(SHIFT_LIMIT)) else { return BigUInt.zero() }
+            kept = makeBigUInt(bytes)
+            left -= left.min(SHIFT_LIMIT)
         }
-        return match rt_bignum_shr(self.bytes, bits) {
-            case let .ok(bytes) => makeBigUInt(bytes)
-            case .err(_) => BigUInt.zero()
-        }
+        return kept
     }
 
     /// Returns `self - other`, or `nil` when `self < other`.
@@ -239,19 +241,19 @@ impl strings.FromText for BigUInt {
             guard let tail = s.slice(utf8: 2..<s.utf8.count) else {
                 return .err(.invalidSyntax(s))
             }
-            return BigUInt.parseRadix(tail, radix: 16)
+            return BigUInt.parseRadix(tail, radix: 16).mapError { e in withWholeText(e, s) }
         }
         if s.hasPrefix("0b") || s.hasPrefix("0B") {
             guard let tail = s.slice(utf8: 2..<s.utf8.count) else {
                 return .err(.invalidSyntax(s))
             }
-            return BigUInt.parseRadix(tail, radix: 2)
+            return BigUInt.parseRadix(tail, radix: 2).mapError { e in withWholeText(e, s) }
         }
         if s.hasPrefix("0o") || s.hasPrefix("0O") {
             guard let tail = s.slice(utf8: 2..<s.utf8.count) else {
                 return .err(.invalidSyntax(s))
             }
-            return BigUInt.parseRadix(tail, radix: 8)
+            return BigUInt.parseRadix(tail, radix: 8).mapError { e in withWholeText(e, s) }
         }
         return BigUInt.parseRadix(s, radix: 10)
     }
@@ -365,6 +367,9 @@ impl Zero for BigUInt {
 }
 
 // Private helpers
+
+// The most bits that the runtime shifts at once.
+let SHIFT_LIMIT: Int = 16_777_216
 
 func repeatZero(_ count: Int) -> String {
     if count <= 0 {

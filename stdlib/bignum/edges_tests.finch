@@ -1,0 +1,107 @@
+// The ends of each number: texts that are not one, zeros, signs and the limits of the runtime.
+// The values were computed with `int` and `decimal` of CPython.
+
+@Test(arguments: [
+    ("0", "0"), ("-0", "0"), ("+7", "7"), ("00012", "12"), ("1_000", "1000"), ("-0x10", "-16"), ("0XfF", "255"), ("0b101", "5"), ("+0o17", "15"),
+    ("", "error"), ("-", "error"), ("+", "error"), ("--5", "error"), ("+-5", "error"), ("-+5", "error"), (" 5", "error"), ("5 ", "error"), ("0x", "error"), ("0x-1", "error"), ("0xg", "error"), ("0b2", "error"),
+    ("0o8", "error"), ("0_x1", "error"), ("12a", "error"), ("1.0", "error"), ("٣", "error"),
+])
+func aWholeNumberHasOneForm(_ text: String, _ want: String) {
+    let parsed = BigInt.parse(text)
+    if want == "error" {
+        #expect(parsed == .err(.invalidSyntax(text)))
+    } else {
+        #expect(parsed.map { n in f"{n}" } == .ok(want))
+    }
+    let first = text.prefix(1)
+    let isSigned = first == "-" || first == "+"
+    #expect(BigUInt.parse(text).map { n in f"{n}" } == if isSigned || want == "error" { .err(.invalidSyntax(text)) } else { .ok(want) })
+}
+
+@Test(arguments: [
+    ("1e5", "100000"), ("1E+5", "100000"), ("1e-5", "0.00001"), ("-.5e1", "-5"), (".5", "0.5"), ("5.", "5"), ("+1.50", "1.50"), ("1_0.0_1", "10.01"), ("0e9", "0"), ("0e-3", "0.000"), ("-0.0", "0.0"), ("1e-0", "1"),
+    ("", "error"), ("+", "error"), ("-", "error"), (".", "error"), ("_", "error"), ("e5", "error"), ("1e", "error"), ("1e1.5", "error"), ("1e5e5", "error"), ("1e 1", "error"), ("1.2.3", "error"), ("--1", "error"), ("+-1", "error"),
+    ("0x10", "error"), ("NaN", "error"), ("Infinity", "error"), ("1,5", "error"), ("1-2", "error"),
+])
+func aDecimalHasAPointAndAnExponent(_ text: String, _ want: String) {
+    #expect(BigDecimal.parse(text).map { n in f"{n}" } == if want == "error" { .err(.invalidSyntax(text)) } else { .ok(want) })
+}
+
+@Test
+func anExponentHasALimit() {
+    for text in ["1e9223372036854775808", "1e-9223372036854775809", "0e99999999999999999999", "0.1e-9223372036854775807"] { #expect(BigDecimal.parse(text) == .err(.overflow)) }
+}
+
+/// A shift is exact, or it stops the program. It never gives the number back unshifted.
+@Test
+func aShiftOfManyBitsIsExact() {
+    let one = BigUInt.one()
+    let most = one.shl(16_777_216)
+    #expect(most.bitLength() == 16_777_217 && most.testBit(16_777_216) && !most.testBit(16_777_215))
+    #expect(most.shr(16_777_216) == one && most.shr(16_777_217) == BigUInt.zero())
+    let more = most.shl(20)
+    #expect(more.shr(16_777_217) == BigUInt.fromUInt64(524_288) && more.shr(16_777_236) == one && more.shr(Int.max) == BigUInt.zero())
+    for bits in [0, -1, Int.min] { #expect(one.shl(bits) == one && one.shr(bits) == one) }
+    #expect(BigUInt.zero().shl(Int.max) == BigUInt.zero() && BigUInt.zero().shr(5) == BigUInt.zero())
+    #expect(!one.testBit(-1) && !BigUInt.zero().testBit(0))
+}
+
+@Test
+func aNumberFitsInAnInt() {
+    let texts = ["9223372036854775807", "-9223372036854775808", "-9223372036854775807", "0", "9223372036854775808", "-9223372036854775809", "18446744073709551616", "-18446744073709551616"]
+    #expect(texts.map { text in BigInt.parse(text).unwrapOr(BigInt.zero()).toInt() } == [.some(Int.max), .some(Int.min), .some(-Int.max), .some(0), nil, nil, nil, nil])
+}
+
+@Test
+func zeroHasNoInverseAndDividesNothing() {
+    let (zero, one, seven) = (BigInt.zero(), BigInt.one(), BigInt.fromInt(7))
+    #expect(seven.div(zero) == .err(.divisionByZero) && seven.rem(zero) == .err(.divisionByZero) && seven.euclideanDivRem(zero).map { _ in 0 } == .err(.divisionByZero))
+    for modulus in [zero, -one, -seven] {
+        #expect(seven.modPow(exp: BigUInt.one(), modulus: modulus) == .err(.divisionByZero) && seven.modInverse(modulus: modulus) == nil)
+    }
+    #expect(seven.modPow(exp: BigUInt.zero(), modulus: one) == .ok(zero) && seven.modInverse(modulus: one) == nil && zero.modInverse(modulus: seven) == nil)
+    #expect(BigInt.fromInt(-3).modPow(exp: BigUInt.fromUInt64(3), modulus: seven) == .ok(one) && BigInt.fromInt(-3).modInverse(modulus: seven) == .some(BigInt.fromInt(2)))
+    #expect(zero.pow(0) == .ok(one) && BigInt.fromInt(-2).pow(3) == .ok(BigInt.fromInt(-8)) && BigInt.fromInt(-2).pow(-1) == .err(.negativeExponent(-1)))
+    #expect(BigUInt.fromUInt64(2).pow(1_000_001) == .err(.overflow))
+}
+
+@Test
+func aRadixIsTwoTo36() {
+    let n = BigUInt.fromUInt64(123_456_789)
+    for (radix, text) in [(2, "111010110111100110100010101"), (8, "726746425"), (16, "75bcd15"), (36, "21i3v9")] {
+        #expect(n.toRadixString(radix) == .ok(text) && BigUInt.parseRadix(text, radix: radix) == .ok(n) && BigInt.parseRadix("-" + text.uppercased(), radix: radix) == .ok(-BigInt.fromBigUInt(n)))
+    }
+    #expect(BigUInt.zero().toRadixString(7) == .ok("0"))
+    for radix in [-1, 0, 1, 37] { #expect(n.toRadixString(radix) == .err(.invalidRadix(radix)) && BigInt.parseRadix("1", radix: radix) == .err(.invalidRadix(radix))) }
+    #expect(BigInt.parseRadix("-+1", radix: 10) == .err(.invalidSyntax("-+1")) && BigInt.parseRadix("8", radix: 8) == .err(.invalidSyntax("8")))
+}
+
+/// Every pair in the order of `values`.
+@Test
+func bigNumbersHaveAnOrder() {
+    let whole = ["-18446744073709551617", "-256", "-255", "-1", "0", "1", "255", "256", "18446744073709551617"].map { t in BigInt.parse(t).unwrapOr(BigInt.zero()) }
+    let parts = ["-1e30", "-1.01", "-1", "-0.999", "-1e-40", "0", "1e-41", "0.1", "0.11", "1", "1.0001", "99", "1e2", "101.5"].map { t in BigDecimal.parse(t).unwrapOr(BigDecimal.zero()) }
+    for i in 0..<whole.count { for j in 0..<whole.count { #expect(whole[i].compare(to: whole[j]) == i.compare(to: j) && (whole[i] == whole[j]) == (i == j)) } }
+    for i in 0..<parts.count { for j in 0..<parts.count { #expect(parts[i].compare(to: parts[j]) == i.compare(to: j) && (parts[i] == parts[j]) == (i == j)) } }
+}
+
+@Test
+func aDecimalShowsItsParts() {
+    let price = #require(BigDecimal.parse("-120.500"))
+    #expect(price.unscaledValue() == BigInt.fromInt(-120_500) && price.scaleValue() == 3 && f"{price.abs()}" == "120.500")
+    #expect(f"{price.normalized()} {price.canonical()}" == "-120.5 -120.5")
+    let round = BigDecimal.fromBigInt(BigInt.fromInt(1200))
+    #expect(f"{round.normalized()}" == "1200" && round.canonical().unscaledValue() == BigInt.fromInt(12) && round.canonical().scaleValue() == -2 && round.canonical() == round)
+    #expect(f"{#require(BigDecimal.parse("0.000")).normalized()}" == "0")
+    #expect(#require(BigDecimal.parse("0.5")).pow(3).map { n in f"{n}" } == .ok("0.125") && round.pow(-1) == .err(.negativeExponent(-1)))
+    let tiny = #require(BigDecimal.parse("1e-5000000000000000000"))
+    #expect(tiny.pow(2) == .err(.overflow) && tiny.checkedMultiply(tiny) == nil && tiny.checkedAdd(BigDecimal.one()) == nil && tiny.checkedRound(scale: 2, mode: .ceiling).map { n in f"{n}" } == .some("0.01"))
+}
+
+@Test
+func eachErrorOfABigNumberHasItsText() {
+    let errors: [BigNumError] = [.invalidSyntax("a\nb"), .divisionByZero, .negativeExponent(-2), .invalidRadix(1), .negativeUnsigned, .overflow]
+    #expect(errors.map { error in f"{error}" } == [
+        "invalid number \"a\\nb\"", "division by zero", "negative exponent -2", "radix 1 is outside 2...36", "an unsigned number cannot be negative", "number is out of range",
+    ])
+}

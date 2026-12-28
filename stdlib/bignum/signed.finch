@@ -51,7 +51,7 @@ impl BigInt {
     /// Parses a signed integer in the given `radix` (`2...36`).
     pub static func parseRadix(_ s: String, radix: Int) -> Result<BigInt, BigNumError> {
         guard let (sign, body) = splitSign(s) else { return .err(.invalidSyntax(s)) }
-        let mag = BigUInt.parseRadix(body, radix: radix)?
+        let mag = BigUInt.parseRadix(body, radix: radix).mapError { e in withWholeText(e, s) }?
         return .ok(canonicalBigInt(sign, mag))
     }
 
@@ -192,7 +192,7 @@ impl BigInt {
 impl strings.FromText for BigInt {
     static func parse(_ s: String) -> Result<BigInt, BigNumError> {
         guard let (sign, body) = splitSign(s) else { return .err(.invalidSyntax(s)) }
-        let mag = BigUInt.parse(body)?
+        let mag = BigUInt.parse(body).mapError { e in withWholeText(e, s) }?
         return .ok(canonicalBigInt(sign, mag))
     }
 }
@@ -342,6 +342,11 @@ func hashBigInt64(_ sign: Int, _ mag: BigUInt) -> Int {
 }
 
 // The sign and the text after it, or nil for an empty string.
+// An error shows the text that the caller gave, with its sign and prefix.
+func withWholeText(_ error: BigNumError, _ text: String) -> BigNumError {
+    if case .invalidSyntax(_) = error { .invalidSyntax(text) } else { error }
+}
+
 func splitSign(_ s: String) -> (Int, String)? {
     if s.isEmpty { return nil }
     let negative = s.hasPrefix("-")

@@ -214,6 +214,7 @@ standard_modules! {
         "bignum/bignum_tests",
         "bignum/decimal_tests",
         "bignum/operators_tests",
+        "bignum/edges_tests",
     ],
     /// Exact decimal numbers of up to 28 digits.
     "decimal" = 61 => STD_DECIMAL [
