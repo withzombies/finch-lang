@@ -1,6 +1,6 @@
 # RFC 0051: Show the code that no test runs
 
-**Status:** Accepted by Ryan on 27 December 2026, with every recommendation. Steps 1 and 2 of the plan are implemented, and `--lcov` of step 3. *Today* describes the compiler at `305a65c6` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It takes over `finch test --coverage` from the future possibilities of [RFC 0050 on generated tests](0050-generated-tests.md#future-possibilities).
+**Status:** Accepted by Ryan on 27 December 2026, with every recommendation. Steps 1, 2 and 4 of the plan are done, and `--lcov` of step 3. *Today* describes the compiler at `305a65c6` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It takes over `finch test --coverage` from the future possibilities of [RFC 0050 on generated tests](0050-generated-tests.md#future-possibilities).
 
 ## Summary
 
@@ -226,7 +226,33 @@ Does more coverage mean better tests? [A study of large Java programs](https://c
 | 1 | *Done.* Places, marks and the list, on the runner of `finch mutate`. The guide | It names the five places in `uri`, and the times above hold |
 | 2 | *Done.* `--changed` and `--deny-untested`, shared with `finch mutate` | |
 | 3 | *Done:* `--lcov`. *Open:* marks in `finch-lsp` beside the lines | An editor shows them |
-| 4 | Read the list for the library and Wisps, and add the tests that are missing | More than half of the entries are worth a test. Otherwise change what is a place |
+| 4 | *Done* for the library, [below](#what-step-4-found). Read the list for the library and Wisps, and add the tests that are missing | More than half of the entries are worth a test. Otherwise change what is a place |
+
+### What step 4 found
+
+On 28 December 2026 the lists of 53 modules of the library were read, and tests were added:
+
+| Modules | Not reached before | After | Faults found |
+| --- | ---: | ---: | --- |
+| `uri`, `encoding`, `regex`, `time`, `datetime` | 313 | 85 | 2 in `uri`, 3 in `datetime` |
+| `toml`, `json`, `codec`, `asn1` | 256 | 49 | 2 in `asn1` |
+| `compress`, `archive`, `tar`, `zip` | 127 | 62 | none |
+| `crypto`, `tls`, `hash`, `uuid`, `random` | 172 | 100 | 3 in `tls` |
+| `redis`, `mysql`, `postgres`, `sqlite`, `sql` | 556 | 246 | 4 in `postgres`, 1 each in `redis`, `mysql` and `sqlite` |
+| `http`, `websocket`, `dns`, `connections`, `ip`, `pubsub` | 554 | 373 | 4 in `http` |
+| `decimal`, `money`, `bignum`, `bytes`, `endian` | 156 | 80 | 1 each in `money` and `bignum` |
+| `fs`, `io`, `process`, `path`, `tempfile`, `watch` | 432 | 224 | 2 each in `fs`, `io` and `process` |
+| `core`, `ranges`, `iter`, `streams`, `sync`, `tasks`, `mem` | 164 | 54 | 1 in `core` |
+| `term`, `cli`, `shlex`, `log`, `trace`, `testing` | 122 | 40 | none |
+| **All 53** | **2,852** | **1,313** | **30** |
+
+"Before" and "after" count the places that no test reaches. Some modules got a few more tests after the last count. The list of `math` is part of `core`.
+
+- About 6 of 10 entries were worth a test in the first 15 modules, where they were counted: 247 of 398, and about 283 of 498. That is above the limit of one half. In the other modules nobody counted them.
+- `a ?? b` was the exception. 2 of 19 such entries were useful in the first 11 modules, and none that was read after that. [Question 225](questions.md) asks whether the list should leave them out.
+- What is left is mostly an answer that the runtime never gives, a disk or a library that would have to fail, and an order of events that a test cannot force.
+- The most serious faults: `fs.removeDirAll` deleted a file on Linux, an argument for `cmd.exe` or PowerShell could end its quotes, a proxy login could add a header, and MySQL could lose the first row.
+- A reached place is not a checked one. `finch mutate` found more gaps on lines that the list no longer named.
 
 ## Unresolved questions
 
