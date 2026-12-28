@@ -82,7 +82,7 @@ impl Product {
             optimize: release,
             borrow: Borrow::All,
             test_mode: self == Self::Tests,
-            count_rounds: false,
+            holds_changes: false,
         }
     }
 
@@ -105,7 +105,7 @@ impl Product {
         release: bool,
     ) -> Result<LoweredProgram, LoweringError> {
         let options = LowerOptions {
-            count_rounds: true,
+            holds_changes: true,
             ..Self::Tests.lower_options(release)
         };
         Self::Tests.lower_with(sema, target, release, &options)

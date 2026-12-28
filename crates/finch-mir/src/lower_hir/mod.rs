@@ -87,9 +87,10 @@ pub struct LowerOptions {
     pub borrow: Borrow,
     /// Generate `@Test` harness entry point instead of user `main()`.
     pub test_mode: bool,
-    /// Count the rounds of all loops, for a program that holds changes of
-    /// itself: one of them can turn a loop into one without an end.
-    pub count_rounds: bool,
+    /// The program holds changes of itself. One of them can make a loop endless,
+    /// so all loops count their rounds. A body in Finch always runs, because an
+    /// instruction that does the same would run without its changes.
+    pub holds_changes: bool,
 }
 
 impl Default for LowerOptions {
@@ -99,7 +100,7 @@ impl Default for LowerOptions {
             optimize: true,
             borrow: Borrow::All,
             test_mode: false,
-            count_rounds: false,
+            holds_changes: false,
         }
     }
 }

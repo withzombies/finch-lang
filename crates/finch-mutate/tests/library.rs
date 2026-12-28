@@ -62,7 +62,7 @@ fn check(module: &Path) -> (usize, Vec<String>) {
             optimize,
             borrow: Borrow::All,
             test_mode: true,
-            count_rounds: true,
+            holds_changes: true,
         };
         let lowered = lower_typed_package(&changed.sema.package, &options);
         assert!(lowered.is_ok(), "{name}: {:?}", lowered.err());

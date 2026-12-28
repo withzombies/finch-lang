@@ -46,6 +46,7 @@ fn a_test_that_met_no_difference_passes_with_the_change() {
             count(|fate| fate.reached),
             count(|fate| fate.reached - fate.could_notice),
         );
+        assert!(count(|fate| fate.reached) > 0, "{name}");
         let wrong = outcome.changes.iter();
         let wrong = wrong.filter(|(_, fate)| !fate.wrongly_left_out.is_empty());
         let wrong: Vec<_> = wrong
