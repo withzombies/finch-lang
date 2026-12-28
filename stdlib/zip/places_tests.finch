@@ -61,13 +61,15 @@ func aFileThatClosesOrShrinksEndsTheArchive() {
         let path = dir.childPath("songs.zip")
         let data = bundle(2)
         fs.writeBytes(path, data)?
-        guard let file = io.File.openReadOnly(path).ok(), let input = reader(file).ok() else { return .ok(false) }
+        guard let file = io.File.openReadOnly(path)
+            .ok(), let input = reader(file).ok() else { return .ok(false) }
         #expect(input.next().isOk)
         file.close()
         #expect(input.read(1).err() == .some(ArchiveError(entry: "bird-0", issue: .io)))
         #expect(reader(file).err() == .some(ArchiveError(entry: "zip directory", issue: .io)))
 
-        guard let shared = io.SharedFile.open(path).ok(), let later = reader(shared).ok() else { return .ok(false) }
+        guard let shared = io.SharedFile.open(path)
+            .ok(), let later = reader(shared).ok() else { return .ok(false) }
         #expect(later.next().isOk)
         fs.writeBytes(path, data.prefix(20))?
         #expect(later.read(1).err() == .some(ArchiveError(entry: "bird-0", issue: .truncated)))

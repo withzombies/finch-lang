@@ -82,7 +82,13 @@ func tomlChecksFloatSpellingBeforeConversion() {
     for special in ["inf", "+inf", "-inf", "nan", "+nan", "-nan"] {
         let root = #require(parse("x = " + special).ok())
         #expect(root.getFloat("x")?.isFinite == .some(false))
-        let canonical = if special.hasSuffix("nan") { "nan" } else if special == "-inf" { "-inf" } else { "inf" }
+        let canonical = if special.hasSuffix("nan") {
+            "nan"
+        } else if special == "-inf" {
+            "-inf"
+        } else {
+            "inf"
+        }
         #expect(stringify(root) == .ok("x = " + canonical + "\n"))
     }
 }
