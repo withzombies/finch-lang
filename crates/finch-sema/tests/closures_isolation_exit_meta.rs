@@ -756,7 +756,7 @@ func submit(_ flag: Bool) {
     }
 }
 "#,
-        "does not conform to `Send`",
+        "cannot capture non-`Send` variable `selected` (`Tally`)",
     );
 }
 

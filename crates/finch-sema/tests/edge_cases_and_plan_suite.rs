@@ -322,7 +322,7 @@ func bad() {
     }
 }
 "#,
-        "cannot share `next` across tasks",
+        "cannot capture non-`Send` variable `next` (`() -> Int`) across tasks",
     );
 }
 

@@ -33,23 +33,31 @@ impl Parameter {
         self.span
     }
 
+    /// What the trait method may not do.
+    pub(super) fn refusal(&self) -> String {
+        format!(
+            "trait method `{}` cannot share parameter `{}` with another task",
+            self.method, self.name
+        )
+    }
+
     /// [`ClosureEnforcer::report_unshareable`] gives it its code.
     pub(super) fn error(&self, crossing: Span) -> Diagnostic {
-        let Self {
-            name,
-            method,
-            promise,
-            span,
-        } = self;
-        Diagnostic::error(format!(
-            "trait method `{method}` cannot share parameter `{name}` with another task"
-        ))
-        .with_primary_label(crossing, format!("`{name}` may reach another task here"))
-        .with_secondary_label(
-            *span,
-            "callers through the trait may pass a value that only their own task can use",
-        )
-        .with_help(format!("use `{name}` on the calling task, or {promise}"))
+        let label = format!("`{}` may reach another task here", self.name);
+        self.explain(Diagnostic::error(self.refusal()).with_primary_label(crossing, label))
+    }
+
+    /// Point at the parameter and say what would let several tasks use it.
+    pub(super) fn explain(&self, error: Diagnostic) -> Diagnostic {
+        error
+            .with_secondary_label(
+                self.span,
+                "callers through the trait may pass a value that only their own task can use",
+            )
+            .with_help(format!(
+                "use `{}` on the calling task, or {}",
+                self.name, self.promise
+            ))
     }
 }
 

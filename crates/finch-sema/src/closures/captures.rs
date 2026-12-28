@@ -6,8 +6,12 @@ use super::enforce::{ClosureEnforcer, admit_checked_parameters};
 use super::{ValueShareProof, child_scope_error};
 use crate::collect::SemaContext;
 use crate::hir::{CaptureMode, HirClosureCapture, HirExprKind, MaxInvocations};
+use crate::isolation::StoredFields;
+use crate::ownership::holds_callback;
 use crate::traits::is_ty_send;
 use crate::ty::Ty;
+
+const TASK_LOCAL: &str = "task-local class/value cannot be shared across tasks";
 
 /// A closure that runs on another task captures a value that is not `Send`.
 fn non_send_capture(ctx: &SemaContext, cap: &HirClosureCapture, label: &str) -> Diagnostic {
@@ -21,6 +25,32 @@ fn non_send_capture(ctx: &SemaContext, cap: &HirClosureCapture, label: &str) -> 
 }
 
 impl ClosureEnforcer<'_> {
+    /// The error for a capture whose value has no sharing proof. A note keeps
+    /// what is known about the closures in it, which its type does not show.
+    fn unproven_capture(&self, cap: &HirClosureCapture, proof: &ValueShareProof) -> Diagnostic {
+        let sendable = is_ty_send(self.ctx, &cap.ty, &self.where_env);
+        let refused = |label| non_send_capture(self.ctx, cap, label);
+        let closure = "pre-existing non-shareable closure cannot cross tasks";
+        match proof {
+            ValueShareProof::HiddenByTrait(param) => param
+                .explain(refused(TASK_LOCAL))
+                .with_note(param.refusal()),
+            _ if matches!(cap.ty, Ty::Class { .. }) && !sendable => {
+                refused("capture a shareable value instead of this class instance")
+            }
+            ValueShareProof::UnsafeToShare { reason, .. } => {
+                refused(closure).with_note(reason.clone())
+            }
+            _ if sendable || holds_callback(self.ctx, &cap.ty, &mut StoredFields::default()) => {
+                refused(closure).with_note(format!(
+                    "`{}` has an unproven closure environment",
+                    cap.name
+                ))
+            }
+            _ => refused(TASK_LOCAL),
+        }
+    }
+
     /// Checks the body of a closure and each of its captures. The proof of the
     /// closure covers every value that it keeps.
     pub(super) fn check_closure(
@@ -119,13 +149,7 @@ impl ClosureEnforcer<'_> {
                 } else if is_var_local {
                     // Direct read of shareable `var` snapshots at admission (`guide/src/functions-and-closures.md#closures`)!
                     cap.mode = CaptureMode::ByValueSnapshot;
-                    if !is_ty_send(self.ctx, &cap.ty, &self.where_env) {
-                        self.bag.emit(non_send_capture(
-                            self.ctx,
-                            cap,
-                            "not safe to share across tasks",
-                        ));
-                    }
+                    // The checks below report a value that is not `Send`.
                 }
             } else if cap.is_mutated || is_var_local {
                 // A same-task reader observes writes by its creator
@@ -153,47 +177,16 @@ impl ClosureEnforcer<'_> {
                 && !matches!(p, ValueShareProof::ProvenShareable)
             {
                 share_proof = share_proof.join(p);
-                if ctx_crosses_task && let ValueShareProof::HiddenByTrait(param) = p {
-                    self.report_unshareable(param.error(cap.span));
-                } else if ctx_crosses_task {
-                    let (detail, label) = match (&cap.ty, p) {
-                        (Ty::Class { .. }, _)
-                            if !is_ty_send(self.ctx, &cap.ty, &self.where_env) =>
-                        {
-                            (
-                                format!(
-                                    "task-local class `{}` does not conform to `Send`",
-                                    self.ctx.display_ty(&cap.ty)
-                                ),
-                                "capture a shareable value instead of this class instance",
-                            )
-                        }
-                        (_, ValueShareProof::UnsafeToShare { reason, .. }) => (
-                            reason.clone(),
-                            "pre-existing non-shareable closure cannot cross tasks",
-                        ),
-                        _ => (
-                            format!("`{}` has an unproven closure environment", cap.name),
-                            "pre-existing non-shareable closure cannot cross tasks",
-                        ),
-                    };
-                    self.report_unshareable(
-                        Diagnostic::error(format!(
-                            "cannot share `{}` across tasks: {detail}",
-                            cap.name
-                        ))
-                        .with_primary_label(cap.span, label),
-                    );
+                if ctx_crosses_task {
+                    let error = self.unproven_capture(cap, p);
+                    self.unshareable_reports += 1;
+                    self.bag.emit(error);
                 }
             } else if !is_ty_send(self.ctx, &cap.ty, &self.where_env) {
                 if cap.is_consumed && ctx_max_inv == MaxInvocations::ZeroOrOne && !in_loop {
                     cap.mode = CaptureMode::ConsumingSend;
                 } else if ctx_crosses_task {
-                    self.bag.emit(non_send_capture(
-                        self.ctx,
-                        cap,
-                        "task-local class/value cannot be shared across tasks",
-                    ));
+                    self.bag.emit(non_send_capture(self.ctx, cap, TASK_LOCAL));
                 }
                 share_proof = ValueShareProof::task_local_capture(self.ctx, cap);
             }

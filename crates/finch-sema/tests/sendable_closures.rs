@@ -163,7 +163,7 @@ fn captures_are_checked_where_the_closure_is_written() {
         ),
         (
             "func main() { let box = Box(n: 0)\n let hook = Hook(run: { x in box.n + x })\n print(call(hook)) }",
-            "E0421",
+            "E0423",
             "box.n + x",
         ),
         (
@@ -384,7 +384,7 @@ fn sharing_a_class_with_a_mutable_field_states_the_reason_once() {
 }
 
 /// E0423 has one headline wherever a closure of another task captures a
-/// value that is not `Send`: a parameter, or a `var` that is read.
+/// value that is not `Send`: a parameter, a `let`, or a `var` that is read.
 #[test]
 fn a_capture_that_is_not_send_has_one_headline() {
     accept(
@@ -392,6 +392,8 @@ fn a_capture_that_is_not_send_has_one_headline() {
     );
     for body in [
         "func go(_ box: Box) { withScope { scope in scope.spawn { print(box.n) } } }\nfunc main() { }",
+        "func main() { let box = Box(n: 0)\n withScope { scope in scope.spawn { print(box.n) } } }",
+        "func make() -> Box { Box(n: 0) }\nfunc main() { let box = make()\n withScope { scope in scope.spawn { print(box.n) } } }",
         "func main() { var box = Box(n: 0)\n box = Box(n: 1)\n withScope { scope in scope.spawn { print(box.n) } } }",
     ] {
         let (message, at, _, _) = error_with(body, "E0423");
@@ -401,6 +403,89 @@ fn a_capture_that_is_not_send_has_one_headline() {
         );
         assert_eq!(at, "box", "{body}");
     }
+}
+
+/// A `let` with a value that is `Send` can be captured. The error for one that
+/// is not points at the capture, and its note tells about the closures in it.
+/// A value that is no captured variable keeps `E0421`.
+#[test]
+fn a_captured_let_is_refused_by_its_value() {
+    let spawn = |setup: &str, use_: &str| {
+        format!(
+            "struct Work {{ let run: () -> Int }}
+             struct Held {{ let box: Box }}
+             func first(_ all: [() -> Int]) -> () -> Int {{ all[0] }}
+             func main() {{ var hits = 0
+                 let count = {{ () -> Int in hits += 1\n return hits }}
+                 {setup}
+                 withScope {{ scope in scope.spawn {{ {use_} }} }}
+                 print(count()) }}"
+        )
+    };
+    accept(&spawn("let n = [1, 2]", "print(n.count)"));
+    accept(&spawn(
+        "let step = 2\n let f = { () -> Int in step }",
+        "print(f())",
+    ));
+    for (setup, use_, name, ty, note) in [
+        (
+            "let h = Held(box: Box(n: 0))",
+            "print(h.box.n)",
+            "h",
+            "Held",
+            None,
+        ),
+        (
+            "let all = [Box(n: 0)]",
+            "print(all.count)",
+            "all",
+            "[Box]",
+            None,
+        ),
+        (
+            "let w = Work(run: count)",
+            "let r = w.run\n print(r())",
+            "w",
+            "Work",
+            Some("captures mutable `var hits`"),
+        ),
+        (
+            "let g = first([{ 1 }])",
+            "print(g())",
+            "g",
+            "() -> Int",
+            Some("`g` has an unproven closure environment"),
+        ),
+        (
+            "var g = count\n g = count",
+            "print(g())",
+            "g",
+            "() -> Int",
+            Some("captures mutable `var hits`"),
+        ),
+    ] {
+        let body = spawn(setup, use_);
+        let (message, at, notes, _) = error_with(&body, "E0423");
+        assert_eq!(
+            message,
+            format!("cannot capture non-`Send` variable `{name}` (`{ty}`) across tasks"),
+            "{body}"
+        );
+        assert_eq!(at, name, "{body}");
+        assert_eq!(notes, Vec::from_iter(note), "{body}");
+        let errors = check(&body);
+        let errors = errors.diagnostics.diagnostics();
+        let site = body.find(use_).zip(use_.find(name)).map(|(a, b)| a + b);
+        let start = errors[0].primary_span().map(|s| s.start.0 as usize);
+        assert_eq!(start, site.map(|at| HOOK.len() + at), "{body}");
+        assert_eq!(errors.len(), 1, "{body}");
+    }
+    reject(
+        "func main() { let box = Box(n: 0)\n par let n = double(box)\n print(n) }
+         func double(_ box: Box) -> Int { box.n * 2 }",
+        "E0421",
+        "box)\n print",
+    );
 }
 
 /// Each name of an `if let` keeps what is known about the closures in the
@@ -428,11 +513,12 @@ fn a_tuple_in_a_condition_keeps_the_proof_of_its_closures() {
     accept(&run("let (_, n)", "(count, 3)", "n"));
     for (pattern, value) in [("let f", "count"), ("let (f, _)", "(count, 3)")] {
         let body = run(pattern, value, "f(1)");
-        let (message, at, _, _) = error_with(&body, "E0421");
+        let (message, at, notes, _) = error_with(&body, "E0423");
         assert_eq!(
-            message, "cannot share `f` across tasks: captures mutable `var hits`",
+            message, "cannot capture non-`Send` variable `f` (`(Int) -> Int`) across tasks",
             "{body}"
         );
+        assert_eq!(notes, ["captures mutable `var hits`"], "{body}");
         assert_eq!(at, "f", "{body}");
     }
 }
@@ -458,7 +544,7 @@ fn every_condition_follows_a_function_out_of_an_optional() {
         accept(&body("print(f(1))"));
         reject(
             &body("withScope { scope in scope.spawn { print(f(1)) } }"),
-            "E0421",
+            "E0423",
             "f(1)",
         );
     }

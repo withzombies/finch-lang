@@ -55,7 +55,8 @@ pub(super) struct ClosureEnforcer<'a> {
     pub(super) params: &'a [HirParam],
     /// Those called with an argument that failed its sharing check.
     pub(super) confined: HashSet<LocalId>,
-    /// How often [`Self::report_unshareable`] ran.
+    /// How many values without a sharing proof were reported so far, by
+    /// [`Self::report_unshareable`] or as a capture.
     pub(super) unshareable_reports: usize,
     pub(super) bag: &'a mut DiagnosticBag,
 }

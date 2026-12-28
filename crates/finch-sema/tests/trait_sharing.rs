@@ -38,16 +38,23 @@ fn accept(body: &str) {
 }
 
 fn reject(body: &str, at: &str) -> String {
+    reject_as("E0421", body, at)
+}
+
+/// A captured variable has the headline of `E0423`, and a note has the reason.
+fn reject_as(code: &str, body: &str, at: &str) -> String {
     let output = check(body);
     let start = (COMMON.len() + body.find(at).expect("site")) as u32;
     let found = output.diagnostics.diagnostics().iter().find(|d| {
-        d.code.as_ref().is_some_and(|c| c.to_string() == "E0421")
-            && d.message.contains("trait method `Runner.run` cannot share")
+        d.code.as_ref().is_some_and(|c| c.to_string() == code)
+            && std::iter::once(&d.message)
+                .chain(&d.notes)
+                .any(|text| text.contains("trait method `Runner.run` cannot share"))
             && d.primary_span().is_some_and(|s| s.start.0 == start)
     });
     let Some(error) = found else {
         panic!(
-            "{body}\nexpected E0421 at `{at}`\n{:#?}",
+            "{body}\nexpected {code} at `{at}`\n{:#?}",
             output.diagnostics.diagnostics()
         );
     };
@@ -66,17 +73,22 @@ const PAIR: &str = "par let a = job()\n par let b = job()\n return a + b";
 
 #[test]
 fn a_closure_cannot_leave_the_task_that_called_the_trait_method() {
-    for (body, at) in [
-        (PAIR, "job()\n par"),
-        ("both(job)", "job) } }"),
-        ("let alias = job\n return both(alias)", "alias) } }"),
-        ("both { job() }", "job() } } }"),
+    for (code, body, at) in [
+        ("E0421", PAIR, "job()\n par"),
+        ("E0421", "both(job)", "job) } }"),
         (
+            "E0421",
+            "let alias = job\n return both(alias)",
+            "alias) } }",
+        ),
+        ("E0423", "both { job() }", "job() } } }"),
+        (
+            "E0423",
             "withScope { scope in scope.spawn { print(job()) } }\n return 1",
             "job()) }",
         ),
     ] {
-        let error = reject(&implement("() -> Int", body), at);
+        let error = reject_as(code, &implement("() -> Int", body), at);
         assert!(error.contains("(() -> Int) & Send"), "{error}");
     }
 }

@@ -563,8 +563,9 @@ reason. A type that contains one of them stays on one task too.
 ## Reading compiler isolation diagnostics
 
 `E0421` reports a value that a call or a `par let` gives to another task.
-`E0423` reports a variable that a closure of another task captures. A
-snapshot of plain data can go:
+`E0423` reports a variable that a closure of another task captures, whether
+it is a parameter, a `let`, a `var` or a name in a pattern. A snapshot of
+plain data can go:
 
 ```finch
 func watch(_ count: Int) {
@@ -585,6 +586,9 @@ func watch(_ tally: Tally) {
     withScope { scope in scope.spawn { print(tally.count) } }
 }
 ```
+
+For a captured closure, a note adds what its type does not show, such as
+"captures mutable `var hits`".
 
 When a type is not `Send` because of what it stores, `E0421` says so as a
 failed `Send` bound does (`E0368`). A note names the stored value, as in

@@ -245,7 +245,7 @@ The [limit of the test](#a-process-for-each-test) covers its actions too. One th
 is cancelled at the limit, and the others still run.
 
 The action runs on another task. **Reject** a capture that tasks cannot share with
-`E0421`, as for `scope.spawn`. Outside of a test the call stops the program.
+`E0423`, as for `scope.spawn`. Outside of a test the call stops the program.
 
 ### Stand in for something else
 

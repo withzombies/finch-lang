@@ -118,7 +118,7 @@ func main() {
     assert!(output.is_ok(), "{:#?}", output.diagnostics.diagnostics());
     rejects(
         &source.replace("precondition(id == 12)", "callback()"),
-        "E0421",
+        "E0423",
     );
 }
 
@@ -131,7 +131,7 @@ func run(_ box: Box) {
     withScope { scope in scope.spawn { print(alias.x) } }
 }
 "#;
-    rejects(source, "E0421");
+    rejects(source, "E0423");
     rejects(&source.replace("alias.x", "box.x"), "E0423");
 }
 
@@ -152,7 +152,7 @@ func run(_ job: Job) {
     for (field, usage) in [("state", "print(alias.count)"), ("work", "alias()")] {
         rejects(
             &source.replace("FIELD", field).replace("USE", usage),
-            "E0421",
+            "E0423",
         );
     }
 

@@ -531,7 +531,7 @@ func counts() {
     testing.afterwards { _ = eggs.add(1) }
 }
 "#;
-    for (source, code, place) in [(task_local, "E0421", ":6:26"), (borrowed, "E0443", ":5:30")] {
+    for (source, code, place) in [(task_local, "E0423", ":6:26"), (borrowed, "E0443", ":5:30")] {
         let run = run(&format!("import testing\n{source}"), &[]);
         assert_eq!(run.code, Some(1), "{}", run.err);
         let shown = run.err.contains(code) && run.err.contains(place);

@@ -391,7 +391,7 @@ func run() {{
     );
     reject(
         &src.replace("scope.spawn {", "scope.spawn { print(alias.remaining)\n"),
-        "E0421",
+        "E0423",
     );
     reject(
         &src.replace("    }\n}", "    }\n print(alias.remaining)\n}"),
