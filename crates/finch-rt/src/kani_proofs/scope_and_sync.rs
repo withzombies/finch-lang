@@ -690,8 +690,37 @@ fn check_timeout_closure(enter: bool, has_env: bool, cancelled: bool, body_faile
     }
 }
 
-/// Proves the full `rt_atomic_*` C ABI lifecycle and checked signed `i64` overflow
-/// semantics across symbolic `(initial, delta)` values without ever storing a wrapped value.
+/// An addition returns the exact sum or reports the overflow. It never stores
+/// a wrapped value.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+pub(super) fn proof_atomic_checked_overflow() {
+    let initial: i64 = kani::any();
+    let delta: i64 = kani::any();
+    let counter = AtomicInt::new(initial);
+    let result = counter.try_add(delta);
+    let (expected, stored) = match initial.checked_add(delta) {
+        Some(next) => (Ok(next), next),
+        None => {
+            let current = initial;
+            (Err(AtomicOverflowError { current, delta }), initial)
+        }
+    };
+    assert!(
+        result == expected,
+        "an addition returns the sum or its operands"
+    );
+    assert!(counter.read() == stored, "an overflow leaves the old value");
+    #[cfg(kani)]
+    {
+        kani::cover!(result.is_ok() && delta < 0, "subtract");
+        kani::cover!(result.is_err() && delta > 0, "above the largest value");
+        kani::cover!(result.is_err() && delta < 0, "below the smallest value");
+    }
+}
+
+/// The C ABI makes a counter, reads, adds, stores and frees it. The numbers
+/// stay small, so that no addition traps.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(
@@ -702,30 +731,7 @@ fn check_timeout_closure(enter: bool, has_env: bool, cancelled: bool, body_faile
     kani,
     kani::stub(crate::arc::cycles::record_suspect_current, unexpected_handle_suspect)
 )]
-pub(super) fn proof_atomic_c_abi_lifecycle_and_checked_overflow() {
-    let initial: i64 = kani::any();
-    let delta: i64 = kani::any();
-
-    let counter = AtomicInt::new(initial);
-    match initial.checked_add(delta) {
-        Some(expected_next) => {
-            assert_eq!(counter.try_add(delta), Ok(expected_next));
-            assert_eq!(counter.read(), expected_next);
-        }
-        None => {
-            assert_eq!(
-                counter.try_add(delta),
-                Err(AtomicOverflowError {
-                    current: initial,
-                    delta,
-                })
-            );
-            // Overflow MUST leave stored value completely unchanged (never wrapped!).
-            assert_eq!(counter.read(), initial);
-        }
-    }
-
-    // Full C ABI lifecycle on bounded non-overflowing inputs.
+pub(super) fn proof_atomic_c_abi_lifecycle() {
     let small_init: i64 = kani::any();
     let small_delta: i64 = kani::any();
     let cond = (-1_000_000..=1_000_000).contains(&small_init)
@@ -739,14 +745,26 @@ pub(super) fn proof_atomic_c_abi_lifecycle_and_checked_overflow() {
     assert!(!raw.is_null());
     // SAFETY: `raw` was freshly allocated by `rt_atomic_new` and inputs cannot overflow.
     unsafe {
-        assert_eq!(rt_atomic_read(raw), small_init);
+        assert!(
+            rt_atomic_read(raw) == small_init,
+            "a counter keeps its value"
+        );
         let after_add = rt_atomic_add(raw, small_delta);
-        assert_eq!(after_add, small_init + small_delta);
+        assert!(
+            after_add == small_init + small_delta,
+            "add returns the new value"
+        );
         let prev = rt_atomic_fetch_add(raw, -small_delta);
-        assert_eq!(prev, small_init + small_delta);
-        assert_eq!(rt_atomic_read(raw), small_init);
+        assert!(
+            prev == small_init + small_delta,
+            "fetch_add returns the old value"
+        );
+        assert!(
+            rt_atomic_read(raw) == small_init,
+            "a counter keeps its value"
+        );
         rt_atomic_store(raw, 42);
-        assert_eq!(rt_atomic_read(raw), 42);
+        assert!(rt_atomic_read(raw) == 42, "store replaces the value");
         rt_atomic_free(raw);
         rt_atomic_free(core::ptr::null_mut());
     }
@@ -1125,6 +1143,7 @@ pub(super) fn run_smoke_proofs() {
     proof_signal_subscription();
     proof_trap_site_lookup();
     proof_trap_caller_outside_the_library();
+    proof_trap_caller_below_a_new_stack();
     proof_trap_addresses_of_a_start();
     proof_scope_child_entry_and_publication();
     proof_child_has_one_runner();
@@ -1137,7 +1156,8 @@ pub(super) fn run_smoke_proofs() {
     proof_par_result_ownership();
     proof_timeout_c_abi_outputs_and_status_mapping();
     proof_timeout_three_exit_env_cleanup_and_trampoline();
-    proof_atomic_c_abi_lifecycle_and_checked_overflow();
+    proof_atomic_checked_overflow();
+    proof_atomic_c_abi_lifecycle();
     proof_module_atomic_identity();
     proof_mutex_in_its_object();
     proof_mutex_note();
@@ -1302,12 +1322,45 @@ pub(super) fn proof_signal_subscription() {
 }
 
 /// The walk to the program's line reads one frame record for each library frame
-/// and none above the first caller outside, or above a frame without a row. On
-/// a new stack it goes on where the function waits for its body, and nowhere
-/// else. It never enters the frame of a parent on the same stack.
+/// and none above the first caller outside, or above a frame without a row. It
+/// never enters the frame of a parent on the same stack.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(5))]
 pub(super) fn proof_trap_caller_outside_the_library() {
+    let _walk = walk_to_the_program(false);
+    #[cfg(kani)]
+    {
+        let (inner, known, below) = _walk;
+        kani::cover!(
+            known && inner == 2 && below == 2,
+            "found above two library frames"
+        );
+        kani::cover!(
+            known && below < 2 && below <= inner,
+            "the program is above the parent's frame"
+        );
+        kani::cover!(!known, "stopped at a frame without a row");
+    }
+}
+
+/// The same walk where the innermost function runs on a stack of its own. It
+/// goes on where that function waits for its body, and nowhere else.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(5))]
+pub(super) fn proof_trap_caller_below_a_new_stack() {
+    let _walk = walk_to_the_program(true);
+    #[cfg(kani)]
+    {
+        let (inner, known, below) = _walk;
+        kani::cover!(known && inner == 2 && below == 2, "found below a new stack");
+        kani::cover!(!known, "stopped at a frame without a row");
+    }
+}
+
+/// Returns how often the library calls itself, whether the program's function
+/// has a row and how many records of library frames lie below the parent. With
+/// two there is no parent.
+fn walk_to_the_program(grown: bool) -> (usize, bool, usize) {
     use crate::sched::callers::{Caller, Frame, Frames};
     use crate::sched::segments::Waiting;
     use crate::sched::traps::Found;
@@ -1332,7 +1385,6 @@ pub(super) fn proof_trap_caller_outside_the_library() {
     let inner: usize = kani::any();
     kani::assume(inner <= 2);
     let known: bool = kani::any();
-    let grown: bool = kani::any();
     let last = start + if known { 8 } else { 12 };
     let back = |depth: usize| if depth < inner { start + 4 } else { last };
     let end = std::ptr::without_provenance(usize::MAX - 7);
@@ -1375,7 +1427,6 @@ pub(super) fn proof_trap_caller_outside_the_library() {
         name: b"",
         pc: start + 4,
     };
-    // How many records of library frames lie below the parent, if there is one.
     let below: usize = kani::any();
     kani::assume(below <= 2);
     let parent = [(&raw const *middle).addr(), (&raw const *top).addr(), 0][below];
@@ -1393,20 +1444,7 @@ pub(super) fn proof_trap_caller_outside_the_library() {
         found.line == line,
         "the walk names the first caller outside the library"
     );
-    #[cfg(kani)]
-    kani::cover!(
-        known && inner == 2 && below == 2,
-        "found above two library frames"
-    );
-    #[cfg(kani)]
-    kani::cover!(
-        known && ends_at_parent,
-        "the program is above the parent's frame"
-    );
-    #[cfg(kani)]
-    kani::cover!(!known, "stopped at a frame without a row");
-    #[cfg(kani)]
-    kani::cover!(known && grown, "found below a new stack");
+    (inner, known, below)
 }
 
 /// The start of a task keeps the addresses of the calls that lead to it. The

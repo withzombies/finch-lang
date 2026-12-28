@@ -58,8 +58,13 @@ fn proof_line_column_contract() {
 #[cfg_attr(kani, kani::unwind(10))]
 #[cfg_attr(not(kani), test)]
 fn proof_incremental_edit_coordinates() {
+    // Constant lines keep the scan for a line end out of the solver.
     #[cfg(kani)]
-    check_editor(kani::any(), kani::any());
+    match kani::any::<u32>() {
+        0 => check_editor(0, kani::any()),
+        1 => check_editor(1, kani::any()),
+        line => check_editor(line, kani::any()),
+    }
     #[cfg(not(kani))]
     for line in [0, 1, 2, u32::MAX] {
         for column in [0, 1, 2, 3, 4, u32::MAX] {

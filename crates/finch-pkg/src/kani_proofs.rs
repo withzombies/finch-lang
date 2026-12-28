@@ -343,9 +343,13 @@ pub fn smoke_dag_topo_order_is_deterministic() {
 #[cfg_attr(kani, kani::unwind(10))]
 pub fn proof_dag_unknown_root_returns_error() {
     let pkgs = BTreeMap::new();
-    let res = compute_topo_order(&pkgs, "missing_pkg", false);
+    let res = compute_topo_order(&pkgs, "missing_pkg", any_bool());
     let ok = matches!(res, Err(WorkspaceError::UnknownPackage { .. }));
     check!(ok, "unknown root package must return UnknownPackage");
+    // The code that drops whole packages and every kind of error is no part of
+    // this claim, and it took most of the memory. Native runs keep it.
+    #[cfg(kani)]
+    core::mem::forget((pkgs, res));
 }
 
 /// 10. Tests that an isolated subgraph unreachable from `root_pkg` is excluded from `topo_order`.

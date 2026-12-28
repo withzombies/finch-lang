@@ -87,7 +87,7 @@ impl<'a> Frames<'a> {
         if found.site.reason == NEW_STACK {
             // SAFETY: The runtime called this code, and keeps an entry in the
             // list until it returns.
-            // KANI: proof_trap_caller_outside_the_library
+            // KANI: proof_trap_caller_below_a_new_stack
             let waiting = unsafe { self.waiting.as_ref() };
             self.frame = waiting.map_or(std::ptr::null(), |waiting| waiting.frame);
             self.waiting = waiting.map_or(std::ptr::null(), |waiting| waiting.earlier);
