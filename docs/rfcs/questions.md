@@ -6,12 +6,11 @@ its RFC. The numbers do not change when others are removed.
 
 Those of a paused RFC stay in the RFC.
 
-- **197.** Should a constant (a `let` outside of a function, or a `static let` in a type) and a default argument accept every operator that a function body does? [The guide](../../guide/src/basics.md#checked-vs-wrapping-arithmetic) says they "use the same arithmetic as a function body", but the compiler evaluates only part of it there: it refuses `<` and the other comparisons of two computed values, `&`, `|`, `^`, `<<`, `>>`, `~`, `Float64` arithmetic and a truncating conversion. Recommended: yes, evaluate them with the rules of a function body, including its overflow errors, so that the sentence in the guide is true.
-
 ## Answered lately
 
 Ryan answered these on 28 December 2026.
 
+- **197.** Yes: a constant and a default argument accept comparisons, bit operations, `Float64` arithmetic and conversions, with the rules of a function body.
 - **198.** Yes: `[T]` and `[K: V]` encode and decode through an `Encoder` or `Decoder` that a program writes.
 - **219.** As an option: a test can set a memory limit, which also holds for each try of a property test. There is none by default.
 - **225.** Yes: the coverage list counts values that are never missing in one line, and `-v` shows them.
