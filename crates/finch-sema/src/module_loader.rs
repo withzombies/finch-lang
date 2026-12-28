@@ -197,6 +197,32 @@ fn strip_tests_and_collect_imports(
     });
 }
 
+/// The name by which code calls an imported module: `pages` for `shop.pages`.
+pub(crate) fn import_qualifier(imported: &str) -> &str {
+    imported.rsplit('.').next().unwrap_or(imported)
+}
+
+/// An import holds for its whole module, so one qualifier cannot stand for
+/// two modules, whichever files import them.
+fn shared_qualifier(first: (&str, Span), second: (&str, Span)) -> Diagnostic {
+    let qualifier = import_qualifier(second.0);
+    Diagnostic::error(format!(
+        "`{}` and `{}` are both imported as `{qualifier}`",
+        first.0, second.0
+    ))
+    .with_code("E0283")
+    .with_primary_label(second.1, format!("a second module named `{qualifier}`"))
+    .with_secondary_label(
+        first.1,
+        format!("`{qualifier}` already means `{}`", first.0),
+    )
+    .with_note("an import holds for every file in its folder")
+    .with_help(format!(
+        "rename one of the two modules, or move the code that uses `{}` to a folder of its own",
+        second.0
+    ))
+}
+
 /// All parsed modules and source map ready for semantic collection.
 #[derive(Debug)]
 pub struct LoadedPackage {
@@ -412,6 +438,8 @@ fn load_package_input(
     let mut pending_std: Vec<ModuleId> = Vec::new();
     for loaded in modules.values_mut() {
         let mut seen = HashSet::new();
+        // The import that gave each qualifier its meaning.
+        let mut qualifiers: HashMap<&str, (&str, Span)> = HashMap::new();
         let include_tests = graph.includes_tests(
             loaded.package_id == PackageId::ROOT,
             loaded.id == root_module,
@@ -465,6 +493,12 @@ fn load_package_input(
                             .with_primary_label(*span, "self-import is not allowed"),
                     );
                 } else if seen.insert(target_id) {
+                    let qualifier = import_qualifier(imp_name);
+                    if let Some(&first) = qualifiers.get(qualifier) {
+                        bag.emit(shared_qualifier(first, (imp_name, *span)));
+                    } else {
+                        qualifiers.insert(qualifier, (imp_name, *span));
+                    }
                     if test_only {
                         loaded.resolved_test_imports.push(target_id);
                     } else {

@@ -156,6 +156,7 @@ codes! {
     E0280, "A type that is not a struct implements a struct-only trait.";
     E0281, "A trait declares a method or property that a supertrait already has.";
     E0282, "A type implements both `Lookup` and `Indexed`.";
+    E0283, "A module imports two modules whose names end in the same word.";
 
     // Constants, flow, expressions and types.
     E0301, "A value that must be a compile-time constant is not one.";

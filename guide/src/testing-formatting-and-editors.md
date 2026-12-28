@@ -821,7 +821,9 @@ own, whatever its name is.
 In a file with ordinary code, use `@Test import` when only the `@Test`
 functions need a module. All `@Test` functions and test files in the same
 directory can use that import. An `import` in a test file is for tests in any
-case and needs no `@Test`.
+case and needs no `@Test`. Tests also see the ordinary imports, so a test
+import cannot bring in [a second module of the same last
+name](modules-and-workspaces.md#importing-modules) (`E0283`).
 
 For example, the following test encodes a duration as JSON and checks that
 decoding it gives back the same duration.

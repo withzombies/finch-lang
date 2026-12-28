@@ -68,7 +68,36 @@ to apply the library's rule.
 For a module used only in inline tests, write
 [`@Test import`](testing-formatting-and-editors.md#test-only-imports). A file
 whose name ends in `_tests.finch` is [for tests as a whole](testing-formatting-and-editors.md#test-files).
-An import is local to its module. Consumers declare their own imports.
+An import holds for all files of its module, whichever file declares it.
+Consumers of the module declare their own imports.
+
+Code calls a module by the last part of its name. After `import shop.pages`,
+write `pages.title()`. That name can mean only one module in a folder. The
+same rule covers a module of the standard library, as in `import shop.log` and
+`import log`, and [imports for tests](testing-formatting-and-editors.md#test-only-imports).
+
+**Reject** a second module with the same last name, in the same file or in
+another file of the folder:
+
+```text
+error[E0283]: `shop.pages` and `admin.pages` are both imported as `pages`
+ --> src/report.finch:1:1
+  |
+1 | import admin.pages
+  | ^^^^^^^^^^^^^^^^^^ a second module named `pages`
+  |
+ ::: src/main.finch:1:1
+  |
+1 | import shop.pages
+  | ----------------- `pages` already means `shop.pages`
+  |
+  = note: an import holds for every file in its folder
+  = help: rename one of the two modules, or move the code that uses `admin.pages` to a folder of its own
+```
+
+Two folders can each import their own `pages`. If a dependency causes the
+clash, let one folder use it and offer what the others need under a name of
+your choice.
 
 ## Ownership across module boundaries
 

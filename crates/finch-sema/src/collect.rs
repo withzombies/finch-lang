@@ -844,9 +844,10 @@ impl SemaContext {
                     lm.import_targets.get(imp_name).copied()
                 };
                 if let Some(target_id) = target_opt {
-                    let short = imp_name.rsplit('.').next().unwrap_or(imp_name).to_string();
-                    imported_names.insert(short, target_id);
-                    imported_names.insert(imp_name.clone(), target_id);
+                    // The loader has refused a second module of the same name.
+                    for key in [crate::module_loader::import_qualifier(imp_name), imp_name] {
+                        imported_names.entry(key.to_owned()).or_insert(target_id);
+                    }
                 }
             }
             if let Some(existing) = ctx.modules.get_mut(&mid) {
@@ -880,7 +881,7 @@ impl SemaContext {
                 scope.test_sources = std::sync::Arc::new(lm.test_sources.clone());
                 scope.test_imports = lm.resolved_test_imports.clone();
                 for (name, span) in &lm.raw_test_imports {
-                    let short = name.rsplit('.').next().unwrap_or(name);
+                    let short = crate::module_loader::import_qualifier(name);
                     for key in [name.as_str(), short] {
                         scope
                             .test_import_spans
@@ -890,7 +891,10 @@ impl SemaContext {
                             && scope.test_imports.contains(&id)
                             && !scope.imported_names.contains_key(key)
                         {
-                            scope.test_imported_names.insert(key.to_owned(), id);
+                            scope
+                                .test_imported_names
+                                .entry(key.to_owned())
+                                .or_insert(id);
                         }
                     }
                 }
