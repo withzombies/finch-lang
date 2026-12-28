@@ -159,6 +159,33 @@ How `par let` behaves:
 2. **Await on first read:** Reading `air` or `room` waits for that child task to produce its value.
 3. **Structured lifetime:** Every `par let` child is guaranteed to finish before `quote(for:)` returns. There are no orphaned background tasks.
 
+A closure copies what it captures, and that is a read too. **So a closure that
+names a `par let` value waits for it when you create the closure**, not when you
+call it:
+
+```finch
+import tasks
+import time
+
+func answer(_ isDone: Atomic<Int>) -> Int {
+    tasks.sleep(time.Duration.milliseconds(20))
+    _ = isDone.add(1)
+    return 42
+}
+
+func main() {
+    let isDone = Atomic(0)
+    par let value = answer(isDone)
+    let show = { value }
+    precondition(isDone.read() == 1)
+    precondition(show() == 42)
+}
+```
+
+A block that you pass to a function is a closure as well. If the child waits
+for something that the block does, neither goes on. Read such a value outside
+of the block.
+
 ### Recursive calls and task count
 
 Consider a child that only passes its answer back up the chain.
