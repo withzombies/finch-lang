@@ -85,8 +85,12 @@ func withSite<H: HttpHandler>(_ limits: Limits, _ handler: H, _ body: (Site) -> 
     let stop = tasks.Cancellation()
     let site = Site(address: f"127.0.0.1:{listener.localPort()}", trust: trust, stop: stop)
     par let serving = server.serve(handler, until: stop)
-    let passed = tasks.withTimeout(time.Duration.seconds(15)) { body(site) }
+    // Only a test that hangs should reach this. A busy host with few cores can
+    // need more than 15 seconds for hundreds of TLS connections.
+    let passed = tasks.withTimeout(time.Duration.seconds(45)) { body(site) }
     stop.cancel()
+    #expect(passed == .ok(true))
+    #expect(serving.isOk)
     return serving.isOk && passed == .ok(true)
 }
 
