@@ -145,6 +145,26 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     _ => (None, None),
                 };
                 let mty = self.ctx.lower_ty(&resolved);
+                // Every key and value comes before the first insertion, which can run
+                // the `hash` and `equals` of the key. `from(entries:)` does the same.
+                let parts: Vec<_> = entries.iter().flat_map(|(k, v)| [k, v]).collect();
+                let last_change = parts
+                    .iter()
+                    .rposition(|part| finch_sema::updates::assigns_locals(part));
+                let mut operands = Vec::with_capacity(parts.len());
+                for (i, part) in parts.into_iter().enumerate() {
+                    let is_assigned = || last_change.is_some_and(|last| i < last);
+                    let Some(operand) = self.eval_ahead(part, is_assigned) else {
+                        return Operand::const_void();
+                    };
+                    let wanted = if i % 2 == 0 { &k_sema_ty } else { &v_sema_ty };
+                    operands.push(match wanted {
+                        Some(wanted) => {
+                            self.coerce_to_expected(operand, &part.ty, wanted, part.span)
+                        }
+                        None => operand,
+                    });
+                }
                 let tmp = self.b.new_local(mty.clone(), true, None, span);
                 let initial = if entries.is_empty() {
                     Operand::empty(mty.clone())
@@ -158,24 +178,11 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     Operand::move_local(made)
                 };
                 self.b.set(tmp, initial, span);
-                for (k, v) in entries {
-                    let kop = self.eval_before(k, std::slice::from_ref(v));
-                    let (Some(kop), Some(vop)) = (kop, self.eval(v)) else {
-                        return Operand::const_void();
-                    };
-                    let kop = if let Some(ref kt) = k_sema_ty {
-                        self.coerce_to_expected(kop, &k.ty, kt, k.span)
-                    } else {
-                        kop
-                    };
-                    let vop = if let Some(ref vt) = v_sema_ty {
-                        self.coerce_to_expected(vop, &v.ty, vt, v.span)
-                    } else {
-                        vop
-                    };
+                let mut operands = operands.into_iter();
+                while let (Some(key), Some(value)) = (operands.next(), operands.next()) {
                     let next = self.b.runtime_value(
                         symbols::RT_DICT_INSERT,
-                        vec![Operand::copy_local(tmp), kop, vop],
+                        vec![Operand::copy_local(tmp), key, value],
                         mty.clone(),
                         span,
                     );

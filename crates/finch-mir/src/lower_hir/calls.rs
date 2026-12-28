@@ -33,8 +33,18 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// place of a variable, so it needs a copy if `later` assigns one. The
     /// caller can read the result more than once, as with a variable.
     pub(super) fn eval_before(&mut self, expr: &HirExpr, later: &[HirExpr]) -> Option<Operand> {
+        self.eval_ahead(expr, || later.iter().any(updates::assigns_locals))
+    }
+
+    /// As [`Self::eval_before`], where `is_assigned` says whether a later operand
+    /// assigns a local.
+    pub(super) fn eval_ahead(
+        &mut self,
+        expr: &HirExpr,
+        is_assigned: impl FnOnce() -> bool,
+    ) -> Option<Operand> {
         let value = self.eval(expr)?;
-        if !matches!(value, Operand::Copy(_)) || !later.iter().any(updates::assigns_locals) {
+        if !matches!(value, Operand::Copy(_)) || !is_assigned() {
             return Some(value);
         }
         let ty = self.lower_ty(&expr.ty);
