@@ -205,6 +205,17 @@ fn run_case(b: &mut MirBuilder, index: usize, case: &HirTestCase, test: FuncId, 
     print_line(b, format!("test {} ...", case.name), span);
     b.goto(ready, span);
     b.switch_to_block(ready);
+    if let Some(memory) = case.options.memory {
+        b.call_next(
+            MirCallee::runtime(symbols::RT_TEST_MEMORY_LIMIT),
+            vec![
+                Operand::const_i64(i64::try_from(memory).unwrap_or(i64::MAX)),
+                Operand::const_bool(tries > 0),
+            ],
+            None,
+            span,
+        );
+    }
     b.call_next(
         MirCallee::runtime(symbols::RT_TEST_CASE_BEGIN),
         [case.options.limit_ms, tries]

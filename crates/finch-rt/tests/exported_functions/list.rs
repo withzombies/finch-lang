@@ -506,6 +506,7 @@ exported_functions! {
     "rt_test_case_progress", 1, finch_rt::test_log::rt_test_case_progress;
     "rt_test_comparison", 5, finch_rt::test_case::rt_test_comparison;
     "rt_test_fail", 1, finch_rt::test_case::rt_test_fail;
+    "rt_test_memory_limit", 2, finch_rt::test_memory::rt_test_memory_limit;
     "rt_test_note", 4, finch_rt::test_case::rt_test_note;
     "rt_test_reached", 1, finch_rt::test_log::rt_test_reached;
     "rt_test_require", 4, finch_rt::test_case::rt_test_require;

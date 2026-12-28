@@ -564,6 +564,7 @@ def test_links(a, b): ...
 | 1 | *Done.* `testing.Draw`, a test with a `Draw`, fixed seed, failures made smaller, also after a trap. `@Test(tries:)`, `--seed`, `--tries`. Ranges in `@Test(arguments: 1...24)` | The bug above is found and small, and three of the tests with seeds are rewritten and shorter |
 | 2 | *Done.* The crate `finch-mutate` with its interface, and `finch mutate` for a package with the fourteen kinds for operators, conditions and written values (`condition`, `negate`, `border`, `exact`, `equal`, `logic`, `side`, `arithmetic`, `plain`, `bits`, `sign`, `range`, `flag`, `number`), limits and `allow` | Every form compiles for the whole library. Two people used the list, see above |
 | 3 | *Done:* `finch mutate --changed`, the nine kinds of the library, and `call`, `store`, `ignore`, `missing`, `fallback`, `loop`, `jump` and `order`. *Not built:* `branch` and `check`, see the table. *Next:* the other 22 kinds, `result` first, each with its share of useful entries for three packages | A kind of which more than half is useless leaves the default |
+| 3a | *Done.* `@Test(memory: .mib(64))`, an optional limit for a test and for each try alone (question 219). It reads the same number as `finch mutate` | Nothing waits for it |
 | 4 | Saved failures in `tests/failures/`, and `finch fuzz` with coverage, constants, limits and `target/fuzz/` | It finds something in the library in a night |
 | 5 | An RFC for the interface as a module of Finch, and kinds of a package's own | The catalog is complete and `lint --fix` works through the same interface |
 

@@ -50,10 +50,14 @@ pub enum RecordKind {
     /// The test came to a place of its package for the first time, as
     /// [`reached_record`] writes it.
     Reached = 12,
+    /// The current try took too much memory. If it is not the first one of its
+    /// process, the tries before it may be the reason, so only a process of its
+    /// own can judge it.
+    TooMuchMemory = 13,
 }
 
 impl RecordKind {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Started,
         Self::Failed,
         Self::Skipped,
@@ -66,6 +70,7 @@ impl RecordKind {
         Self::Change,
         Self::Used,
         Self::Reached,
+        Self::TooMuchMemory,
     ];
 }
 
@@ -87,6 +92,40 @@ pub fn limit_text(limit_ms: u64) -> String {
     let (unit, name) = unit.unwrap_or((1, "millisecond"));
     let count = limit_ms / unit;
     format!("{count} {name}{}", if count == 1 { "" } else { "s" })
+}
+
+const MEMORY_UNITS: [(u64, &str); 3] = [(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
+
+/// The limit of memory of a test for a message, such as `64 MiB`.
+pub fn memory_text(bytes: u64) -> String {
+    let unit = MEMORY_UNITS
+        .into_iter()
+        .find(|(unit, _)| bytes.is_multiple_of(*unit));
+    let (unit, name) = unit.unwrap_or((1, "B"));
+    format!("{} {name}", bytes / unit)
+}
+
+/// What a test used for a message, such as `64.1 MiB`. It is rounded up, so that
+/// it never looks like a limit that it is above.
+pub fn used_memory_text(bytes: u64) -> String {
+    let (unit, name) = if bytes < 1 << 20 {
+        (1 << 10, "KiB")
+    } else {
+        (1 << 20, "MiB")
+    };
+    let tenths = (u128::from(bytes) * 10).div_ceil(unit);
+    format!("{}.{} {name}", tenths / 10, tenths % 10)
+}
+
+#[test]
+fn memory_is_shown_in_whole_units_or_rounded_up() {
+    let limits = [1, 1000, 1536, 1 << 20, 1536 << 20, 2 << 30].map(memory_text);
+    assert_eq!(
+        limits,
+        ["1 B", "1000 B", "1536 B", "1 MiB", "1536 MiB", "2 GiB"]
+    );
+    let used = [16 << 10, (1 << 20) - 1, (64 << 20) + 1, 3 << 30].map(used_memory_text);
+    assert_eq!(used, ["16.0 KiB", "1024.0 KiB", "64.1 MiB", "3072.0 MiB"]);
 }
 
 /// The kind and the length of the text that follows.
@@ -130,7 +169,7 @@ fn records_read_back_and_damage_is_noticed() {
         split_record(rest),
         Some((RecordKind::Skipped, empty, empty))
     );
-    for damaged in [&log[..4], &log[..7], &[13, 0, 0, 0, 0], empty] {
+    for damaged in [&log[..4], &log[..7], &[99, 0, 0, 0, 0], empty] {
         assert_eq!(split_record(damaged), None);
     }
 }

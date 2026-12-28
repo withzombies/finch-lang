@@ -86,6 +86,7 @@ impl Test<'_> {
             reached: &Reached::default(),
             program: self.program.path,
             index: self.case.place,
+            counts_memory: self.case.options.memory.is_some(),
             folder: self.folder,
         };
         case.run_changed(change, self.case.options.limit_ms, time)

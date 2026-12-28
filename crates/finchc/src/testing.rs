@@ -100,6 +100,10 @@ pub struct CaseReport<'a> {
     pub reached: BTreeSet<u32>,
 }
 
+fn milliseconds(time: Duration) -> u64 {
+    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
+}
+
 fn cores() -> usize {
     thread::available_parallelism().map_or(1, usize::from)
 }
@@ -138,6 +142,7 @@ pub fn run_cases(
                 reached: &reached,
                 program,
                 index: cases[index].place,
+                counts_memory: cases[index].options.memory.is_some(),
                 folder: folder.path(),
             };
             let limits = &cases[index].options;

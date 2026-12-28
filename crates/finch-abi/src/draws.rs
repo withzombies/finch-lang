@@ -103,6 +103,19 @@ impl Tries {
             Self::Lists(lists) => lists.len() as u64,
         }
     }
+
+    /// Leave out the first `done` tries.
+    pub fn skip(&mut self, done: usize) {
+        match self {
+            Self::Seeded { first, count, .. } => {
+                *first = first.saturating_add(done as u64);
+                *count = count.saturating_sub(done as u64);
+            }
+            Self::Lists(lists) => {
+                lists.drain(..done.min(lists.len()));
+            }
+        }
+    }
 }
 
 mod wire {

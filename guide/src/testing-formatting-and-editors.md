@@ -674,6 +674,9 @@ If this fails, Finch leaves out each round that does not matter.
 - A trap and a try that hangs are made smaller too. The time limit holds for all tries
   together. A single try hangs if it takes more than a sixth of that. For a slow test,
   such as one with a database, ask for fewer: `@Test(tries: 20)`.
+- `@Test(memory: .mib(64))` [limits the memory](#a-process-for-each-test) of each try alone.
+  What an earlier try took and freed does not count. A try above it is made smaller like
+  any other failure.
 - `testing.skip` after a draw leaves out this try and makes another one. If more than nine of ten are
   left out, the test fails, because it checks less than it seems to. Before the first draw
   it skips the test.
@@ -983,6 +986,41 @@ two suites cannot meet either. Two `finch test` commands can run at the same tim
 workspace, and each runs the programs that it built or found. Their cases know nothing of each
 other, and `sharing:` cannot help there.
 
+**Memory has no limit unless you set one.** `memory:` takes `.bytes`, `.kib`, `.mib` or
+`.gib`, like [`mem.ByteSize`](api/mem.md):
+
+```finch
+func joined(_ lines: Int) -> Int {
+    var length = 0
+    for line in 0..<lines { length += f"line {line}\n".utf8.count }
+    return length
+}
+
+@Test(memory: .mib(64))
+func aLongReportNeedsLittleMemory() {
+    #expect(joined(100_000) > 1_000_000)
+}
+```
+
+A test that takes more is cancelled, so its cleanup runs, and it fails:
+
+```text
+test aLongReportNeedsLittleMemory ... FAILED
+  report_tests.finch:3: the test used 71.4 MiB, more than its limit of 64 MiB
+```
+
+The line is where a loop of the test was when Finch noticed it, close to the code that
+takes the memory. It is missing if the test waited or was already at its end.
+
+What counts is the most memory that the process had at one time, minus what it had before
+the test. That is everything: objects and buffers, the stacks of tasks, and what native
+code takes. It includes copies that lived for a moment and freed memory that the system
+did not get back. The number changes by a few MiB from run to run and more between systems,
+so choose a limit that is twice what the test needs, and at least 16 MiB. On Linux the
+runner sets `MALLOC_ARENA_MAX=1` for such a test, because the number would change much more
+with a heap for each thread. A test that goes on to 512 MiB
+above its limit is stopped at once, without its cleanup.
+
 All options go together, in any order. Only `alone: true` with `sharing:` is an error,
 because it already keeps every other case away.
 
@@ -1000,6 +1038,16 @@ and give each case a table of its own or use `sharing:`.
 ```finch,compile_fail
 @Test(limit: 5)
 func fetchesAPage() {
+    #expect(true)
+}
+```
+
+**Reject** a size without a unit. Zero, a negative number and a size that is not written
+as a number are refused too, since the runner reads it before the test starts.
+
+```finch,compile_fail
+@Test(memory: 64)
+func readsALargeFile() {
     #expect(true)
 }
 ```

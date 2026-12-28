@@ -25,6 +25,8 @@ pub(super) struct Row {
 
 /// A longer one has no use, and one of zero stops every test.
 const LONGEST_LIMIT_MS: u128 = 24 * 60 * 60 * 1000;
+/// More than a machine has. A larger number is a mistake.
+const LARGEST_MEMORY: u128 = 1 << 40;
 /// Each case is compiled and gets a process.
 const MOST_ROWS_OF_A_RANGE: i128 = 1000;
 const MOST_TRIES: u128 = 1_000_000_000;
@@ -132,9 +134,18 @@ impl Parser<'_> {
                     .with_primary_label(span, "the runner reads this before the test starts")
                     .with_help("write a number, as in `.seconds(90)` or `.minutes(5)`"),
             },
+            ("memory", value) => match memory(&value) {
+                Some(memory) => {
+                    written.options.memory = Some(memory);
+                    return;
+                }
+                None => option_error("a limit of memory is between 1 byte and 1024 GiB")
+                    .with_primary_label(span, "the runner reads this before the test starts")
+                    .with_help("write a number, as in `.mib(64)` or `.gib(2)`"),
+            },
             _ => option_error("unknown test option").with_primary_label(
                 label.span,
-                "expected `arguments:`, `limit:`, `sharing:`, `alone:` or `tries:`",
+                "expected `arguments:`, `limit:`, `memory:`, `sharing:`, `alone:` or `tries:`",
             ),
         };
         bag.emit(refused);
@@ -212,10 +223,34 @@ fn option_error(message: impl Into<String>) -> Diagnostic {
 
 /// `.seconds(90)` and the other units of `time.Duration`, in milliseconds.
 fn limit(value: &ExprKind) -> Option<u64> {
+    let unit = |name: &str| match name {
+        "milliseconds" => Some(1),
+        "seconds" => Some(1000),
+        "minutes" => Some(60 * 1000),
+        "hours" => Some(60 * 60 * 1000),
+        _ => None,
+    };
+    amount(value, unit, LONGEST_LIMIT_MS)
+}
+
+/// `.mib(64)` and the other units of `mem.ByteSize`, in bytes.
+fn memory(value: &ExprKind) -> Option<u64> {
+    let unit = |name: &str| match name {
+        "bytes" => Some(1),
+        "kib" => Some(1 << 10),
+        "mib" => Some(1 << 20),
+        "gib" => Some(1 << 30),
+        _ => None,
+    };
+    amount(value, unit, LARGEST_MEMORY)
+}
+
+/// A literal number of units, as in `.seconds(90)`, from 1 to `most`.
+fn amount(value: &ExprKind, unit: impl Fn(&str) -> Option<u128>, most: u128) -> Option<u64> {
     let ExprKind::Call { callee, args, .. } = value else {
         return None;
     };
-    let ExprKind::ImplicitMember(unit) = &callee.kind else {
+    let ExprKind::ImplicitMember(name) = &callee.kind else {
         return None;
     };
     let [number] = args.as_slice() else {
@@ -224,16 +259,9 @@ fn limit(value: &ExprKind) -> Option<u64> {
     let ExprKind::IntLit { value, .. } = number.value.kind else {
         return None;
     };
-    let unit = match unit.name.as_str() {
-        "milliseconds" => 1,
-        "seconds" => 1000,
-        "minutes" => 60 * 1000,
-        "hours" => 60 * 60 * 1000,
-        _ => return None,
-    };
-    let limit = value.checked_mul(unit)?;
-    if number.label.is_some() || !(1..=LONGEST_LIMIT_MS).contains(&limit) {
+    let amount = value.checked_mul(unit(&name.name)?)?;
+    if number.label.is_some() || !(1..=most).contains(&amount) {
         return None;
     }
-    u64::try_from(limit).ok()
+    u64::try_from(amount).ok()
 }

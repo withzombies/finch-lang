@@ -1638,11 +1638,18 @@ pub(crate) fn pay_now() {
     }
 }
 
+/// What a test with a limit of memory does when a task yields. Only such a test
+/// sets this, so no other program contains it.
+pub(crate) static YIELD_HOOK: OnceLock<fn()> = OnceLock::new();
+
 /// Every loop polls and few polls yield. Keep the frame of the switch out of
 /// the common path.
 #[cold]
 #[inline(never)]
 fn yield_and_check() -> bool {
+    if let Some(hook) = YIELD_HOOK.get() {
+        hook();
+    }
     crate::arc::actors::pay_for_roots();
     crate::arc::actors::collect_sometimes();
     yield_current_task();

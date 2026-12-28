@@ -2093,6 +2093,22 @@ func testStrings() {
     );
 }
 
+/// A test without a limit of memory pays nothing for those that have one.
+#[test]
+fn only_a_test_with_memory_asks_for_the_limit() {
+    let calls = |source: &str| {
+        let options = LowerOptions {
+            test_mode: true,
+            ..LowerOptions::default()
+        };
+        let (_, dump) = lower_with_opts(source, options);
+        dump.matches("rt_test_memory_limit").count()
+    };
+    assert_eq!(calls("@Test(limit: .seconds(5)) func a() {}"), 0);
+    let both = "@Test(memory: .mib(64)) func a() {}\n@Test func b() {}";
+    assert_eq!(calls(both), 1);
+}
+
 #[test]
 fn the_entry_of_a_test_program_only_selects_a_case() {
     let entry = |cases: usize| {

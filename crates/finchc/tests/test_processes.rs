@@ -394,12 +394,31 @@ fn options_that_the_runner_cannot_read_are_refused_at_their_place() {
             14,
             "write a number, as in `.seconds(90)`",
         ),
+        (
+            "(memory: 64)",
+            15,
+            "a limit of memory is between 1 byte and 1024 GiB",
+        ),
+        ("(memory: .mib(0))", 15, "a limit of memory is between"),
+        ("(memory: .mib(-1))", 15, "a limit of memory is between"),
+        ("(memory: .gib(1025))", 15, "a limit of memory is between"),
+        ("(memory: .mb(64))", 15, "write a number, as in `.mib(64)`"),
+        (
+            "(memory: .mib(half))",
+            15,
+            "write a number, as in `.mib(64)`",
+        ),
+        (
+            "(memory: .mib(1), memory: .mib(2))",
+            24,
+            "`memory` is given twice",
+        ),
         ("(alone: 1)", 14, "`alone` is `true` or `false`"),
         ("(alone: true, alone: true)", 20, "`alone` is given twice"),
         (
             "(slow: true)",
             7,
-            "expected `arguments:`, `limit:`, `sharing:`, `alone:` or `tries:`",
+            "expected `arguments:`, `limit:`, `memory:`, `sharing:`, `alone:` or `tries:`",
         ),
         (
             "(sharing: \"\")",

@@ -7,12 +7,11 @@
 use std::cell::Cell;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::time::Duration;
 
 use finch_abi::changes::{ChangeNote, ChangeRun, ROUNDS_AT_ONCE, Used, change_record, used_record};
 use finch_abi::test_case::RecordKind;
 
-use crate::{test_log, trap};
+use crate::{test_log, test_memory, trap};
 
 struct Run {
     /// Zero if none is in use, since numbers begin at one.
@@ -122,14 +121,12 @@ pub(crate) fn begin_case() {
         return;
     };
     WATCHER.get_or_init(|| {
-        let watch = move || {
-            while memory() <= most.memory {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            trap::stop("the changed program takes too much memory");
-        };
         // Without the watcher the limit of time is left.
-        let _ = std::thread::Builder::new().spawn(watch);
+        test_memory::watch(move || {
+            if test_memory::most_memory() > most.memory {
+                trap::stop("the changed program takes too much memory");
+            }
+        });
     });
 }
 
@@ -138,40 +135,8 @@ pub(crate) fn end_case() {
     if !run().noted.is_empty() {
         let used = Used {
             rounds: ROUNDS.load(Ordering::Relaxed),
-            memory: memory(),
+            memory: test_memory::most_memory(),
         };
         test_log::record_bytes(RecordKind::Used, &used_record(used));
-    }
-}
-
-/// The most memory that the process had at one time, in bytes. Zero if the
-/// system does not say.
-#[cfg(target_os = "macos")]
-fn memory() -> u64 {
-    use nix::sys::resource::{UsageWho, getrusage};
-    let usage = getrusage(UsageWho::RUSAGE_SELF);
-    usage.map_or(0, |usage| u64::try_from(usage.max_rss()).unwrap_or(0))
-}
-
-/// `getrusage` also counts what the runner had when it started this process.
-#[cfg(not(target_os = "macos"))]
-fn memory() -> u64 {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let mut lines = status.lines();
-    lines
-        .find_map(|line| line.strip_prefix("VmHWM:"))
-        .and_then(|rest| rest.trim().strip_suffix("kB")?.trim().parse::<u64>().ok())
-        .map_or(0, |kib| kib.saturating_mul(1024))
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    #[cfg_attr(miri, ignore)] // Miri has no getrusage.
-    fn the_system_tells_the_memory_of_a_process() {
-        let before = super::memory();
-        assert!(before > 0);
-        let filled = std::hint::black_box(vec![1_u8; 64 << 20]);
-        assert!(super::memory() >= before.max(filled.len() as u64));
     }
 }

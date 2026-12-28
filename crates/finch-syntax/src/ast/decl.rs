@@ -272,6 +272,8 @@ pub struct TestOptions {
     /// What it shares with others. Cases with the same name never overlap.
     pub sharing: Option<String>,
     pub limit_ms: u64,
+    /// The most bytes that it may take, if it says so.
+    pub memory: Option<u64>,
     /// How many tries a test that draws values makes. The parser leaves `None`
     /// for the usual number, and so does a test that draws none.
     pub tries: Option<u64>,
@@ -286,6 +288,7 @@ impl Default for TestOptions {
             alone: false,
             sharing: None,
             limit_ms: 60_000,
+            memory: None,
             tries: None,
         }
     }

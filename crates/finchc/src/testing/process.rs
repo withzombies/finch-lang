@@ -1,5 +1,6 @@
 //! One case in a process of its own, with a temporary folder of its own.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -7,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use finch_abi::changes::ChangeRun;
 use finch_abi::draws::Plan;
@@ -16,6 +17,7 @@ use finch_abi::symbols::{
 };
 use finch_abi::test_case::limit_text;
 
+use super::milliseconds;
 use super::outcome::{self, Outcome, Tried};
 use crate::live::{self, Place};
 
@@ -26,6 +28,8 @@ pub(super) struct Case<'a> {
     pub index: usize,
     /// The folder of the whole run.
     pub folder: &'a Path,
+    /// It has a limit of memory.
+    pub counts_memory: bool,
     /// Gets the places that each process of the case came to.
     pub reached: &'a Reached,
 }
@@ -50,6 +54,11 @@ pub(super) struct Ended {
     pub tried: Tried,
 }
 
+/// How many heaps the allocator of Linux keeps for the threads of a process. Each
+/// has gaps of its own, so the same test took between 3 and 27 MiB as its task moved
+/// from thread to thread. With one it took 2 to 5. Other systems ignore this.
+const MALLOC_ARENAS: &str = "MALLOC_ARENA_MAX";
+
 /// The program cancels its case at the limit. Then the case has this long for
 /// its cleanup before its process is stopped.
 const GRACE: Duration = Duration::from_secs(5);
@@ -71,9 +80,25 @@ impl Case<'_> {
         )
     }
 
-    /// Make the tries of `plan`, which take no longer than `time`.
+    /// Make the tries of `plan`, which take no longer than `time`. A process that
+    /// made others before cannot tell whether a try takes too much memory, so that
+    /// try begins a new process.
     pub(super) fn run_tries(self, plan: &Plan, time: Duration, place: Option<Place>) -> Ended {
-        self.start(plan.limit_ms, time, Orders::Tries(plan), place)
+        let end = Instant::now() + time;
+        let mut ended = self.start(plan.limit_ms, time, Orders::Tries(plan), place.clone());
+        let mut plan = Cow::Borrowed(plan);
+        let mut first = 0;
+        while ended.tried.is_too_large && ended.tried.last > first {
+            let left = end.saturating_duration_since(Instant::now());
+            let rest = plan.to_mut();
+            rest.tries.skip(ended.tried.last - first);
+            rest.left_ms = rest.left_ms.map(|_| milliseconds(left));
+            first = ended.tried.last;
+            let earlier = ended.tried;
+            ended = self.start(plan.limit_ms, left, Orders::Tries(&plan), place.clone());
+            ended.tried.after(earlier);
+        }
+        ended
     }
 
     /// Run a program that holds changes of itself. A test that draws values makes
@@ -149,6 +174,9 @@ impl CaseFiles {
             Orders::Change(change) => {
                 command.env(TEST_CHANGE_ENV, change.to_text());
             }
+        }
+        if case.counts_memory && std::env::var_os(MALLOC_ARENAS).is_none() {
+            command.env(MALLOC_ARENAS, "1");
         }
         command
             .env(TEST_CASE_INDEX_ENV, (case.index + 1).to_string())

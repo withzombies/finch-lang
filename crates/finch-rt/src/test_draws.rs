@@ -288,6 +288,16 @@ pub(crate) fn goes_on(has_failed: bool) -> bool {
     goes_on
 }
 
+/// Whether the try that begins next has others before it in this process.
+pub(crate) fn has_begun() -> bool {
+    drawing().is_some()
+}
+
+/// Whether the runner gave this process its tries, and can give them to another.
+pub(crate) fn has_plan() -> bool {
+    std::env::var_os(TEST_DRAWS_ENV).is_some()
+}
+
 /// Whether the running try depends on drawn values.
 pub(crate) fn has_drawn() -> bool {
     let drawing = drawing();

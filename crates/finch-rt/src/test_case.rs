@@ -23,7 +23,7 @@ use crate::scope::claim::Compiled;
 use crate::scope::origins;
 use crate::scope::scope::Scope;
 use crate::sync::bridge::{Clock as _, Interruption, RuntimeClock, TimerHandle};
-use crate::{test_changes, test_draws, test_log};
+use crate::{test_changes, test_draws, test_log, test_memory};
 
 struct Case {
     /// Unlike an index, no two cases of a process share it. Zero means none.
@@ -108,6 +108,26 @@ pub(crate) fn is_ending() -> bool {
     let cases = cases();
     let current = cases.current.as_ref();
     current.is_some_and(|case| case.ending)
+}
+
+/// Whether the current task belongs to the case that runs.
+pub(crate) fn owns_current_task() -> bool {
+    let cases = cases();
+    let current = cases.current.as_ref();
+    current.is_some_and(|case| case.number == origins::case_of_current_task())
+}
+
+/// End the case with a failure from a thread that runs no task of it.
+pub(crate) fn end_from_outside(text: &str) {
+    let boundary = {
+        let mut cases = cases();
+        let Some(case) = cases.current.as_mut() else {
+            return;
+        };
+        case.note(text);
+        case.end()
+    };
+    cancel(&boundary);
 }
 
 /// End the case `number` if it still runs. A case that has ended already is
@@ -211,12 +231,17 @@ pub extern "C" fn rt_test_case_end(completed: bool) -> i64 {
         outer = run_action(&boundary, action);
     }
     origins::end_case();
+    // Afterwards the watcher has no case to report to.
+    let too_much = test_memory::end_case();
     let mut case = cases().current.take();
     // The limit covers the actions too.
     if let Some(timer) = case.as_mut().and_then(|case| case.timer.take()) {
         RuntimeClock.cancel_timer(timer);
     }
     test_changes::end_case();
+    if let (Some(case), Some(text)) = (&mut case, too_much) {
+        case.note(&text);
+    }
     let verdict = match &case {
         _ if outer.is_some() => Verdict::Interrupted,
         Some(case) if case.failed => Verdict::Failed,

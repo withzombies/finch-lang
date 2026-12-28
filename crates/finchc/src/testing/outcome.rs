@@ -28,6 +28,8 @@ pub(super) struct Tried {
     pub why: Option<String>,
     /// The limit ended the process.
     pub is_late: bool,
+    /// The last try took too much memory.
+    pub is_too_large: bool,
     /// What the last try drew, if the plan asked for that.
     pub choices: Vec<Choice>,
     /// The same for the report.
@@ -51,6 +53,13 @@ impl Tried {
     /// The same with the last one, if the case passed.
     pub(super) fn kept(&self) -> usize {
         self.kept_before() + usize::from(!self.is_last_left_out)
+    }
+
+    /// Add tries that came before these. Their last one is the first one here.
+    pub(super) fn after(&mut self, earlier: Self) {
+        self.last += earlier.last;
+        self.left_out += earlier.left_out;
+        self.why = self.why.take().or(earlier.why);
     }
 
     fn begin(&mut self, position: usize) {
@@ -173,6 +182,7 @@ impl Records {
                 _ if !started => return None,
                 RecordKind::Failed | RecordKind::Stopped => records.reasons.push(reason()),
                 RecordKind::Skipped => records.skipped = records.skipped.or_else(|| Some(reason())),
+                RecordKind::TooMuchMemory => tried.is_too_large = true,
                 RecordKind::Late => tried.is_late = true,
                 RecordKind::Try => {
                     let position = u64::from_le_bytes(text.try_into().ok()?);

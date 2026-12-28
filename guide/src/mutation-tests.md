@@ -168,7 +168,8 @@ An operand always runs once and in the order of the source, and the right side o
 `i += 1` as `i = 1` can loop for ever. A changed program stops after ten times
 the rounds of its first run and a million more. It also stops at ten times the
 memory and 256 MiB more. A test that only waits stops at its `limit:`, or at ten
-times its first run and ten seconds more. A change that is stopped is noticed.
+times its first run and ten seconds more. A test with a `memory:` stops there, and one
+that draws values keeps to it only in its first try. A change that is stopped is noticed.
 
 ## Where nothing is changed
 

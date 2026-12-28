@@ -584,7 +584,8 @@ func clampsPorts(_ given: Int, _ expected: Int) {
 - A test that needs a server or a tool calls `testing.skip("set BIRDS_PORT")`
   where it is missing, and never returns silently. `--deny-skips` refuses that.
 - Each case runs in a process of its own, several at a time, with a `TMPDIR` of
-  its own and 60 seconds. `@Test(limit: .minutes(5))` gives it more, and
+  its own and 60 seconds. `@Test(limit: .minutes(5))` gives it more,
+  `@Test(memory: .mib(64))` makes it fail above that much memory, and
   `@Test(alone: true)` is for a case that measures real time. Cases that share a
   database table or a fixed file name each get `@Test(sharing: "postgres")`: the same
   text never runs at the same time, all others run beside it. `finch test --jobs 1`

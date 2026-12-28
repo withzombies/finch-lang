@@ -15,7 +15,7 @@ use finch_abi::draws::{Choice, DEFAULT_SEED, MOST_CHOICES, Plan, Tries};
 
 use super::process::{Case, Ended};
 use super::smaller::Smaller;
-use super::{Finished, Outcome, RunOptions};
+use super::{Finished, Outcome, RunOptions, milliseconds};
 use crate::live::Place;
 
 /// Jobs that no case uses.
@@ -58,6 +58,8 @@ const NOT_ALONE: &str = "This try passes alone. The program keeps something from
                          the next, or the order of its tasks matters";
 const TOO_SLOW: &str = "No try hangs, but all together are too slow. Ask for fewer with \
                         `@Test(tries: 100)`, or for more time with `limit:`";
+const NEAR_ITS_LIMIT: &str = "It passed when it ran again. Its memory is close to the limit, and \
+                              changes a little from run to run";
 const HANGS_ALONE: &str = "It hangs: a try may take a sixth of the time for all of them";
 
 /// The most lists that one process tries.
@@ -233,6 +235,10 @@ impl<'a> Search<'a> {
             if is_late {
                 return finish(ended, how, Some(TOO_SLOW), &[]);
             }
+            if ended.tried.is_too_large {
+                // It was the first try of its process the first time too.
+                return finish(ended, how, Some(NEAR_ITS_LIMIT), &alone.tried.drawn);
+            }
             how += ", and only after other tries";
             // The first process did not prepare for a report.
             let again = self.trace(self.seeded(seeded - last, last + 1), self.limit);
@@ -356,10 +362,6 @@ fn plan(tries: Tries, limit: Duration, traces: bool) -> Plan {
         traces,
         tries,
     }
-}
-
-fn milliseconds(time: Duration) -> u64 {
-    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// The next proposals if none of them helps.
