@@ -1,0 +1,42 @@
+// The examples of RFC 3986 and the errors for texts that it forbids.
+
+@Test(arguments: [
+    ("http://a:1:2/", .invalidAuthority("a:1:2")),
+    ("http://::1/", .invalidAuthority("::1")),
+    ("http://[::1/", .invalidAuthority("[::1")),
+    ("http://[::1]x/", .invalidAuthority("[::1]x")),
+    ("http://[::1]:x/", .invalidPort("x")),
+    ("http://a:65536/", .invalidPort("65536")),
+    ("http://a:-1/", .invalidPort("-1")),
+    ("http://a:+1/", .invalidPort("+1")),
+    ("http://a:99999999999999999999/", .invalidPort("99999999999999999999")),
+    // Section 3.2.2: only an address in brackets has a bracket.
+    ("http://a]b/", .invalidAuthority("a]b")),
+    ("http://a[b/", .invalidAuthority("a[b")),
+    ("http://a[b]/", .invalidAuthority("a[b]")),
+    ("http://[::1]]/", .invalidAuthority("[::1]]")),
+    ("http://[[::1]/", .invalidAuthority("[[::1]")),
+    ("http://a:1]/", .invalidPort("1]")),
+])
+func anAuthorityHasOneHostAndOnePort(_ text: String, _ expected: UriError) {
+    #expect(parse(text) == .err(expected))
+    let base = #require(parse("http://b/"))
+    #expect(base.resolve(text) == .err(expected))
+    #expect(base.resolveHttp(text).isNone)
+}
+
+// Section 4.2: a first segment with a colon would be read as a scheme.
+@Test(arguments: [
+    ("./b:c", "./b:c"),
+    ("a/../b:c/d", "./b:c/d"),
+    ("a/./b:c", "a/b:c"),
+    ("../b:c", "../b:c"),
+    ("/./b:c", "/b:c"),
+    ("b:c/./d", "b:c/d"),
+])
+func aShorterPathNeverTurnsIntoAScheme(_ path: String, _ expected: String) {
+    #expect(normalizePath(path) == expected)
+    #expect(normalizePath(expected) == expected)
+    let page = #require(parse("http://x/d/page"))
+    #expect(page.resolve(normalizePath(path)) == page.resolve(path))
+}

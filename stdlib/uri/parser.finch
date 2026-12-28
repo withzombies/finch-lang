@@ -139,6 +139,10 @@ func parseAuthority(_ raw: String, scheme: String) -> Result<ParsedAuthority, Ur
         host = name
         port = parsePortText(portText)?
     }
+    // Only an address in brackets has one, and that begins with it.
+    if host.contains("[") || host.contains("]") {
+        return .err(.invalidAuthority(raw))
+    }
     if shouldLowercaseHost(scheme) {
         host = foldedHost(host)
     }
@@ -166,6 +170,9 @@ func parseBracketedAuthority(
         return .err(.invalidAuthority(raw))
     }
     var host = hostPort.slice(utf8: 0..<(closeIdx + 1)) ?? ""
+    if host.lastByteOffset(of: "[") != .some(0) {
+        return .err(.invalidAuthority(raw))
+    }
     if shouldLowercaseHost(scheme) {
         host = foldedHost(host)
     }

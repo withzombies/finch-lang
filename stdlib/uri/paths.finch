@@ -12,9 +12,13 @@
 
 /// Remove literal dot segments. Repeated slashes delimit empty segments,
 /// which count when a following `..` removes its predecessor. Keep leading
-/// `..` components on a relative path until it has a base.
+/// `..` components on a relative path until it has a base. A relative path whose
+/// first segment gets a colon by this starts with `./`, as `b:c` would name a scheme.
 pub func normalizePath(_ path: String) -> String {
-    removeDotSegments(path, resolving: false)
+    let result = removeDotSegments(path, resolving: false)
+    let first = result.split(separator: "/")[0]
+    let isNew = first != path.split(separator: "/")[0]
+    return if isNew && first.contains(":") { "./" + result } else { result }
 }
 
 /// Returns the parent directory portion of a slash-separated path.
@@ -125,7 +129,7 @@ func removeDotSegments(_ path: String, resolving: Bool) -> String {
 }
 
 func pathSegments(_ path: String) -> [String] {
-    let text = strings.trimPrefix(normalizePath(path), prefix: "/")
+    let text = strings.trimPrefix(removeDotSegments(path, resolving: false), prefix: "/")
     return text.split(separator: "/")
 }
 
