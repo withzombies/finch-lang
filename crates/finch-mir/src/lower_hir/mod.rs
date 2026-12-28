@@ -65,6 +65,7 @@ use finch_sema::{
     DefId, HirEnum, HirFunction, HirImpl, HirModuleLet, HirRecord, HirTrait, Ty, TypeParamId,
     TypedPackage,
 };
+use finch_syntax::places::Marks;
 
 use crate::ir::{
     ClassId, EnumId, FuncId, MirFunction, MirModule, MirType, OpaqueId, Operand, StructId,
@@ -110,6 +111,8 @@ impl Default for LowerOptions {
 pub(crate) struct LowerCtx<'pkg> {
     pub package: &'pkg TypedPackage,
     pub options: LowerOptions,
+    /// What `finch test --coverage` wants to know.
+    pub marks: Option<&'pkg Marks>,
     pub module: MirModule,
     pub diagnostics: DiagnosticBag,
 
@@ -219,6 +222,7 @@ impl<'pkg> LowerCtx<'pkg> {
         Self {
             package,
             options,
+            marks: None,
             module: MirModule {
                 rust_functions: package.rust_functions.clone(),
                 ..MirModule::new(package.package_name.clone())
@@ -364,7 +368,18 @@ pub fn lower_typed_package(
     package: &TypedPackage,
     options: &LowerOptions,
 ) -> Result<VerifiedModule, DiagnosticBag> {
+    lower_marked_package(package, options, None)
+}
+
+/// [`lower_typed_package`] with a mark at each place in `marks`.
+pub fn lower_marked_package(
+    package: &TypedPackage,
+    options: &LowerOptions,
+    marks: Option<&Marks>,
+) -> Result<VerifiedModule, DiagnosticBag> {
     let mut ctx = LowerCtx::new(package, *options);
+    ctx.module.marks = marks.map_or(0, Marks::count);
+    ctx.marks = marks;
 
     // 1. Enqueue roots (main or @Test harness) and all reachable functions/methods/witnesses.
     ctx.lower_roots();

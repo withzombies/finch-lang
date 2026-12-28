@@ -7,8 +7,9 @@ use finch_codegen::{
     CodegenError, CodegenOptions, CompiledObject, EntryMode, OptLevel, compile_verified,
 };
 use finch_diagnostics::{Diagnostic, DiagnosticBag, SourceMap, Span, codes};
-use finch_mir::{Borrow, LowerOptions, VerifiedModule, lower_typed_package};
+use finch_mir::{Borrow, LowerOptions, VerifiedModule, lower_marked_package};
 use finch_sema::{ImportGraph, SemaOutput};
+use finch_syntax::places::Marks;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Product {
@@ -94,7 +95,7 @@ impl Product {
         target: SupportedTarget,
         release: bool,
     ) -> Result<LoweredProgram, LoweringError> {
-        self.lower_with(sema, target, release, &self.lower_options(release))
+        self.lower_with(sema, target, release, &self.lower_options(release), None)
     }
 
     /// A test program that holds changes of itself. All else is as in the usual
@@ -108,7 +109,18 @@ impl Product {
             holds_changes: true,
             ..Self::Tests.lower_options(release)
         };
-        Self::Tests.lower_with(sema, target, release, &options)
+        Self::Tests.lower_with(sema, target, release, &options, None)
+    }
+
+    /// A test program that notes which `marks` it comes to.
+    pub fn lower_marked_tests(
+        sema: SemaOutput,
+        target: SupportedTarget,
+        release: bool,
+        marks: &Marks,
+    ) -> Result<LoweredProgram, LoweringError> {
+        let options = Self::Tests.lower_options(release);
+        Self::Tests.lower_with(sema, target, release, &options, Some(marks))
     }
 
     fn lower_with(
@@ -117,13 +129,14 @@ impl Product {
         target: SupportedTarget,
         release: bool,
         lower: &LowerOptions,
+        marks: Option<&Marks>,
     ) -> Result<LoweredProgram, LoweringError> {
         let sema = if self == Self::Binary {
             require_entry(sema)?
         } else {
             sema
         };
-        let mir = match lower_typed_package(&sema.package, lower) {
+        let mir = match lower_marked_package(&sema.package, lower, marks) {
             Ok(module) => module,
             Err(diagnostics) => {
                 return Err(LoweringError {
@@ -205,7 +218,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let sema = finch_sema::check_source("test.finch", "func main() { print(42) }");
         assert!(sema.is_ok());
-        let mir = lower_typed_package(&sema.package, &LowerOptions::default())
+        let mir = finch_mir::lower_typed_package(&sema.package, &LowerOptions::default())
             .map_err(|bag| format!("{:?}", bag.diagnostics()))?;
         let options = CodegenOptions::host()?;
         let verified = compile_verified(&mir, &options)?;

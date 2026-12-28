@@ -7,6 +7,7 @@ pub mod cond_compile;
 mod kani_proofs;
 pub mod lexer;
 pub mod parser;
+pub mod places;
 mod size_limits;
 
 pub use cond_compile::{TargetEnv, preprocess};

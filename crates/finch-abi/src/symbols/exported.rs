@@ -298,6 +298,7 @@ runtime_symbols! {
     RT_TEST_CASE_INDEX(I64) -> I64 = "rt_test_case_index";
     RT_TEST_CASE_PROGRESS(I64) -> Bool = "rt_test_case_progress";
     RT_TEST_NOTE(Buffer, Ptr, I64, I32) = "rt_test_note";
+    RT_TEST_REACHED(I64) = "rt_test_reached";
     RT_TEST_REQUIRE(Buffer, Ptr, I64, I32) -> I8 = "rt_test_require";
     RT_TIMEOUT_CALL_THREE_EXIT(I64, Code(2), Ptr, Ptr, Ptr) -> I8 = "rt_timeout_call_three_exit", parks;
     RT_WEAK_CLEAR(Ptr) = "rt_weak_clear";

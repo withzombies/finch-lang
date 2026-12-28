@@ -354,6 +354,13 @@ fn check_statement(
             }
             return;
         }
+        // The program has one byte for each mark.
+        StatementKind::Mark(number) => {
+            if *number >= module.marks {
+                report.invalid(format!("no place has the number {number}"));
+            }
+            return;
+        }
         _ => return,
     };
     let promoted = matches!(value, Rvalue::Use(Operand::Move(source))

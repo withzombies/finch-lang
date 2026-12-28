@@ -15,6 +15,8 @@ mod number;
 mod runtime;
 mod value;
 
+use std::collections::BTreeSet;
+
 use finch_mir::{BlockId, MirModule, Span};
 
 /// Execution limits apply independently to each run. `argv` includes the
@@ -60,6 +62,8 @@ pub struct Execution {
     pub stderr: String,
     pub status: Result<i32, Failure>,
     pub stats: Stats,
+    /// The places that the program came to, if it has marks.
+    pub marks: BTreeSet<u32>,
     pub trace: Vec<String>,
 }
 

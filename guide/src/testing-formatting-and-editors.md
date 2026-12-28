@@ -921,7 +921,8 @@ finchc test ports.finch
 
 In a multi-package workspace, each package's `@Test` functions run strictly inside their owning package (upstream library tests are never duplicated when testing downstream binaries).
 
-To find what your tests do not check, run
+To find code that no test runs, use [`finch test --coverage`](coverage.md). To
+find what your tests do not check, run
 [`finch mutate`](mutation-tests.md). It changes the code in small ways and
 names each change that no test notices.
 

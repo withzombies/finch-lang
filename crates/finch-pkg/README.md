@@ -77,6 +77,31 @@ each for all members. See the [package guide](../../guide/src/modules-and-worksp
 and the [testing chapter](../../guide/src/testing-formatting-and-editors.md)
 for target selection and test-only imports.
 
+## Code that no test runs
+
+`finch test --coverage` goes through every stage. The
+[guide](../../guide/src/coverage.md) shows what it prints.
+
+1. [`finch-syntax`](../finch-syntax/src/places.rs) finds the places of a file from its
+   syntax. The matches there name every form, so a new one needs an answer before
+   it compiles. Each place has an `Anchor`: a point of the typed program.
+2. [`finch-mir`](../finch-mir/src/lower_hir/fn_lower.rs) puts a `Mark` at each anchor.
+   The checks before it never see the marks.
+3. [`finch-codegen`](../finch-codegen/src/lower/stmt.rs) reads one byte for each mark.
+   While it is zero, the code calls the runtime, which
+   [adds a record](../finch-rt/src/test_log.rs) to the log of the test, and then sets it.
+4. [`finchc`](../finchc/src/testing/outcome.rs) reads the log after each process, and
+   [`coverage`](src/test_runner/coverage.rs) counts the tests of each place.
+
+```sh
+# Each form, reached and not reached
+cargo test --locked -p finch-pkg --test coverage
+# Random programs against a second evaluator
+cargo test --locked -p finchc --test coverage_places
+# Any module of the library, with its list
+FINCH_COVERAGE_MODULES="uri toml" cargo test --locked -p finch-pkg --test coverage_library -- --nocapture
+```
+
 ## Builds and troubleshooting
 
 `--target` accepts `macos-arm64`, `linux-arm64` and `linux-x64`. Checking

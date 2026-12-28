@@ -17,8 +17,9 @@ use finchc::live::ScopedDir;
 use finchc::testing::changes::{ChangedProgram, Check, Fate, Progress, Unready, notice};
 
 use super::suites::{BuiltSuite, Suites};
+use super::text::{Paths, count};
 use super::{TestRunOptions, find_suites};
-use crate::linker::fingerprint::Mutants;
+use crate::linker::fingerprint::{Extra, Mutants};
 use crate::linker::{BuildConfig, BuildError};
 use crate::manifest::MANIFEST_FILE_NAME;
 use crate::sources::SourceAccess;
@@ -47,7 +48,7 @@ struct Project {
 pub fn run(args: &MutateArgs, cwd: &Path, config: &BuildConfig) -> Result<bool, BuildError> {
     let start = Instant::now();
     let project = project(args, cwd)?;
-    let paths = report::Paths::new(cwd);
+    let paths = Paths::new(cwd);
     let mut out = io::stdout().lock();
     let print = |out: &mut io::StdoutLock<'_>, text: &str| {
         out.write_all(text.as_bytes())
@@ -174,7 +175,8 @@ fn measure(
     check: Check,
 ) -> Result<Outcome, BuildError> {
     let mutants = mutants(args, project);
-    let mut suites = Suites::new(&project.ws, config, &[], args.jobs)?.with_mutants(&mutants);
+    let suites = Suites::new(&project.ws, config, &[], args.jobs)?;
+    let mut suites = suites.with(Extra::Mutants(&mutants));
     let folder = ScopedDir::create()?;
     let mut outcome = Outcome::default();
     for (pkg, wanted) in find_suites(&project.ws, &project.packages, &suites_wanted(args))? {
@@ -189,10 +191,7 @@ fn measure(
             })
             .collect();
         let tests: usize = programs.iter().map(|program| program.tests.len()).sum();
-        let (tests, all) = (
-            report::count(tests, "test"),
-            report::count(changes.len(), "change"),
-        );
+        let (tests, all) = (count(tests, "test"), count(changes.len(), "change"));
         eprintln!("     Running {tests} with {all}");
         let tell = progress();
         match notice(&programs, changes.len(), &folder, args.jobs, check, tell)

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use finch_abi::changes::{ChangeNote, ChangeRun, ROUNDS_AT_ONCE, Used};
 
-use super::process::Case;
+use super::process::{Case, Reached};
 use super::queue::Queue;
 use super::{Outcome, TestCase, cores, run_beside};
 use crate::live::ScopedDir;
@@ -83,6 +83,7 @@ struct Test<'a> {
 impl Test<'_> {
     fn run(&self, change: ChangeRun, time: Duration) -> super::process::Ended {
         let case = Case {
+            reached: &Reached::default(),
             program: self.program.path,
             index: self.case.place,
             folder: self.folder,

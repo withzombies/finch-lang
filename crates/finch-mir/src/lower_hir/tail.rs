@@ -12,6 +12,8 @@ use finch_sema::{
     HirStmt, HirStmtKind, Ty,
 };
 
+use finch_syntax::places::Point;
+
 use super::LowerCtx;
 use super::fn_lower::{FnLowerer, LocalBinding};
 use crate::ir::{LocalId, Operand};
@@ -178,6 +180,7 @@ impl FnLowerer<'_, '_> {
             if !self.is_live() {
                 return;
             }
+            self.mark(Point::Before, stmt.span);
             self.lower_stmt(stmt, None);
         }
         if self.is_live() {

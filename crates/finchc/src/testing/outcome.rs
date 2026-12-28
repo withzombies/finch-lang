@@ -1,10 +1,11 @@
 //! What became of a case, read from the records that its process left.
 
+use std::collections::BTreeSet;
 use std::process::ExitStatus;
 
 use finch_abi::changes::{ChangeNote, Used, read_change_record, read_used_record};
 use finch_abi::draws::Choice;
-use finch_abi::test_case::{RecordKind, split_record};
+use finch_abi::test_case::{RecordKind, read_reached_record, split_record};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -103,6 +104,19 @@ impl Outcome {
     }
 }
 
+/// The places that the records in `log` name, up to the first damaged one. The
+/// rest of the log can say nothing about the case, and these still count.
+pub(super) fn reached(mut log: &[u8]) -> BTreeSet<u32> {
+    let mut places = BTreeSet::new();
+    while let Some((kind, text, rest)) = split_record(log) {
+        if kind == RecordKind::Reached {
+            places.extend(read_reached_record(text));
+        }
+        log = rest;
+    }
+    places
+}
+
 impl Records {
     fn judge(self, status: ExitStatus, stopped: Option<String>) -> Outcome {
         let records = self;
@@ -147,6 +161,7 @@ impl Records {
             let tried = &mut records.tried;
             match kind {
                 // One past the case says that it returned.
+                RecordKind::Reached => {}
                 RecordKind::Started => {
                     let expected = index + usize::from(started);
                     if records.finished || text != (expected as i64).to_le_bytes() {
@@ -249,6 +264,21 @@ mod tests {
         assert_eq!(late(&log(&[begin, end])), reasons(&["late"]));
         let noted = log(&[begin, (Failed, b"limit")]);
         assert_eq!(late(&noted), reasons(&["limit", "late"]));
+    }
+
+    #[test]
+    fn a_damaged_log_keeps_the_places_before_the_damage() {
+        use RecordKind::*;
+        let begin = 1_i64.to_le_bytes();
+        let [seven, nine] = [7, 9].map(finch_abi::test_case::reached_record);
+        let records = [(Started, &begin[..]), (Reached, &seven), (Reached, &nine)];
+        let mut log = log(&records);
+        assert_eq!(reached(&log), BTreeSet::from([7, 9]));
+        log.pop();
+        assert_eq!(reached(&log), BTreeSet::from([7]));
+        // A place says nothing about how the case ended.
+        let (outcome, _) = Outcome::read(1, &log, ExitStatus::from_raw(9), Some("late".into()));
+        assert_eq!(outcome, Outcome::Failed(vec!["late".into()]));
     }
 
     #[test]

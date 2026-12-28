@@ -9,7 +9,8 @@ use std::{fs, thread};
 use finch_diagnostics::ColorMode;
 use finch_mutate::{Change, Dropped, Scope, check_changed};
 use finch_sema::hir::is_selected;
-use finch_sema::{ImportGraph, PackageInput, SemaConfig, SemaOutput};
+use finch_sema::{ImportGraph, PackageInput, SemaConfig, SemaOutput, check_loaded_package_for};
+use finch_syntax::places::{self, FilePlaces, Marks};
 use finchc::DriverError;
 use finchc::backend::Product as BackendProduct;
 use finchc::driver::{render_warnings, require_ok};
@@ -18,7 +19,7 @@ use finchc::testing::TestCase;
 use serde::{Deserialize, Serialize};
 
 use super::Suite;
-use crate::linker::fingerprint::{self, Mutants};
+use crate::linker::fingerprint::{self, Extra, Mutants};
 use crate::linker::program::{Compiled, Plan, Programs, Progress};
 use crate::linker::{
     BuildConfig, BuildError, ResolvedRustBinding, assemble_binary_package_input,
@@ -71,6 +72,9 @@ pub(super) struct About {
     warnings: Warnings,
     /// What the program holds of itself, in the order of the numbers.
     pub(super) changes: Vec<Change>,
+    /// The places of the package. A mark has the position of its place among
+    /// those of all files.
+    pub(super) places: Vec<FilePlaces>,
 }
 
 /// The warnings of a suite as text. The next run may print to a pipe instead of
@@ -102,7 +106,7 @@ pub(super) struct Suites<'a> {
     ws: &'a Workspace,
     config: &'a BuildConfig,
     name_filters: &'a [String],
-    mutants: Option<&'a Mutants>,
+    extra: Extra<'a>,
     jobs: usize,
     rust_cache: BTreeMap<String, ResolvedRustBinding>,
     programs: Programs<'a>,
@@ -124,7 +128,7 @@ impl<'a> Suites<'a> {
             ws,
             config,
             name_filters,
-            mutants: None,
+            extra: Extra::default(),
             jobs: jobs.unwrap_or_else(cores).min(MOST_BUILDS),
             rust_cache: BTreeMap::new(),
             folder: ScopedDir::create_in(programs.deps_dir(), ".finch-test-")?,
@@ -132,9 +136,9 @@ impl<'a> Suites<'a> {
         })
     }
 
-    /// Put changes of the package into its test programs.
-    pub(super) fn with_mutants(mut self, mutants: &'a Mutants) -> Self {
-        self.mutants = Some(mutants);
+    /// Put more into the test programs.
+    pub(super) fn with(mut self, extra: Extra<'a>) -> Self {
+        self.extra = extra;
         self
     }
 
@@ -219,16 +223,13 @@ impl<'a> Suites<'a> {
                 assemble_integration_test_input(ws, pkg, test, cache)?,
             ),
         };
-        let executable = match self.mutants {
-            Some(_) => format!("{executable}--mutants"),
-            None => executable,
-        };
+        let executable = executable + self.extra.suffix();
         let product = |executable: String, name_filters| {
             let suite = fingerprint::Suite {
                 name: &executable,
                 graph,
                 name_filters,
-                mutants: self.mutants,
+                extra: self.extra,
             };
             let source_key = fingerprint::compute(
                 pkg,
@@ -325,20 +326,25 @@ impl<'a> Suites<'a> {
     /// Check every test of the suite, then generate code for the selected ones.
     fn compile(&self, plan: &SuitePlan, say: &dyn Fn(&str)) -> Result<Compiled<About>, BuildError> {
         let target = self.ws.target;
-        let (mut sema, changes) = match self.mutants {
-            Some(mutants) => {
-                let (sema, changes, _) = self.change(plan, mutants)?;
-                (sema, changes)
+        let mut marks = Marks::default();
+        let (mut changes, mut places) = (Vec::new(), Vec::new());
+        let mut sema = match self.extra {
+            Extra::Nothing => run_sema_checked(&plan.input, target, plan.graph)?,
+            Extra::Mutants(mutants) => {
+                let (sema, found, _) = self.change(plan, mutants)?;
+                changes = found;
+                sema
             }
-            None => (
-                run_sema_checked(&plan.input, target, plan.graph)?,
-                Vec::new(),
-            ),
+            Extra::Marks => {
+                let (sema, found) = self.mark(plan, &mut marks)?;
+                places = found;
+                sema
+            }
         };
-        // A change can be worth a warning, and nobody wrote it.
-        let warnings = match self.mutants {
-            Some(_) => Warnings::default(),
-            None => Warnings::new(&sema),
+        let warnings = match self.extra {
+            // A change can be worth a warning, and nobody wrote it.
+            Extra::Mutants(_) => Warnings::default(),
+            Extra::Nothing | Extra::Marks => Warnings::new(&sema),
         };
         say(warnings.text(self.config.color));
         if plan.is_integration {
@@ -350,9 +356,10 @@ impl<'a> Suites<'a> {
             None
         } else {
             let release = self.config.release;
-            let program = match self.mutants {
-                Some(_) => BackendProduct::lower_changed_tests(sema, target, release)?,
-                None => BackendProduct::Tests.lower(sema, target, release)?,
+            let program = match self.extra {
+                Extra::Nothing => BackendProduct::Tests.lower(sema, target, release)?,
+                Extra::Mutants(_) => BackendProduct::lower_changed_tests(sema, target, release)?,
+                Extra::Marks => BackendProduct::lower_marked_tests(sema, target, release, &marks)?,
             };
             Some(program.emit()?)
         };
@@ -364,8 +371,35 @@ impl<'a> Suites<'a> {
                 hash_seed,
                 warnings,
                 changes,
+                places,
             },
         })
+    }
+
+    /// Check a suite and find the places of its package.
+    fn mark(
+        &self,
+        plan: &SuitePlan,
+        marks: &mut Marks,
+    ) -> Result<(SemaOutput, Vec<FilePlaces>), BuildError> {
+        let config = SemaConfig {
+            target: self.ws.target,
+        };
+        let (loaded, package, diagnostics) =
+            check_loaded_package_for(&plan.input, config, plan.graph);
+        let mut found = Vec::new();
+        for file in loaded.written_files(&plan.package) {
+            if let Some((places, anchors)) = places::find(&loaded.source_map, file) {
+                marks.add(&places, &anchors);
+                found.push(places);
+            }
+        }
+        let sema = SemaOutput {
+            package,
+            source_map: loaded.source_map,
+            diagnostics,
+        };
+        Ok((require_ok(sema)?, found))
     }
 
     /// Check a suite with all changes of its package.

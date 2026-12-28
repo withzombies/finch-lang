@@ -8,6 +8,7 @@
 use finch_diagnostics::Span;
 use finch_sema::hir::{HirCondition, HirMatchArm};
 use finch_sema::{HirBlock, HirExpr, HirExprKind};
+use finch_syntax::places::Point;
 
 use super::assignment::{Store, Target};
 use super::fn_lower::{BlockUse, FnLowerer};
@@ -73,10 +74,12 @@ impl FnLowerer<'_, '_> {
         let output = self.branch_output(expr, "if_res", purpose);
 
         self.b.switch_to_block(bb_then);
+        self.mark(Point::Then, span);
         let then_branch = Branch::Block(then_branch);
         let mut reached = self.finish_branch(then_branch, output, depth, join);
 
         self.b.switch_to_block(bb_else);
+        self.mark(Point::Else, span);
         self.leave_bindings(depth, span);
         if let Some(value) = else_branch {
             let otherwise = self.finish_branch(Branch::Value(value), output, depth, join);
@@ -143,6 +146,7 @@ impl FnLowerer<'_, '_> {
                 self.b.switch_to_block(guarded);
             }
             if self.is_live() {
+                self.mark(Point::Arm, arm.span);
                 if ends_early {
                     self.b.storage_dead(value, arm.span);
                 }

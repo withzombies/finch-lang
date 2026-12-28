@@ -57,21 +57,8 @@ impl WrittenNodes {
     }
 
     fn condition(&mut self, expr: &Expr) {
-        self.conditions.insert(without_parentheses(expr).span);
+        self.conditions.insert(expr.without_parentheses().span);
     }
-}
-
-fn is_endless(conditions: &[IfCondition]) -> bool {
-    matches!(conditions, [IfCondition::Expr(expr)]
-        if matches!(without_parentheses(expr).kind, ExprKind::BoolLit(true)))
-}
-
-/// The type checker drops parentheses and keeps the span of what they hold.
-fn without_parentheses(mut expr: &Expr) -> &Expr {
-    while let ExprKind::Grouped(inner) = &expr.kind {
-        expr = inner;
-    }
-    expr
 }
 
 impl<'ast> Visitor<'ast> for WrittenNodes {
@@ -82,7 +69,7 @@ impl<'ast> Visitor<'ast> for WrittenNodes {
             }
             // `while true` decides nothing. Only what is in it can end the loop,
             // and what follows depends on that.
-            StmtKind::While { conditions, body } if is_endless(conditions) => {
+            StmtKind::While { conditions, body } if IfCondition::are_endless(conditions) => {
                 return self.visit_block(body);
             }
             _ => {}

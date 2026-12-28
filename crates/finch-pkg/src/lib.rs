@@ -52,6 +52,7 @@ pub use scaffold::{
     ScaffoldError, ScaffoldOutcome, TemplateKind, create_new_package, init_existing_package,
 };
 pub use sources::{ProjectSources, SourceAccess, SourceError};
+use test_runner::coverage::CoverageOptions;
 pub use test_runner::{TestRunOptions, run_workspace_tests};
 pub use tree::render_workspace_tree;
 pub use workspace::{
@@ -374,7 +375,12 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
                 color,
                 runtime_lib: args.runtime_lib,
             };
+            let coverage = args.coverage.then(|| CoverageOptions {
+                cwd: cwd.to_path_buf(),
+                shares: args.verbose,
+            });
             let opts = TestRunOptions {
+                coverage,
                 run: args.run,
                 lib_only: args.lib,
                 specific_integration_test: args.test,

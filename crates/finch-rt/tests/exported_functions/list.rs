@@ -507,6 +507,7 @@ exported_functions! {
     "rt_test_comparison", 5, finch_rt::test_case::rt_test_comparison;
     "rt_test_fail", 1, finch_rt::test_case::rt_test_fail;
     "rt_test_note", 4, finch_rt::test_case::rt_test_note;
+    "rt_test_reached", 1, finch_rt::test_log::rt_test_reached;
     "rt_test_require", 4, finch_rt::test_case::rt_test_require;
     "rt_test_skip", 1, finch_rt::test_case::rt_test_skip;
     "rt_text_count_occurrences", 2, finch_rt::batteries::text_rt::rt_text_count_occurrences;

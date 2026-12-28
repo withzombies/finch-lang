@@ -113,6 +113,8 @@ pub struct MirModule {
     pub kept_values: Vec<crate::passes::KeptValue>,
     /// Where each function stands in the source, in a test program only.
     pub declared: DeclaredFunctions,
+    /// How many places can have a [`StatementKind::Mark`](crate::ir::StatementKind::Mark).
+    pub marks: u32,
     /// The handle of a task scope, once a function names one.
     pub scope_handle: Option<OpaqueId>,
 }

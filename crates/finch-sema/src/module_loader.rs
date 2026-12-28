@@ -236,6 +236,21 @@ pub struct LoadedPackage {
     pub topo_order: Vec<ModuleId>,
 }
 
+impl LoadedPackage {
+    /// The files of `package` that somebody wrote and that are not for its tests
+    /// as a whole.
+    pub fn written_files(&self, package: &str) -> impl Iterator<Item = &SourceFile> {
+        let modules = self
+            .modules
+            .values()
+            .filter(move |module| module.package_name == package && module.packed_files.is_none());
+        modules.flat_map(|module| {
+            let is_test = |file: &&SourceFile| module.test_files.contains(&file.span.file);
+            module.files.iter().filter(move |file| !is_test(file))
+        })
+    }
+}
+
 mod directory;
 mod standard_sources;
 mod summary;

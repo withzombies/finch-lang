@@ -11,10 +11,12 @@ use finch_sema::{
     DefId, FuncKind, HirBlock, HirExpr, HirExprKind, HirLocal, LocalId as SemaLocalId, Ty,
     TypeParamId, WellKnown,
 };
+use finch_syntax::places::Point;
 
 use crate::builder::{MirBuilder, ParLetSlot};
 use crate::ir::{
-    BlockId, ClassId, FuncId, LocalId, MirCallee, MirType, Operand, Place, Rvalue, TerminatorKind,
+    BlockId, ClassId, FuncId, LocalId, MirCallee, MirType, Operand, Place, Rvalue, StatementKind,
+    TerminatorKind,
 };
 
 use super::LowerCtx;
@@ -667,11 +669,22 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         }
     }
 
+    /// Note that a test came to this point, if it is one of a place.
+    pub(super) fn mark(&mut self, point: Point, span: Span) {
+        let place = self.ctx.marks.and_then(|marks| marks.at(point, span));
+        if let Some(place) = place
+            && self.is_live()
+        {
+            self.b.emit(StatementKind::Mark(place), span);
+        }
+    }
+
     pub(super) fn lower_statements(&mut self, block: &HirBlock, par_scope: Option<LocalId>) {
         for (index, stmt) in block.stmts.iter().enumerate() {
             if !self.is_live() {
                 break;
             }
+            self.mark(Point::Before, stmt.span);
             self.parent_waits = matches!(
                 stmt.kind,
                 finch_sema::HirStmtKind::ParLet { local, .. }
@@ -693,11 +706,15 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// bindings that precede the first statement. Drain children before it.
     pub(super) fn lower_block_contents(&mut self, block: &HirBlock) -> Option<Operand> {
         let block_use = std::mem::take(&mut self.block_use);
+        self.mark(Point::Body, block.span);
         let par_scope_local = block
             .has_par_let()
             .then(|| self.enter_par_scope(block.span));
         self.lower_statements(block, par_scope_local);
 
+        if let Some(tail) = &block.tail_expr {
+            self.mark(Point::Before, tail.span);
+        }
         let tail_op = if self.is_live() {
             block.tail_expr.as_ref().map(|e| match block_use {
                 BlockUse::Unused if self.lower_discarded_update(e) => Operand::const_void(),

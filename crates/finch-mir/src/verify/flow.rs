@@ -228,7 +228,7 @@ impl Checker<'_, '_, '_> {
             StatementKind::SetCancelMask(masked) => self.state.cancel_masked = *masked,
             StatementKind::SetKeyCallback(begins) => self.state.key_callback = *begins,
             // See `taken`.
-            StatementKind::Vacated(_) | StatementKind::Filled(_) => {}
+            StatementKind::Vacated(_) | StatementKind::Filled(_) | StatementKind::Mark(_) => {}
             // Starting a fresh storage lifetime resets the slot. Neither marker
             // releases a claim.
             StatementKind::StorageLive(local) | StatementKind::StorageDead(local) => {

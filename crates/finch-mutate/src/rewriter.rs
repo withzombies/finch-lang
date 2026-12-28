@@ -85,27 +85,18 @@ impl Mutator {
 
 impl RewriteBodies for Mutator {
     fn begin(&self, loaded: &LoadedPackage) {
-        let modules = loaded.modules.values();
-        let modules = modules.filter(|module| {
-            module.package_name == self.scope.package && module.packed_files.is_none()
-        });
         let mut asts = std::collections::BTreeMap::new();
         let mut files = HashMap::new();
-        for module in modules {
-            for file in &module.files {
-                let id = file.span.file;
-                if module.test_files.contains(&id) {
+        for file in loaded.written_files(&self.scope.package) {
+            let id = file.span.file;
+            if let Some(source) = loaded.source_map.get(id) {
+                let path = PathBuf::from(source.name());
+                let within = self.scope.within.as_ref();
+                if within.is_some_and(|within| !path.starts_with(within)) {
                     continue;
                 }
-                if let Some(source) = loaded.source_map.get(id) {
-                    let path = PathBuf::from(source.name());
-                    let within = self.scope.within.as_ref();
-                    if within.is_some_and(|within| !path.starts_with(within)) {
-                        continue;
-                    }
-                    files.insert(id, File { path });
-                    asts.insert(id, file);
-                }
+                files.insert(id, File { path });
+                asts.insert(id, file);
             }
         }
         *self.state() = State {

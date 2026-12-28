@@ -109,7 +109,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         // are selected by identity, before ordinary Finch dispatch.
         if let CallTarget::Direct { def_id, .. } = target
             && let Some(&id) = self.ctx.package.runtime_builtins.get(def_id)
-            && (self.ctx.options.optimize && !self.ctx.options.holds_changes
+            && (self.ctx.options.optimize
+                && !self.ctx.options.holds_changes
+                && self.ctx.marks.is_none()
                 || id.declaration().lowering != finch_abi::builtins::Lowering::Popcount)
         {
             if id.declaration().lowering == finch_abi::builtins::Lowering::PackedFiles {

@@ -597,12 +597,7 @@ impl FnChecker<'_> {
                         .as_ref()
                         .filter(|_| !discards || needs_context(&arm.body));
                     self.discards = discards;
-                    let hbody = if let ExprKind::Closure {
-                        params,
-                        ret_ty: None,
-                        body,
-                    } = &arm.body.kind
-                        && params.is_empty()
+                    let hbody = if let Some(body) = arm.block()
                         && !matches!(hint, Some(Ty::Fn { .. }))
                     {
                         let hb = self.check_block(body, hint);

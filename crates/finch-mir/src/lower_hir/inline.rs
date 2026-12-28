@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use finch_diagnostics::Span;
 use finch_sema::hir::{HirFunction, HirLocal};
 use finch_sema::updates::{Expansion, expansion};
 use finch_sema::{CallTarget, HirExpr, HirExprKind, LocalId as SemaLocalId, Ty, TypeParamId};
@@ -11,6 +12,8 @@ use super::fn_lower::{FnLowerer, LocalBinding};
 
 /// A call to such a function.
 pub(super) struct Inlined<'e> {
+    /// Of the block that `body` is the value of.
+    pub span: Span,
     pub body: &'e HirExpr,
     /// The callee's name for the receiver and each argument, in order.
     pub params: Vec<SemaLocalId>,
@@ -63,6 +66,7 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
         let Expansion { body, params } =
             expansion(expr, function, depth, &*self.ctx, passes_unchanged)?;
         Some(Inlined {
+            span: function.body.as_ref()?.span,
             body,
             params,
             function,

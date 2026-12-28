@@ -724,6 +724,7 @@ dependencies = [
  "finch-abi",
  "finch-diagnostics",
  "finch-sema",
+ "finch-syntax",
 ]
 
 [[package]]

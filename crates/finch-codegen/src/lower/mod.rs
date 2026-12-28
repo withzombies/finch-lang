@@ -151,6 +151,8 @@ pub(crate) enum ModuleSlot {
     State(i128),
     /// A constant, by the function that makes it.
     Constant(FuncId),
+    /// One byte for each place that a test can come to.
+    Marks,
 }
 
 /// Shared module-level compilation state passed into function lowering.
@@ -509,7 +511,7 @@ impl<'a> ModuleCodegen<'a> {
         }))
     }
 
-    /// A word for the whole process that starts empty.
+    /// Storage for the whole process that starts empty: a word, or all marks.
     fn module_slot(&mut self, slot: ModuleSlot) -> Result<DataId, CodegenError> {
         if let Some(&cell) = self.module_slots.get(&slot) {
             return Ok(cell);
@@ -517,7 +519,10 @@ impl<'a> ModuleCodegen<'a> {
         let cell = self.object_module.declare_anonymous_data(true, false)?;
         let mut data = DataDescription::new();
         data.set_align(PTR_ALIGN as u64);
-        data.define_zeroinit(PTR_SIZE);
+        data.define_zeroinit(match slot {
+            ModuleSlot::State(_) | ModuleSlot::Constant(_) => PTR_SIZE,
+            ModuleSlot::Marks => self.mir.marks as usize,
+        });
         self.object_module.define_data(cell, &data)?;
         self.module_slots.insert(slot, cell);
         Ok(cell)

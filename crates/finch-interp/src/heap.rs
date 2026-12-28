@@ -77,6 +77,8 @@ pub(crate) struct Heap<'m> {
     dropping: Option<Id>,
     literals: BTreeMap<String, Value>,
     constants: BTreeMap<FuncId, Value>,
+    /// The places that the program came to.
+    pub marks: BTreeSet<u32>,
 }
 
 impl<'m> Heap<'m> {
@@ -94,6 +96,7 @@ impl<'m> Heap<'m> {
             dropping: None,
             literals: BTreeMap::new(),
             constants: BTreeMap::new(),
+            marks: BTreeSet::new(),
         }
     }
 

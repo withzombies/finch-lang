@@ -10,6 +10,7 @@ Each link below opens the crate's README with its entry points and tests.
 | --- | --- |
 | [`finch`](finch-pkg/README.md) | Packages, workspaces, builds, tests and command reference |
 | [`finch lint`](finch-lint/README.md) | All lint rules, optional API checks, suppressions and fixes |
+| [`finch test --coverage`](finch-pkg/README.md#code-that-no-test-runs) | From the places in the syntax to the list of those that no test reaches |
 | [`finch mutate`](finch-mutate/README.md) | Changes of a program that its tests should notice, and how to add a kind |
 | [`finch fmt`](finch-fmt/README.md) | Formatting, file selection and CI checks |
 | [`finchc`](finchc/README.md) | Standalone scripts, compiler dumps, doctests and API documentation |

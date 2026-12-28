@@ -10,6 +10,8 @@ use finch_sema::{
     HirExpr, HirExprKind, HirPatternKind, HirStmt, HirStmtKind, LocalId as SemaLocalId, Ty,
 };
 
+use finch_syntax::places::Point;
+
 use crate::builder::{ParLetPropagateErr, ParLetSpec};
 use crate::ir::{HandoffArg, HandoffMode, LocalId, MirCallee, MirType, Operand, Place};
 
@@ -384,11 +386,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                     child.lower_tail_loop(call);
                     return None;
                 }
-                if source_ty != target_ty
+                // A place for the error needs the point where the child has it.
+                let marks = child.ctx.marks;
+                let is_place = marks.is_some_and(|all| all.at(Point::ParError, span).is_some());
+                if (source_ty != target_ty || is_place)
                     && let Ty::Result { ok, .. } = target_ty
                     && let MirType::Enum(enum_id) = child.b.func().return_ty
                 {
-                    let payload = child.lower_propagate_expr(init, ok, span);
+                    let payload = child.lower_propagate_expr(init, ok, Point::ParError, span);
                     let out = child.b.new_temp(MirType::Enum(enum_id), None, span);
                     if child.is_live() {
                         child

@@ -10,6 +10,7 @@ mod report;
 mod smaller;
 mod tries;
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -25,7 +26,7 @@ pub use outcome::Outcome;
 pub use report::Tally;
 
 use crate::live::{self, ScopedDir};
-use process::{Case, Ended};
+use process::{Case, Ended, Reached};
 use queue::Queue;
 use tries::{Search, Slots};
 
@@ -95,6 +96,8 @@ pub struct CaseReport<'a> {
     pub how: String,
     pub runs: usize,
     pub failed_runs: usize,
+    /// The numbers of the places that it came to, in a program that notes them.
+    pub reached: BTreeSet<u32>,
 }
 
 fn cores() -> usize {
@@ -130,7 +133,9 @@ pub fn run_cases(
             std::iter::repeat_n((index, name), repeat)
         });
         let run = |index: usize, slots: &Slots| {
+            let reached = Reached::default();
             let case = Case {
+                reached: &reached,
                 program,
                 index: cases[index].place,
                 folder: folder.path(),
@@ -139,15 +144,24 @@ pub fn run_cases(
             // The groups of one test would meet at what it shares.
             let none = Slots::new(0);
             let slots = limits.sharing.as_ref().map_or(slots, |_| &none);
-            match limits.tries {
+            let finished = match limits.tries {
                 Some(tries) => Search::new(case, limits.limit_ms, tries, options, slots).run(),
                 None => case.run(limits.limit_ms).into(),
-            }
+            };
+            let reached = reached.into_inner().unwrap_or_else(PoisonError::into_inner);
+            (finished, reached)
         };
         let queue = Queue::new(runs);
-        run_beside(folder.path(), queue, jobs, run, |index, finished| {
-            results.add(index, finished)
-        })?;
+        run_beside(
+            folder.path(),
+            queue,
+            jobs,
+            run,
+            |index, (finished, reached)| {
+                results.pending[index].reached.extend(reached);
+                results.add(index, finished)
+            },
+        )?;
     }
     Ok(())
 }
@@ -220,6 +234,7 @@ struct Pending {
     outcome: Option<Outcome>,
     output: String,
     how: String,
+    reached: BTreeSet<u32>,
 }
 
 /// Results that wait for an earlier case. Only a failure keeps its output.
@@ -259,6 +274,7 @@ impl<R: FnMut(CaseReport<'_>) -> io::Result<()>> Results<'_, R> {
                 how: std::mem::take(&mut pending.how),
                 runs: pending.runs,
                 failed_runs: pending.failed,
+                reached: std::mem::take(&mut pending.reached),
             })?;
         }
         Ok(())

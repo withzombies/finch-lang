@@ -131,13 +131,9 @@ impl<'ast> Visitor<'ast> for NestingVisitor<'_, '_> {
                         if let Some(g) = &arm.guard {
                             v.visit_expr(g);
                         }
-                        match &arm.body.kind {
-                            ExprKind::Closure {
-                                params,
-                                ret_ty: None,
-                                body,
-                            } if params.is_empty() => v.visit_block(body),
-                            _ => v.visit_expr(&arm.body),
+                        match arm.block() {
+                            Some(body) => v.visit_block(body),
+                            None => v.visit_expr(&arm.body),
                         }
                     }
                 });

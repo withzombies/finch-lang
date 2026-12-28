@@ -1,10 +1,12 @@
 //! One case in a process of its own, with a temporary folder of its own.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use finch_abi::changes::ChangeRun;
@@ -14,7 +16,7 @@ use finch_abi::symbols::{
 };
 use finch_abi::test_case::limit_text;
 
-use super::outcome::{Outcome, Tried};
+use super::outcome::{self, Outcome, Tried};
 use crate::live::{self, Place};
 
 /// One case of a linked test program.
@@ -24,7 +26,12 @@ pub(super) struct Case<'a> {
     pub index: usize,
     /// The folder of the whole run.
     pub folder: &'a Path,
+    /// Gets the places that each process of the case came to.
+    pub reached: &'a Reached,
 }
+
+/// The numbers of places in a program for `finch test --coverage`.
+pub(super) type Reached = Mutex<BTreeSet<u32>>;
 
 /// What a run of a case does besides the case.
 #[derive(Clone, Copy)]
@@ -50,7 +57,7 @@ const GRACE: Duration = Duration::from_secs(5);
 /// The most output that a failure shows. The end tells more than the start.
 const OUTPUT_LIMIT: u64 = 1 << 20;
 /// Each case notes a few short texts, so more than this is damaged.
-const LOG_LIMIT: u64 = 16 << 20;
+const LOG_LIMIT: usize = 16 << 20;
 
 impl Case<'_> {
     /// Run the case once. Its files are gone afterwards. A case that cannot even
@@ -168,7 +175,12 @@ impl CaseFiles {
                 let most = live::FILE_LIMIT >> 20;
                 format!("the test {what} more than {most} MiB, so its process was stopped")
             });
-        let log = last_bytes(&self.log, LOG_LIMIT)?;
+        let mut log = fs::read(&self.log)?;
+        let places = outcome::reached(&log);
+        let mut reached = case.reached.lock().unwrap_or_else(PoisonError::into_inner);
+        reached.extend(places);
+        drop(reached);
+        log.drain(..log.len().saturating_sub(LOG_LIMIT));
         let why = too_large.or(late);
         let (outcome, mut tried) = Outcome::read(case.index, &log, ended.status, why);
         tried.is_late |= ended.was_late;

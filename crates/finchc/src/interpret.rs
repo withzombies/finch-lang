@@ -308,6 +308,7 @@ mod tests {
             stdout: "hello 🐦\n".to_owned(),
             stderr: String::new(),
             status: Ok(0),
+            marks: Default::default(),
             stats: Stats::default(),
             trace: vec![],
         }

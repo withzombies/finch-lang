@@ -13,6 +13,7 @@ kani-check = []
 finch-abi.workspace = true
 finch-diagnostics.workspace = true
 finch-sema.workspace = true
+finch-syntax.workspace = true
 
 [lints]
 workspace = true

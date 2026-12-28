@@ -6,6 +6,7 @@ use finch_abi::prelude_cases::{DecodeErrorCase, FieldCase};
 use finch_diagnostics::Span;
 use finch_sema::hir::{ConstParts, ConstValue, HirField, HirPatLiteral, Vis};
 use finch_sema::{DefId, Ty, WellKnown};
+use finch_syntax::places::Point;
 
 use super::fn_lower::FnLowerer;
 use super::types::RES_OK_TAG;
@@ -140,7 +141,7 @@ impl FnLowerer<'_, '_> {
             let mty = self.lower_ty(&ty);
             let dest = self.b.new_temp(mty, None, span);
             self.call_direct(fid, args, Some(dest), span);
-            self.propagate_result(dest, &ty, &Ty::Void, span);
+            self.propagate_result(dest, &ty, &Ty::Void, Point::Error, span);
         }
     }
 
@@ -338,7 +339,7 @@ impl FnLowerer<'_, '_> {
             Some(dest),
             span,
         );
-        let op = self.propagate_result(dest, &result, ok_ty, span);
+        let op = self.propagate_result(dest, &result, ok_ty, Point::Error, span);
         self.b.set(local, op, span);
         local
     }

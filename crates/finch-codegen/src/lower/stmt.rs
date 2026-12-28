@@ -10,7 +10,8 @@ use finch_mir::{OPT_SOME_TAG, Operand, Place, Statement, StatementKind};
 
 use crate::error::CodegenError;
 use crate::layout::PTR_CLIF_TYPE;
-use crate::lower::emit::{RELEASE, load, load_ptr};
+use crate::lower::ModuleSlot;
+use crate::lower::emit::{RELEASE, data_addr, load, load_ptr, store};
 use crate::lower::func::{FuncLowering, LoweredValue};
 use crate::lower::rvalue;
 
@@ -89,6 +90,8 @@ pub fn lower_statement(
             Ok(())
         }
 
+        StatementKind::Mark(number) => lower_mark(fl, fb, *number),
+
         // Static MIR verification markers; no runtime instructions needed.
         StatementKind::ArmExitAction(_)
         | StatementKind::ConsumeExitAction(_)
@@ -97,6 +100,35 @@ pub fn lower_statement(
         | StatementKind::StorageLive(_)
         | StatementKind::StorageDead(_) => Ok(()),
     }
+}
+
+/// Tell the runner once that a test came here. Afterwards this is one read,
+/// which leaves the byte in the cache of every core.
+///
+/// The byte changes after the record is written. So whoever finds it set can
+/// stop the process, and the place is not lost. Tasks that come here together
+/// the first time can each write the record.
+fn lower_mark(
+    fl: &mut FuncLowering<'_, '_, '_>,
+    fb: &mut FunctionBuilder<'_>,
+    number: u32,
+) -> Result<(), CodegenError> {
+    let marks = fl.cg.module_slot(ModuleSlot::Marks)?;
+    let marks = data_addr(&mut fl.cg.object_module, fb, marks);
+    let known = load(fb, types::I8, marks, number as usize);
+    let (first, next) = (fb.create_block(), fb.create_block());
+    fb.set_cold_block(first);
+    fb.ins().brif(known, next, &[], first, &[]);
+    fb.seal_block(first);
+    fb.switch_to_block(first);
+    let place = fb.ins().iconst(types::I64, i64::from(number));
+    fl.call_runtime(fb, symbols::RT_TEST_REACHED, &[place])?;
+    let set = fb.ins().iconst(types::I8, 1);
+    store(fb, set, marks, number as usize);
+    fb.ins().jump(next, &[]);
+    fb.seal_block(next);
+    fb.switch_to_block(next);
+    Ok(())
 }
 
 /// Apply a pair of runtime functions to every reference in a place. The

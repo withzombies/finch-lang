@@ -38,7 +38,7 @@ pub use ir::{
     TerminatorKind, TraitId, TrapReason, UnaryOp, WitnessTableDef, WitnessTableId,
 };
 pub use ir::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
-pub use lower_hir::{LowerOptions, VerifiedModule, lower_typed_package};
+pub use lower_hir::{LowerOptions, VerifiedModule, lower_marked_package, lower_typed_package};
 pub use passes::{
     ArcElaborateStats, Borrow, BorrowStats, CursorSroaStats, HandoffStats, KeptValue, Noise,
     PipelineOptions, PipelineStats, run_arc_elaboration, run_cursor_sroa, run_handoff_lowering,

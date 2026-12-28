@@ -343,6 +343,9 @@ pub enum StatementKind {
     /// Cooperative poll at a handoff followed by a separate cancellation
     /// check. Loops use a `Call` terminator with a cancellation successor.
     PollCheck,
+    /// A test came to the place with this number. Only a program for
+    /// `finch test --coverage` has marks.
+    Mark(u32),
 }
 
 /// Visit the operands and places of a statement.
@@ -384,7 +387,8 @@ macro_rules! statement_visitors {
                 | Self::Filled(_)
                 | Self::StorageLive(_)
                 | Self::StorageDead(_)
-                | Self::PollCheck => {}
+                | Self::PollCheck
+                | Self::Mark(_) => {}
             }
         }
     };

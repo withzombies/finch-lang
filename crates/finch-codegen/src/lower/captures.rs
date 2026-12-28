@@ -169,7 +169,8 @@ impl Flow {
                     | StatementKind::SetKeyCallback(_)
                     | StatementKind::Vacated(_)
                     | StatementKind::Filled(_)
-                    | StatementKind::PollCheck => {}
+                    | StatementKind::PollCheck
+                    | StatementKind::Mark(_) => {}
                 }
             }
             if let Some(term) = &block.terminator {

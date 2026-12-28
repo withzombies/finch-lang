@@ -82,6 +82,7 @@ impl<'m> Machine<'m> {
             stdout: self.runtime.stdout,
             stderr: self.runtime.stderr,
             stats: self.stats,
+            marks: self.heap.marks,
             trace: self
                 .trace
                 .into_iter()

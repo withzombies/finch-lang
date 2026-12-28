@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{self, Write as _};
 use std::sync::OnceLock;
 
-use finch_abi::test_case::{RECORD_HEADER, RecordKind, record_header};
+use finch_abi::test_case::{RECORD_HEADER, RecordKind, reached_record, record_header};
 
 /// Kept open across worker migrations. A direct, unbuffered write stays
 /// visible to the runner even if the program aborts.
@@ -42,6 +42,15 @@ pub(crate) fn record(kind: RecordKind, text: &str) {
 pub(crate) fn record_bytes(kind: RecordKind, bytes: &[u8]) {
     if let Some(Ok(Some(file))) = LOG.get() {
         let _ = append(file, kind, bytes);
+    }
+}
+
+/// A test came to a place of its package. Only a program for
+/// `finch test --coverage` calls this, and rarely twice for one place.
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_test_reached(place: i64) {
+    if let Ok(place) = u32::try_from(place) {
+        record_bytes(RecordKind::Reached, &reached_record(place));
     }
 }
 

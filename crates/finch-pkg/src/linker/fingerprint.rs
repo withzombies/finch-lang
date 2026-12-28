@@ -29,7 +29,29 @@ pub(crate) struct Suite<'a> {
     pub(crate) graph: ImportGraph,
     /// A test that no name selects is not in the program.
     pub(crate) name_filters: &'a [String],
-    pub(crate) mutants: Option<&'a Mutants>,
+    pub(crate) extra: Extra<'a>,
+}
+
+/// What a test program holds besides the tests and what they test.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) enum Extra<'a> {
+    #[default]
+    Nothing,
+    /// Changes of itself, for `finch mutate`.
+    Mutants(&'a Mutants),
+    /// A mark at each place, for `finch test --coverage`.
+    Marks,
+}
+
+impl Extra<'_> {
+    /// The end of the name of such a program.
+    pub(crate) const fn suffix(self) -> &'static str {
+        match self {
+            Self::Nothing => "",
+            Self::Mutants(_) => "--mutants",
+            Self::Marks => "--coverage",
+        }
+    }
 }
 
 /// Which changes of itself a test program holds.
@@ -94,14 +116,18 @@ pub(crate) fn compute(
             for part in suite.name_filters {
                 hash.update_str(part);
             }
-            if let Some(mutants) = suite.mutants {
-                hash.update_str("mutants");
-                hash.update_u64(mutants.selection.iter().count() as u64);
-                for kind in mutants.selection.iter() {
-                    hash.update_str(kind.name());
+            match suite.extra {
+                Extra::Nothing => {}
+                Extra::Marks => hash.update_str("marks"),
+                Extra::Mutants(mutants) => {
+                    hash.update_str("mutants");
+                    hash.update_u64(mutants.selection.iter().count() as u64);
+                    for kind in mutants.selection.iter() {
+                        hash.update_str(kind.name());
+                    }
+                    let within = mutants.within.as_deref().unwrap_or(Path::new(""));
+                    hash.update_bytes(within.as_os_str().as_encoded_bytes());
                 }
-                let within = mutants.within.as_deref().unwrap_or(Path::new(""));
-                hash.update_bytes(within.as_os_str().as_encoded_bytes());
             }
         }
     }

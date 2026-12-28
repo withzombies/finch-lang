@@ -528,6 +528,7 @@ pub fn format_statement(module: &MirModule, stmt: &Statement) -> String {
         StatementKind::StorageLive(local) => format!("StorageLive({local})"),
         StatementKind::StorageDead(local) => format!("StorageDead({local})"),
         StatementKind::PollCheck => "PollCheck".to_owned(),
+        StatementKind::Mark(number) => format!("Mark({number})"),
     }
 }
 

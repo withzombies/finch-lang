@@ -20,6 +20,7 @@ use finch_sema::updates::{
     Rebuild, Shape, Update, UpdateKind, always_reads, assigns_locals, call_inputs, rebuild, source,
 };
 use finch_sema::{HirExpr, HirExprKind, LocalId as SemaLocalId, Ty};
+use finch_syntax::places::Point;
 
 use super::assignment::Target;
 use super::branches::Use;
@@ -456,6 +457,7 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
         for (param, slot) in inlined.params.iter().zip(inputs) {
             self.locals.insert(*param, LocalBinding::Direct(slot));
         }
+        self.mark(Point::Body, inlined.span);
         let pending = self.prepare(body, plan, last);
         self.exchange_names(caller);
         pending

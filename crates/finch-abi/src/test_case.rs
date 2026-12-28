@@ -47,10 +47,13 @@ pub enum RecordKind {
     /// What the process has [`crate::changes::Used`] so far. Only the last one
     /// counts.
     Used = 11,
+    /// The test came to a place of its package for the first time, as
+    /// [`reached_record`] writes it.
+    Reached = 12,
 }
 
 impl RecordKind {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Started,
         Self::Failed,
         Self::Skipped,
@@ -62,7 +65,17 @@ impl RecordKind {
         Self::Drawn,
         Self::Change,
         Self::Used,
+        Self::Reached,
     ];
+}
+
+/// The text of a [`RecordKind::Reached`]: the number of the place.
+pub const fn reached_record(place: u32) -> [u8; 4] {
+    place.to_le_bytes()
+}
+
+pub fn read_reached_record(record: &[u8]) -> Option<u32> {
+    record.try_into().ok().map(u32::from_le_bytes)
 }
 
 /// The limit of a test for a message, such as `5 minutes`.
@@ -117,7 +130,7 @@ fn records_read_back_and_damage_is_noticed() {
         split_record(rest),
         Some((RecordKind::Skipped, empty, empty))
     );
-    for damaged in [&log[..4], &log[..7], &[12, 0, 0, 0, 0], empty] {
+    for damaged in [&log[..4], &log[..7], &[13, 0, 0, 0, 0], empty] {
         assert_eq!(split_record(damaged), None);
     }
 }

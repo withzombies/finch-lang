@@ -116,6 +116,8 @@ pub struct TestArgs {
     pub verbose: bool,
     /// Parts of the names of the tests to run, or none for all of them.
     pub filters: Vec<String>,
+    /// Show which code no test reaches.
+    pub coverage: bool,
 }
 
 /// `finch fmt [--check] [-p <pkg>] [--workspace] [--manifest-path <path>] [paths...]`
@@ -312,7 +314,7 @@ pub fn render_help(topic: Option<&str>) -> String {
         Some("check") => "Usage: finch check [-p <pkg>] [--workspace] [--release] [--target <name>] [--offline] [--manifest-path <path>]\n\nType-check Finch packages and workspace members without linking.\n".to_string(),
         Some("build") => "Usage: finch build [-p <pkg>] [--workspace] [--bin <name>] [--bins] [--lib] [--release] [--target <name>] [--offline] [--manifest-path <path>] [-v|--verbose]\n\nCompile shared Finch libraries (`deps/lib<pkg>.a` + `.meta`) and executables (`target/{debug,release}/<bin>`).\n".to_string(),
         Some("run") => "Usage: finch run [-p <pkg>] [--bin <name>] [--release] [--target <name>] [--offline] [--manifest-path <path>] [-- <args...>]\n\nBuild and execute a Finch binary target.\n".to_string(),
-        Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--target <name>] [--lib] [--test <name>] [--jobs <count>] [--repeat <count>] [--tries <count>] [--seed <number>] [--deny-skips] [--release] [--offline] [--manifest-path <path>] [-v|--verbose] [names...]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites. Give parts of names, such as `parses` or `rows[2]`, to run only those tests. A suite that did not change since the last run is not compiled again, and -v names it.\n\nEach test case runs in a process of its own, with a temporary folder of its own and a limit of 60 seconds unless it names another one. Up to one case for each core runs at a time, or as many as --jobs says. With --repeat each case runs that often and fails if one run does. A test that takes a `testing.Draw` runs 1,000 times with other values. They are the same in each run, unless --seed names another number, and --tries makes more or fewer tries. A test that skips itself with `testing.skip` counts as a success unless you pass --deny-skips.\n".to_string(),
+        Some("test") => "Usage: finch test [-p <pkg>] [--workspace] [--target <name>] [--lib] [--test <name>] [--jobs <count>] [--repeat <count>] [--tries <count>] [--seed <number>] [--deny-skips] [--coverage] [--release] [--offline] [--manifest-path <path>] [-v|--verbose] [names...]\n\nCompile and execute scoped unit (`src/**/*.finch`) and integration (`tests/*.finch`) `@Test` suites. Give parts of names, such as `parses` or `rows[2]`, to run only those tests. A suite that did not change since the last run is not compiled again, and -v names it.\n\nEach test case runs in a process of its own, with a temporary folder of its own and a limit of 60 seconds unless it names another one. Up to one case for each core runs at a time, or as many as --jobs says. With --repeat each case runs that often and fails if one run does. A test that takes a `testing.Draw` runs 1,000 times with other values. They are the same in each run, unless --seed names another number, and --tries makes more or fewer tries. A test that skips itself with `testing.skip` counts as a success unless you pass --deny-skips.\n\n  --coverage  After the tests, list the code of the package that none of them came to. Write `// finch-coverage: allow(untested)` above code that needs no test. With -v each file shows its share\n".to_string(),
         Some("mutate") => mutate::args::help(),
         Some("interpret") => finchc::interpret::help("finch"),
         Some("doctest") => finchc::doctest::command::help("finch"),
@@ -503,6 +505,7 @@ fn parse_test(args: &[String]) -> Parsed<TestArgs> {
             "--workspace" => out.workspace = true,
             "--lib" => out.lib = true,
             "--release" => out.release = true,
+            "--coverage" => out.coverage = true,
             "-v" | "--verbose" => out.verbose = true,
             _ if args.test_run(&mut out.run)? => {}
             _ if let Some(v) = args.value(&["-p", "--package"])? => out.package = Some(v),

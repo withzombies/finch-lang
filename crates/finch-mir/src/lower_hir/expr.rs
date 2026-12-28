@@ -8,6 +8,7 @@ use finch_diagnostics::Span;
 use finch_sema::hir::{BinaryOp as AstBinOp, UnaryOp as AstUnOp};
 use finch_sema::updates::{Operands, UpdateKind, update};
 use finch_sema::{BuiltinProperty, ConstValue, DefId, HirExpr, HirExprKind, Ty, WellKnown};
+use finch_syntax::places::Point;
 
 use crate::ir::{
     AggregateKind, BinaryOp, BlockId, LocalId, MirCallee, MirConst, MirType, Operand, Place,
@@ -331,7 +332,9 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 is_dict,
             } => self.lower_index_expr(receiver, index, *is_dict, &expr.ty, span),
 
-            HirExprKind::Propagate(inner) => self.lower_propagate_expr(inner, &expr.ty, span),
+            HirExprKind::Propagate(inner) => {
+                self.lower_propagate_expr(inner, &expr.ty, Point::Error, span)
+            }
 
             HirExprKind::ForceUnwrap(inner) => self.lower_force_unwrap(inner, &expr.ty, span),
 
@@ -468,6 +471,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
                 self.b.goto(bb_join, span);
             }
             self.b.switch_to_block(bb_rhs);
+            self.mark(Point::Right, span);
             let rval = self.lower_expr(rhs);
             if self.is_live() {
                 self.b.set(out, rval, span);
@@ -497,6 +501,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
             self.b.goto(bb_join, span);
 
             self.b.switch_to_block(bb_none);
+            self.mark(Point::Right, span);
             self.forget(&optional, span);
             let rval = self.lower_expr(rhs);
             if self.is_live() {
@@ -703,6 +708,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         &mut self,
         inner: &HirExpr,
         ok_ty: &Ty,
+        point: Point,
         span: Span,
     ) -> Operand {
         let res_op = self.lower_expr(inner);
@@ -712,7 +718,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         let res_resolved = self.resolve_ty(&inner.ty);
         let res_mty = self.ctx.lower_ty(&res_resolved);
         let res_tmp = self.b.save_as("try_res", res_op, res_mty, span);
-        self.propagate_result(res_tmp, &res_resolved, ok_ty, span)
+        self.propagate_result(res_tmp, &res_resolved, ok_ty, point, span)
     }
 
     /// Return the success and error successors of a checked Result.
@@ -741,12 +747,14 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
         res_tmp: LocalId,
         res_resolved: &Ty,
         ok_ty: &Ty,
+        point: Point,
         span: Span,
     ) -> Operand {
         let (bb_ok, bb_err) = self.branch_on_result(res_tmp, span);
 
         // `.err(e)` path: extract error payload and propagate out of function/scoped!
         self.b.switch_to_block(bb_err);
+        self.mark(point, span);
         let Ty::Result {
             ok: source_ok,
             err: source_err,

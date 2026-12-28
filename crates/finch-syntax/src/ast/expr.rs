@@ -14,6 +14,18 @@ pub struct Expr {
     pub span: Span,
 }
 
+impl Expr {
+    /// The expression inside of all parentheses. The type checker drops them and
+    /// keeps the span of what they hold.
+    pub fn without_parentheses(&self) -> &Self {
+        let mut expr = self;
+        while let ExprKind::Grouped(inner) = &expr.kind {
+            expr = inner;
+        }
+        expr
+    }
+}
+
 /// Unary prefix operators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnaryOp {
@@ -320,6 +332,21 @@ pub struct MatchArm {
     pub span: Span,
 }
 
+impl MatchArm {
+    /// The block of `case .a => { ... }`. The parser cannot tell it from a
+    /// closure without parameters. It is one only where a function is expected.
+    pub fn block(&self) -> Option<&Block> {
+        match &self.body.kind {
+            ExprKind::Closure {
+                params,
+                ret_ty: None,
+                body,
+            } if params.is_empty() => Some(body),
+            _ => None,
+        }
+    }
+}
+
 /// Condition element inside `if`, `guard`, or `while` headers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IfCondition {
@@ -340,6 +367,15 @@ pub enum IfCondition {
         value: Expr,
         span: Span,
     },
+}
+
+impl IfCondition {
+    /// Whether these are the conditions of `while true`, which decide nothing.
+    /// Only what is in the loop can end it.
+    pub fn are_endless(conditions: &[Self]) -> bool {
+        matches!(conditions, [Self::Expr(expr)]
+            if matches!(expr.without_parentheses().kind, ExprKind::BoolLit(true)))
+    }
 }
 
 /// Member accessed via optional chaining `?.`.

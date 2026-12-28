@@ -608,6 +608,16 @@ func clampsPorts(_ given: Int, _ expected: Int) {
 
 ## Find missing tests
 
+`finch test --coverage` runs the tests and then lists the code that none of them came to:
+functions that no test calls, branches that never run, a right side of `&&`, `||` or `??` that
+never decides, and a `?` that never fails. Use it first. It says nothing about code that runs
+while nobody checks its result.
+
+- A name, `--lib` or `--test` lists what the chosen tests do not reach. `-v` adds a share for
+  each file.
+- For code that is not worth a test, write `// finch-coverage: allow(untested)` with a reason
+  above the line.
+
 `finch mutate` changes the package in small ways and runs the tests that come to each
 changed place. `finch mutate src/ports` changes one folder or file.
 

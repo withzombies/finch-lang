@@ -207,6 +207,7 @@ impl<'m> Heap<'m> {
             }
             SetCancelMask(mask) | SetKeyCallback(mask) => frame.masked = *mask,
             Vacated(_) | Filled(_) => {}
+            Mark(number) => _ = self.marks.insert(*number),
             PollCheck => {
                 if frame.grant {
                     return Err(invalid("poll before arming mandatory cleanup"));

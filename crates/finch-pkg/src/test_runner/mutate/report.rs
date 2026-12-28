@@ -2,60 +2,34 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use finch_mutate::{Change, Dropped, Kind};
 use finchc::testing::changes::{Fate, Unready};
 
+use super::super::text::{Paths, count, shorten};
+
 /// The longest text of a place that an entry shows.
 const MOST_TEXT: usize = 70;
 
-/// Shows a file as somebody in the current folder names it.
-pub(super) struct Paths(Vec<PathBuf>);
-
-impl Paths {
-    pub(super) fn new(cwd: &Path) -> Self {
-        Self(cwd.canonicalize().into_iter().chain([cwd.into()]).collect())
-    }
-
-    fn show(&self, path: &Path) -> String {
-        let mut roots = self.0.iter();
-        let short = roots.find_map(|root| path.strip_prefix(root).ok());
-        short.unwrap_or(path).display().to_string()
-    }
-
-    /// `src/uri/parser.finch:100: `a < b` could be `<=``
-    fn entry(&self, change: &Change) -> String {
-        let place = &change.place;
-        let (path, line) = (self.show(&place.path), place.line);
-        let (text, form) = (shorten(&change.text), shorten(&change.form));
-        format!("{path}:{line}: `{text}` could be `{form}`")
-    }
-}
-
-/// One line without the space that aligned it. The end of a long text stays,
-/// because two forms often differ only there.
-fn shorten(text: &str) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let length = line.chars().count();
-    if length <= MOST_TEXT {
-        return line;
-    }
-    let half = MOST_TEXT / 2;
-    let start = line.chars().take(half);
-    let end = line.chars().skip(length - half);
-    start.chain(" ... ".chars()).chain(end).collect()
+/// `src/uri/parser.finch:100: `a < b` could be `<=``
+fn entry(change: &Change, paths: &Paths) -> String {
+    let place = &change.place;
+    let (path, line) = (paths.show(&place.path), place.line);
+    let short = |text| shorten(text, MOST_TEXT);
+    let (text, form) = (short(&change.text), short(&change.form));
+    format!("{path}:{line}: `{text}` could be `{form}`")
 }
 
 pub(super) fn list(changes: &[Change], dropped: &[Dropped], paths: &Paths) -> String {
     let mut out = String::new();
     for change in changes {
         let kind = change.place.kind.name();
-        let _ = writeln!(out, "{} ({kind})", paths.entry(change));
+        let _ = writeln!(out, "{} ({kind})", entry(change, paths));
     }
     for dropped in dropped {
-        let entry = paths.entry(&dropped.change);
+        let entry = entry(&dropped.change, paths);
         let _ = writeln!(out, "{entry}, which is no program\n    {}", dropped.reason);
     }
     let _ = write!(out, "{}", count(changes.len(), "change"));
@@ -101,7 +75,7 @@ pub(super) fn report(
         let most = if all { line.len() } else { 1 };
         for (change, fate) in line.into_iter().take(most) {
             shown += 1;
-            let _ = writeln!(out, "{}\n    {}", paths.entry(change), why(change, fate));
+            let _ = writeln!(out, "{}\n    {}", entry(change, paths), why(change, fate));
         }
     }
     if shown < missed {
@@ -136,9 +110,4 @@ fn why(change: &Change, fate: &Fate) -> String {
         "all of them pass"
     };
     format!("{come}, and {pass} with the change")
-}
-
-pub(super) fn count(number: usize, what: &str) -> String {
-    let ending = if number == 1 { "" } else { "s" };
-    format!("{number} {what}{ending}")
 }
