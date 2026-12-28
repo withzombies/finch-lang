@@ -420,7 +420,7 @@ func httpConnectTunnel(
     password: String
 ) -> Result<Void, HttpError> {
     let auth: String? = if !username.isEmpty {
-        .some(io.proxyBasicAuth(username: username, password: password))
+        .some(io.proxyBasicAuth(username: username, password: password).mapError(httpLinkError)?)
     } else {
         nil
     }

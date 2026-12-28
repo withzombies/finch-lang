@@ -59,8 +59,10 @@ pub func splitHostPort(_ endpoint: String) -> Result<(String, Int), IOError> {
 }
 
 /// Builds a `Basic` `Proxy-Authorization` header value from `username` and `password`.
-pub func proxyBasicAuth(username: String, password: String) -> String {
-    "Basic " + encoding.encodeBase64((username + ":" + password).utf8.toArray())
+/// A name with a `:` is an error, because the first `:` ends the name (RFC 7617).
+pub func proxyBasicAuth(username: String, password: String) -> Result<String, IOError> {
+    if username.contains(":") { return .err(.other("proxy authorization: the name has a ':'")) }
+    return .ok("Basic " + encoding.encodeBase64((username + ":" + password).utf8.toArray()))
 }
 
 /// Dials plain TCP endpoints with `io.Socket.connect` and returns a `SocketTransport`.

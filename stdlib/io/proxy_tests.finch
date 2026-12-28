@@ -41,7 +41,9 @@ func transportSocks5RequestEncodingIpv4AndDomain() {
         .appending(UInt8(0x15))
         .appending(UInt8(0x38))
     #expect(domain == .ok(expected))
-    #expect(proxyBasicAuth(username: "Aladdin", password: "open sesame") == "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==")
+    #expect(proxyBasicAuth(username: "Aladdin", password: "open sesame") == .ok("Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ=="))
+    #expect(proxyBasicAuth(username: "", password: "a:b") == .ok("Basic OmE6Yg=="))
+    #expect(proxyBasicAuth(username: "a:b", password: "c") == .err(.other("proxy authorization: the name has a ':'")))
 }
 
 @Test
@@ -177,7 +179,7 @@ func transportSocks5ConnectorReportsRefusedReply() {
 func transportHttpConnectConnectorWithProxyAuthorization() {
     let ends = MemoryDuplexTransport.pair()
     let proxySide = ends.1
-    let auth = proxyBasicAuth(username: "bob", password: "pw")
+    let auth = #require(proxyBasicAuth(username: "bob", password: "pw"))
     let connector = HttpConnectConnector(
         inner: TpFixedConnector(end: ends.0),
         proxyAddress: "proxy:3128",
@@ -323,7 +325,7 @@ func transportLiveHttpConnectProxyTunnelsToUpstreamEcho() {
                 let connector = HttpConnectConnector(
                     inner: TcpConnector(),
                     proxyAddress: proxyAddr,
-                    proxyAuthorization: .some(proxyBasicAuth(username: "svc", password: "token"))
+                    proxyAuthorization: .some(proxyBasicAuth(username: "svc", password: "token")?)
                 )
                 let reply = tpDialExchange(connector, upstreamAddr, "via connect")
                 let line = reply?
