@@ -61,12 +61,39 @@ func aReplyPassesOverOtherRecords() {
     // A text that a server adds is not an address, and an address of the zone is not an answer.
     #expect(replyWith("8180 0001 0002 0000 0000", "c00c 0010 0001 0000001e 0002 0161" + birdRecord) == birdFound())
     #expect(replyWith("8180 0001 0000 0001 0000", birdRecord) == .ok(DnsAnswer(records: [])))
+    // The names of the zone are checked, although nobody gets them, and so is the size of the SOA.
+    for broken in ["c012 0002 0001 0000001e 0002 ffff", "c012 0006 0001 0000001e 0017 c012 c012" + "00".repeating(19)] {
+        #expect(replyWith("8180 0001 0001 0001 0000", birdRecord + broken) == .err(.protocolError))
+    }
     // Another class among the answers.
     #expect(replyWith("8180 0001 0001 0000 0000", "c00c 0001 0003 0000001e 0004 c0000207") == .err(.protocolError))
     // 256 records are enough for every zone that answers in one packet.
     let many = birdRecord.repeating(256)
     #expect(replyWith("8180 0001 0100 0000 0000", many).map { found in found.records.count } == .ok(256))
     #expect(replyWith("8180 0001 0101 0000 0000", many + birdRecord) == .err(.protocolError))
+}
+
+/// Nothing is read behind the end of a record, or a second one could hide in the first.
+@Test
+func aRecordHidesNothing() {
+    // The length of the CNAME covers the address after it, and then two records seem to be there.
+    let hidden = "c00c 0005 0001 0000001e 0012 c012" + birdRecord
+    #expect(replyWith("8180 0001 0002 0000 0000", hidden) == .err(.protocolError))
+    // This text is longer than the packet.
+    #expect(replyWith("8180 0001 0001 0000 0000", "c00c 0010 0001 0000001e 0005 0161") == .err(.protocolError))
+}
+
+/// A server may answer with other capitals than those of the question, and point to a name with some.
+// https://www.rfc-editor.org/rfc/rfc4343#section-3
+@Test
+func aNameHasNoCaseInAReply() {
+    let question = #require(question("birds.test", .a, 0))
+    var loud = birdAnswer()
+    for at in 13..<18 { loud[at] -= 32 }
+    #expect(question.complete(loud).map { found in found.records.map { record in record.name } } == .ok(["BIRDS.test."]))
+    // `birds.test` is `WWW.test`, and the address belongs to `www.test`.
+    let alias = "c00c 0005 0001 0000001e 0006 03575757 c012" + "03777777 c012 0001 0001 0000001e 0004 c0000207"
+    #expect(replyWith("8180 0001 0002 0000 0000", alias).map { found in found.records.map { record in record.name } } == .ok(["birds.test.", "www.test."]))
 }
 
 /// A pointer leads to a name before it, so no chain of them has a loop.
@@ -78,7 +105,10 @@ func aReplyPassesOverOtherRecords() {
     ("c000", .err(.protocolError)), ("c00b", .err(.protocolError)),
     // Labels and then their own start.
     ("0161 c01c", .err(.protocolError)), ("0161 0162 c01e", .err(.protocolError)),
-    // 01 and 10 are no kinds of a label.
+    // The label at 27 would go on in the pointer itself.
+    ("c01b" + "61".repeating(27) + "00", .err(.protocolError)),
+    // 01 and 10 are no kinds of a label, not even with 65 and 129 bytes behind them.
+    ("41" + "61".repeating(65) + "00", .err(.protocolError)), ("81" + "61".repeating(129) + "00", .err(.protocolError)),
     ("41 61 00", .err(.protocolError)), ("81 61 00", .err(.protocolError)), ("40", .err(.protocolError)),
 ])
 func aPointerLeadsBack(_ owner: String, _ want: Result<String, ResolveError>) {
@@ -96,6 +126,9 @@ func aChainOfPointersEnds() {
     let start = "\0".repeating(12).utf8.toArray()
     let loop = start.appending(contentsOf: [0xc0, 14, 0xc0, 12])
     for at in [12, 14] { #expect(PacketReader(bytes: loop, position: at, limit: loop.count).name() == .err(.protocolError)) }
+    // A pointer that leads forward again, although the name there stands before the first pointer.
+    let forward = start.appending(contentsOf: [0xc0, 14, 1, 97, 0, 0xc0, 12])
+    #expect(PacketReader(bytes: forward, position: 17, limit: forward.count).name() == .err(.protocolError))
     // One label, and then pointers that each lead to the one before.
     for (jumps, isGood) in [(1, true), (32, true), (33, false), (400, false)] {
         var chain = start.appending(contentsOf: [1, 97, 0])
@@ -105,7 +138,10 @@ func aChainOfPointersEnds() {
             chain = chain.appending(contentsOf: [UInt8(0xc0 | (target >> 8)), UInt8(target & 255)])
             target = at
         }
-        #expect(PacketReader(bytes: chain, position: target, limit: chain.count).name() == if isGood { .ok("a.") } else { .err(.protocolError) })
+        let reader = PacketReader(bytes: chain.appending(0), position: target, limit: chain.count + 1)
+        #expect(reader.name() == if isGood { .ok("a.") } else { .err(.protocolError) })
+        // Reading goes on after the first pointer.
+        #expect(!isGood || reader.position == chain.count)
     }
 }
 
@@ -252,5 +288,5 @@ func aReplyOverHttpsSaysThatItIsDns() {
 @Test
 func aNameMayHaveCapitalsAndHyphens() {
     #expect(question("A-b.Zz09", .a, 0).map { query in query.owner } == .ok("a-b.zz09."))
-    for name in ["a@b", "a[b", "a`b", "a{b", "a/b", "a:b", "a,b", "a\0b"] { #expect(question(name, .a, 0).map { _ in () } == .err(.invalidHost(name))) }
+    for name in ["a@b", "a[b", "a`b", "a{b", "a/b", "a:b", "a,b", "a\0b", "a-b c", "_a b"] { #expect(question(name, .a, 0).map { _ in () } == .err(.invalidHost(name))) }
 }
