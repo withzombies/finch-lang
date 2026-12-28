@@ -38,7 +38,22 @@ func aFrameHasItsStreamAndItsSize() {
         #expect(isRefused(h2ParseRstStream(frame(rst, stream: 1, bytes: size)), "HTTP/2 RST_STREAM payload must be 4 bytes"))
     }
     #expect(h2ParseSettings(frame(settings, stream: 0, bytes: 0)) == .ok([]))
+    #expect(h2ParseGoaway(frame(goaway, stream: 0, bytes: 8)) == .ok(H2Goaway(lastStreamId: 0, errorCode: 0, debug: [])))
     #expect(h2ParsePing(h2PingFrame([1, 2], ack: false)) == .ok([1, 2, 0, 0, 0, 0, 0, 0]))
+}
+
+/// A size has three bytes, and the first bit of a stream number says nothing.
+// https://www.rfc-editor.org/rfc/rfc9113.html#section-4.1
+@Test
+func aFrameHeaderIsNineBytes() {
+    let sent = h2DataFrame(streamId: 0x7FFF_FFFF, payload: "x".repeating(70_000).utf8.toArray(), endStream: false)
+    let wire = sent.encode()
+    #expect(wire.prefix(9) == [1, 0x11, 0x70, 0, 0, 0x7F, 255, 255, 255] && h2DecodeFrame(wire, offset: 0) == .ok((sent, 70_009)))
+    #expect(h2DecodeFrame([0, 0, 0, 0, 0, 255, 255, 255, 255], offset: 0) == .ok((h2DataFrame(streamId: 0x7FFF_FFFF, payload: [], endStream: false), 9)))
+    #expect(h2DataFrame(streamId: 0x8000_0001, payload: [], endStream: false).streamId == 1 && h2HeadersFrame(streamId: 0x8000_0001, block: [], endStream: false).streamId == 1)
+    #expect(isRefused(h2DecodeFrame(wire.prefix(70_008), offset: 0), "truncated HTTP/2 frame payload"))
+    for at in [-1, 1, 10] { #expect(isRefused(h2DecodeFrame([0, 0, 0, 0, 0, 0, 0, 0, 0], offset: at), "truncated HTTP/2 frame header")) }
+    #expect(h2PingFrame([], ack: false).flags == 0 && h2PingFrame([], ack: true).flags == 1)
 }
 
 /// Only the last frame of a stream has the flag for its end.

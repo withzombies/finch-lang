@@ -35,6 +35,7 @@ func responseBody(_ wire: String, isHead: Bool = false, size: Int = 16384) -> Re
     ("Content-Length: 3, 3", .err(400)), ("Content-Length: +3", .err(400)), ("Content-Length: -3", .err(400)), ("Content-Length: 0x3", .err(400)),
     ("Content-Length: 3 0", .err(400)), ("Content-Length: 3.0", .err(400)), ("Content-Length:", .err(400)), ("Content-Length: 1e0", .err(400)),
     ("Content-Length: ٣", .err(400)), ("Content-Length: 18446744073709551619", .err(400)), ("Content-Length: 9223372036854775807", .err(400)),
+    ("Content-Length: 000000000000003", .ok("abc")), ("Content-Length: 0000000000000003", .err(400)), ("Content-Length: \t3 \t", .ok("abc")),
     ("Content-Length: 3\r\nTransfer-Encoding: chunked", .err(400)), ("Transfer-Encoding: chunked\r\nContent-Length: 3", .err(400)),
     ("Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked", .err(400)), ("Transfer-Encoding: chunked, chunked", .err(400)),
     ("Transfer-Encoding: gzip, chunked", .err(400)), ("Transfer-Encoding: chunked, gzip", .err(400)), ("Transfer-Encoding: identity", .err(400)),
@@ -57,7 +58,7 @@ func anOldRequestHasNoChunks() {
 @Test(arguments: [
     ("GET / HTTP/1.1", .ok("")), ("GET * HTTP/1.1", .ok("")), ("GET http://a/b HTTP/1.1", .ok("")),
     ("GET /", .err(400)), ("GET", .err(400)), ("", .err(400)), (" GET / HTTP/1.1", .err(400)), ("GET / HTTP/1.1 ", .err(400)), ("GET  / HTTP/1.1", .err(400)),
-    ("GET / b HTTP/1.1", .err(400)), ("GET\t/\tHTTP/1.1", .err(400)), ("GET / http/1.1", .err(400)), ("GET / HTTP/1.2", .err(400)), ("GET / HTTP/2.0", .err(400)),
+    ("GET  HTTP/1.1", .err(400)), ("GET /\u{1} HTTP/1.1", .err(400)), ("GET /\u{7F} HTTP/1.1", .err(400)), ("GET / b HTTP/1.1", .err(400)), ("GET\t/\tHTTP/1.1", .err(400)), ("GET / http/1.1", .err(400)), ("GET / HTTP/1.2", .err(400)), ("GET / HTTP/2.0", .err(400)),
     ("GET / HTTP/0.9", .err(400)), ("GET / HTTP/01.1", .err(400)), ("GET / HTTP/1.1\r", .err(400)), ("GET / HTPP/1.1", .err(400)), ("GET / RTSP/1.0", .err(400)),
     ("G:T / HTTP/1.1", .err(400)), ("TRACE / HTTP/1.1", .err(501)), ("CONNECT a:1 HTTP/1.1", .err(501)),
 ])
@@ -83,7 +84,7 @@ func aHeaderHasANameAndAValue(_ line: String, _ want: Result<String, Int>) {
 // https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2-6
 // https://github.com/golang/go/blob/go1.22.0/src/net/http/serve_test.go (TestServerValidatesHostHeader)
 @Test(arguments: [
-    ("", true), ("a", true), ("a.example:80", true), ("a:", true), ("[::1]", true), ("[::1]:8080", true), ("a_b", true), ("%2F", true), ("x~y!$&'()*+,;=", true),
+    ("", true), ("azAZ09", true), ("a.example:80", true), ("a:", true), ("[::1]", true), ("[::1]:8080", true), ("a_b", true), ("%2F", true), ("x~y!$&'()*+,;=", true),
     ("a b", false), ("a/b", false), ("http://a", false), ("a?b", false), ("a#b", false), ("me@a", false), ("a\\b", false), ("\"a\"", false), ("<a>", false),
     ("é", false), ("a\tb", false), ("{a}", false),
 ])
@@ -102,6 +103,9 @@ func aHostIsAName(_ host: String, _ isGood: Bool) {
     ("\r\nabc\r\n0\r\n\r\n", .err(400)), ("0x3\r\nabc\r\n0\r\n\r\n", .err(400)), ("+3\r\nabc\r\n0\r\n\r\n", .err(400)), ("-3\r\nabc\r\n0\r\n\r\n", .err(400)),
     ("3 3\r\nabc\r\n0\r\n\r\n", .err(400)), ("3_0\r\nabc\r\n0\r\n\r\n", .err(400)), ("g\r\nabc\r\n0\r\n\r\n", .err(400)), (";a\r\nabc\r\n0\r\n\r\n", .err(400)),
     (" 3\r\nabc\r\n0\r\n\r\n", .err(400)), ("3,3\r\nabc\r\n0\r\n\r\n", .err(400)),
+    ("000000000003\r\nabc\r\n0\r\n\r\n", .ok("abc")), ("0000000000003\r\nabc\r\n0\r\n\r\n", .err(400)),
+    ("f\r\n0123456789abcde\r\n9\r\n012345678\r\n10\r\n0123456789abcdef\r\n0\r\n\r\n", .ok("0123456789abcde0123456780123456789abcdef")),
+    ("F\r\n0123456789abcde\r\n0\r\n\r\n", .ok("0123456789abcde")), (":\r\nabc\r\n0\r\n\r\n", .err(400)), ("G\r\nabc\r\n0\r\n\r\n", .err(400)),
     // 2^64 + 3 and 2^63 are not 3 and not negative.
     ("10000000000000003\r\nabc\r\n0\r\n\r\n", .err(400)), ("8000000000000000\r\nabc\r\n0\r\n\r\n", .err(400)),
     // The size and the bytes do not agree.
@@ -158,4 +162,48 @@ func someAnswersHaveNoBody() {
     }
     // The length is still checked, because it may belong to an attack on a shared cache.
     #expect(responseBody("HTTP/1.1 304 X\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n").isErr)
+}
+
+/// Only HTTP/1.0 had requests without a `Host`, and two of them are never right.
+// https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2-6
+@Test
+func aRequestNamesOneHost() {
+    for (version, hosts, isGood) in [("1.1", "", false), ("1.1", "Host: a\r\n", true), ("1.1", "Host: a\r\nhost: a\r\n", false), ("1.0", "", true), ("1.0", "Host: a\r\n", true), ("1.0", "Host: a\r\nHost: b\r\n", false)] {
+        #expect(requestBody(f"GET / HTTP/{version}\r\n{hosts}\r\n") == if isGood { .ok("") } else { .err(400) })
+    }
+}
+
+/// A client can only ask for one thing in advance.
+// https://www.rfc-editor.org/rfc/rfc9110.html#section-10.1.1
+@Test(arguments: [("100-continue", .ok("abc")), ("100-Continue", .ok("abc")), ("", .ok("abc")), ("200-ok", .err(417)), ("100-continue, x", .err(417)), ("x, 100-continue", .err(417)), ("100-continue=1", .err(417))])
+func anExpectationIsKnown(_ value: String, _ want: Result<String, Int>) {
+    #expect(requestBody(f"POST / HTTP/1.1\r\nHost: a\r\nExpect: {value}\r\nContent-Length: 3\r\n\r\nabc") == want)
+}
+
+/// The last byte that fits is still read, and the next one has a status of its own.
+@Test
+func aRequestFitsItsLimits() {
+    let read: (String, Int, Int) -> Result<String, Int> = { wire, headers, body in
+        let reader = wireReader(wire.utf8.toArray(), size: 7)
+        reader.headerBytesLeft = headers
+        reader.maxBodyBytes = body
+        return http1ReadRequestFromReader(reader).map { request in String.fromUtf8Lossy(request.body) }.mapError(httpRefusalStatus)
+    }
+    let head = "POST / HTTP/1.1\r\nHost: a\r\n"
+    for body in ["Content-Length: 3\r\n\r\nabc", "Transfer-Encoding: chunked\r\n\r\n1\r\na\r\n2\r\nbc\r\n0\r\n\r\n"] {
+        #expect(read(head + body, 1000, 3) == .ok("abc") && read(head + body, 1000, 2) == .err(413))
+    }
+    let size = head.utf8.count + 2
+    #expect(read(head + "\r\n", size, 0) == .ok("") && read(head + "\r\n", size - 1, 0) == .err(431))
+    // A header may be short, but not many of them.
+    let many = { (count: Int) in head + "a:\r\n".repeating(count) + "\r\n" }
+    #expect(requestBody(many(511)) == .ok("") && requestBody(many(512)).isErr)
+}
+
+/// Only letters have two forms, although other signs differ in the same bit.
+@Test
+func headerNamesIgnoreOnlyTheCaseOfLetters() {
+    for (a, b, isSame) in [("Host", "hOST", true), ("a^", "a~", false), ("@", "`", false), ("0", "\u{10}", false), ("a", "b", false), ("a", "aa", false), ("Z", "z", true), ("[", "{", false)] {
+        #expect(httpSameName(a, b) == isSame && httpSameName(b, a) == isSame)
+    }
 }
