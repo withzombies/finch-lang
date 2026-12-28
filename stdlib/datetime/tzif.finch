@@ -31,10 +31,17 @@ struct TzInfo: Equatable, Debug {
 }
 
 struct PosixDstDate: Equatable, Debug {
-    let month: Int
-    let week: Int
-    let weekday: Int // POSIX: 0=Sun..6=Sat
+    let day: PosixDay
     let timeSeconds: Int
+}
+
+enum PosixDay: Equatable, Debug {
+    // Week 5 is the last one with this weekday. 0 is Sunday.
+    case weekday(month: Int, week: Int, weekday: Int)
+    // 1 to 365. 60 is always March 1, so February 29 has no number.
+    case withoutLeapDay(Int)
+    // 0 to 365, with February 29.
+    case fromZero(Int)
 }
 
 struct PosixTzRule: Equatable, Debug {
@@ -120,14 +127,14 @@ func parsePosixSignedOffsetSeconds(_ raw: [UInt8], start: Int, invertSign: Bool)
     var ss = 0
     if idx < raw.count && Int(raw[idx]) == 58 { // ':'
         idx += 1
-        guard let m = parseExactDigits(raw, start: idx, count: 2) else {
+        guard let m = parseExactDigits(raw, start: idx, count: 2), m < 60 else {
             return nil
         }
         mm = m
         idx += 2
         if idx < raw.count && Int(raw[idx]) == 58 {
             idx += 1
-            guard let s = parseExactDigits(raw, start: idx, count: 2) else {
+            guard let s = parseExactDigits(raw, start: idx, count: 2), s < 60 else {
                 return nil
             }
             ss = s
@@ -140,46 +147,32 @@ func parsePosixSignedOffsetSeconds(_ raw: [UInt8], start: Int, invertSign: Bool)
     return .some((finalVal, idx))
 }
 
-func parsePosixMDate(_ raw: [UInt8], start: Int) -> (PosixDstDate, Int)? {
-    if start >= raw.count || Int(raw[start]) != 77 { // 'M'
-        return nil
+// The three forms of a day: `M3.2.0`, `J79` and `78`.
+func parsePosixDay(_ raw: [UInt8], start: Int) -> (PosixDay, Int)? {
+    if start >= raw.count { return nil }
+    let isJulian = raw[start] == 74 // 'J'
+    if isJulian || raw[start] != 77 { // 'M'
+        let first = if isJulian { start + 1 } else { start }
+        let (day, end) = leadingNumber(raw, start: first, limit: 3)
+        if end == first || day > 365 || (isJulian && day == 0) { return nil }
+        return .some((if isJulian { .withoutLeapDay(day) } else { .fromZero(day) }, end))
     }
-    let (month, afterMonth) = leadingNumber(raw, start: start + 1, limit: 2)
-    var idx = afterMonth
-    if month < 1 || month > 12 || idx >= raw.count || Int(raw[idx]) != 46 {
-        return nil
+    let (month, dot) = leadingNumber(raw, start: start + 1, limit: 2)
+    guard month >= 1 && month <= 12 && raw.count >= dot + 4 && raw[dot] == 46 && raw[dot + 2] == 46 else { return nil }
+    let (week, weekday) = (Int(raw[dot + 1]) - 48, Int(raw[dot + 3]) - 48)
+    guard week >= 1 && week <= 5 && weekday >= 0 && weekday <= 6 else { return nil }
+    return .some((.weekday(month: month, week: week, weekday: weekday), dot + 4))
+}
+
+func parsePosixDate(_ raw: [UInt8], start: Int) -> (PosixDstDate, Int)? {
+    guard let (day, end) = parsePosixDay(raw, start: start) else { return nil }
+    if end >= raw.count || raw[end] != 47 { // '/'
+        return .some((PosixDstDate(day: day, timeSeconds: 2 * SECONDS_PER_HOUR), end))
     }
-    idx += 1 // '.'
-    if idx >= raw.count {
-        return nil
-    }
-    let week = Int(raw[idx]) - 48
-    if week < 1 || week > 5 {
-        return nil
-    }
-    idx += 1
-    if idx >= raw.count || Int(raw[idx]) != 46 {
-        return nil
-    }
-    idx += 1 // '.'
-    if idx >= raw.count {
-        return nil
-    }
-    let weekday = Int(raw[idx]) - 48
-    if weekday < 0 || weekday > 6 {
-        return nil
-    }
-    idx += 1
-    var timeSecs = 7200 // default 02:00:00
-    if idx < raw.count && Int(raw[idx]) == 47 { // '/'
-        idx += 1
-        guard let (seconds, next) = parsePosixSignedOffsetSeconds(raw, start: idx, invertSign: false) else {
-            return nil
-        }
-        timeSecs = seconds
-        idx = next
-    }
-    return .some((PosixDstDate(month: month, week: week, weekday: weekday, timeSeconds: timeSecs), idx))
+    guard let (time, next) = parsePosixSignedOffsetSeconds(raw, start: end + 1, invertSign: false) else { return nil }
+    // RFC 9636, section 3.3.1, allows a whole week in both directions.
+    if time < -167 * SECONDS_PER_HOUR || time > 167 * SECONDS_PER_HOUR { return nil }
+    return .some((PosixDstDate(day: day, timeSeconds: time), next))
 }
 
 func parsePosixTzFooter(_ footer: String) -> PosixTzRule? {
@@ -194,7 +187,7 @@ func parsePosixTzFooter(_ footer: String) -> PosixTzRule? {
         return nil
     }
     var idx = dstStart
-    let dummyDate = PosixDstDate(month: 1, week: 1, weekday: 0, timeSeconds: 0)
+    let dummyDate = PosixDstDate(day: .fromZero(0), timeSeconds: 0)
     if idx >= raw.count {
         return .some(
             PosixTzRule(
@@ -224,7 +217,7 @@ func parsePosixTzFooter(_ footer: String) -> PosixTzRule? {
         return nil
     }
     idx += 1
-    guard let (startDate, afterStart) = parsePosixMDate(raw, start: idx) else {
+    guard let (startDate, afterStart) = parsePosixDate(raw, start: idx) else {
         return nil
     }
     idx = afterStart
@@ -232,7 +225,7 @@ func parsePosixTzFooter(_ footer: String) -> PosixTzRule? {
         return nil
     }
     idx += 1
-    guard let (endDate, end) = parsePosixMDate(raw, start: idx) else {
+    guard let (endDate, end) = parsePosixDate(raw, start: idx) else {
         return nil
     }
     if end != raw.count {
@@ -252,17 +245,22 @@ func parsePosixTzFooter(_ footer: String) -> PosixTzRule? {
 }
 
 func posixDstLocalEpochSeconds(year: Int, date: PosixDstDate) -> Int {
-    let firstDays = daysFromCivil(year: year, month: date.month, day: 1)
-    let isoDow = unitRemainder(firstDays + 3, 7) + 1 // 1=Mon..7=Sun
-    let firstPosixDow = isoDow % 7 // 0=Sun..6=Sat
-    let firstMatchDay = 1 + unitRemainder(date.weekday - firstPosixDow, 7)
-    var day = firstMatchDay + (date.week - 1) * 7
-    let maxDay = CivilDate.daysInMonth(year: year, month: date.month)
-    while day > maxDay {
-        day -= 7
+    let newYear = daysFromCivil(year: year, month: 1, day: 1)
+    let days = match date.day {
+        case let .weekday(month, week, weekday) => posixWeekday(year, month, week, weekday)
+        case let .withoutLeapDay(day) => newYear + day - if day < 60 || !CivilDate.isLeapYear(year: year) { 1 } else { 0 }
+        case let .fromZero(day) => newYear + day
     }
-    let targetDays = daysFromCivil(year: year, month: date.month, day: day)
-    return targetDays * SECONDS_PER_DAY + date.timeSeconds
+    return days * SECONDS_PER_DAY + date.timeSeconds
+}
+
+func posixWeekday(_ year: Int, _ month: Int, _ week: Int, _ weekday: Int) -> Int {
+    let first = daysFromCivil(year: year, month: month, day: 1)
+    // The Unix epoch was a Thursday, which is 4 when Sunday is 0.
+    let ahead = unitRemainder(weekday - unitRemainder(first + 4, 7), 7)
+    var day = ahead + (week - 1) * 7
+    while day >= CivilDate.daysInMonth(year: year, month: month) { day -= 7 }
+    return first + day
 }
 
 func evalPosixRule(_ rule: PosixTzRule, utcSeconds: Int) -> TzInfo {
@@ -369,6 +367,9 @@ func parseTzifBlock(
             let t = Int(mapTzPack(reader.readI32BE(), f"truncated 32-bit transitions for '{tzName}'")?)
             transitions = transitions.appending(t)
         }
+        if i > 0 && transitions[i] <= transitions[i - 1] {
+            return .err(.unknownTimeZone(f"transitions out of order for '{tzName}'"))
+        }
         i += 1
     }
 
@@ -394,6 +395,9 @@ func parseTzifBlock(
         }
         let dstByte = Int(mapTzPack(reader.readU8(), f"truncated ttinfo isdst for '{tzName}'")?)
         let desig = Int(mapTzPack(reader.readU8(), f"truncated ttinfo desigidx for '{tzName}'")?)
+        if desig >= header.charCnt {
+            return .err(.unknownTimeZone(f"out-of-range abbreviation index {desig} for '{tzName}'"))
+        }
         rawOffsets = rawOffsets.appending(utOff)
         rawIsDst = rawIsDst.appending(dstByte != 0)
         rawDesigIdx = rawDesigIdx.appending(desig)

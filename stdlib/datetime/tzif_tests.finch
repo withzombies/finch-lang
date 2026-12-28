@@ -1,0 +1,164 @@
+// Time zone files that this module builds itself, whole and broken. The layout and the rules
+// at the end are those of RFC 9636. The changes of the rules were computed with CPython's
+// `zoneinfo`, and those that count days from zero with glibc.
+
+struct ZoneType {
+    let offset: Int
+    let isDst: Bool
+    let name: Int
+}
+
+// `version` is the byte in the file. Everything but the first version has the block twice.
+func zoneFile(version: String, times: [Int], types: [Int], kinds: [ZoneType], names: String, footer: String = "") -> [UInt8] {
+    let out = ByteWriter.empty()
+    let block = { (isWide: Bool) in
+        out.writeBytes(("TZif" + version).utf8.toArray())
+        out.writeBytes("\0".repeating(15).utf8.toArray())
+        for count in [0, 0, 0, times.count, kinds.count, names.utf8.count] { out.writeU32BE(UInt32(count)) }
+        for t in times { if isWide { out.writeI64BE(Int64(t)) } else { out.writeI32BE(Int32(t)) } }
+        for index in types { out.writeU8(UInt8(index)) }
+        for kind in kinds {
+            out.writeI32BE(Int32(kind.offset))
+            out.writeU8(if kind.isDst { 1 } else { 0 })
+            out.writeU8(UInt8(kind.name))
+        }
+        out.writeBytes(names.utf8.toArray())
+    }
+    block(false)
+    if version != "\0" {
+        block(true)
+        out.writeBytes(f"\n{footer}\n".utf8.toArray())
+    }
+    return out.toBytes()
+}
+
+let twoKinds: [ZoneType] = [ZoneType(offset: 3600, isDst: false, name: 0), ZoneType(offset: 7200, isDst: true, name: 2)]
+
+func smallFile(version: String = "2", times: [Int] = [100, 200], types: [Int] = [1, 0], kinds: [ZoneType] = twoKinds, names: String = "A\0BC\0", footer: String = "") -> [UInt8] {
+    zoneFile(version: version, times: times, types: types, kinds: kinds, names: names, footer: footer)
+}
+
+func readZone(_ file: [UInt8]) -> Result<TimeZone, DateTimeError> { TimeZone.fromTzifBytes(file, name: "z") }
+
+// What a clock shows, such as `3600 A`, with a star in summer.
+func shown(_ zone: TimeZone, _ seconds: Int) -> String {
+    let t = Instant.fromEpochSeconds(seconds)
+    return f"{zone.offsetAt(t).totalSeconds} {zone.abbreviationAt(t)}{if zone.isDstAt(t) { "*" } else { "" }}"
+}
+
+@Test
+func eachVersionOfAFileIsRead() {
+    for version in ["\0", "2", "3", "4"] {
+        let zone = #require(readZone(smallFile(version: version, times: [-50, 100, 200, 300, 400], types: [1, 0, 1, 0, 1])))
+        for (seconds, want) in [(-51, "3600 A"), (-50, "7200 BC*"), (99, "7200 BC*"), (100, "3600 A"), (199, "3600 A"), (200, "7200 BC*"), (299, "7200 BC*"), (300, "3600 A"), (399, "3600 A"), (400, "7200 BC*"), (Int.max, "7200 BC*")] {
+            #expect((version, seconds, shown(zone, seconds)) == (version, seconds, want))
+        }
+    }
+    // Only the wide block has room for this one.
+    let late = zoneFile(version: "2", times: [], types: [], kinds: twoKinds, names: "A\0BC\0", footer: "D-5")
+    #expect(readZone(late).map { zone in shown(zone, 0) } == .ok("18000 D"))
+    // Names can share their end, and a name can be empty.
+    let shared = readZone(smallFile(times: [], types: [], kinds: [ZoneType(offset: 0, isDst: false, name: 1)], names: "LMT\0"))
+    #expect(shared.map { zone in shown(zone, 0) } == .ok("0 MT"))
+}
+
+/// A file that breaks a rule of its format is an error, and never gives a wrong time.
+// https://www.rfc-editor.org/rfc/rfc9636.html#section-3.2
+@Test
+func aBrokenFileIsRefused() {
+    let far = ZoneType(offset: 93_600, isDst: false, name: 0)
+    let cases: [([UInt8], String)] = [
+        ("NOPE".utf8.toArray(), "invalid TZif magic for 'z'"), ("TZi".utf8.toArray(), "truncated TZif header for 'z'"),
+        (smallFile(version: "1"), "unsupported TZif version byte 49 for 'z'"), (smallFile(version: "5"), "unsupported TZif version byte 53 for 'z'"),
+        (smallFile(times: [], types: [], kinds: []), "TZif file for 'z' has zero local time types"),
+        (smallFile(types: [1, 2]), "out-of-range transition type index 2 for 'z'"),
+        (smallFile(kinds: [far, far]), "invalid UTC offset 93600 for 'z'"),
+        (smallFile(times: [200, 100]), "transitions out of order for 'z'"), (smallFile(times: [100, 100]), "transitions out of order for 'z'"),
+        (smallFile(names: "A\0"), "out-of-range abbreviation index 2 for 'z'"),
+        (smallFile(footer: "nonsense"), "invalid TZif footer 'nonsense' for 'z'"), (smallFile(footer: "A-26"), "invalid UTC offset in TZif footer for 'z'"),
+        (smallFile(footer: "A0B-26,J1,J2"), "invalid UTC offset in TZif footer for 'z'"),
+    ]
+    for (file, message) in cases { #expect(readZone(file).map { _ in () } == .err(.unknownTimeZone(message))) }
+    for version in ["\0", "3"] {
+        let file = smallFile(version: version)
+        // The two line ends of an empty rule are not needed.
+        let needed = if version == "3" { file.count - 2 } else { file.count }
+        for cut in 0..<needed { #expect(readZone(file.prefix(cut)).isErr) }
+        #expect(readZone(file.prefix(needed)).isOk)
+    }
+}
+
+/// The rule for all later years, with every form of a day.
+// https://www.rfc-editor.org/rfc/rfc9636.html#section-3.3.1
+@Test(arguments: [
+    ("EST5EDT,M3.2.0,M11.1.0", "2023-03-12T07:00:00Z", "2023-11-05T06:00:00Z", "-18000 EST", "-14400 EDT*"),
+    ("EST5EDT,M3.2.0,M11.1.0", "2024-03-10T07:00:00Z", "2024-11-03T06:00:00Z", "-18000 EST", "-14400 EDT*"),
+    // A time before midnight, one after the next midnight, and names in brackets.
+    ("<-03>3<-02>,M3.5.0/-2,M10.5.0/-1", "2023-03-26T01:00:00Z", "2023-10-29T01:00:00Z", "-10800 -03", "-7200 -02*"),
+    ("IST-2IDT,M3.4.4/26,M10.5.0", "2024-03-29T00:00:00Z", "2024-10-26T23:00:00Z", "7200 IST", "10800 IDT*"),
+    // The south, where summer goes over the new year, and half an hour in summer.
+    ("NZST-12NZDT,M9.5.0,M4.1.0/3", "2023-09-23T14:00:00Z", "2024-04-06T14:00:00Z", "43200 NZST", "46800 NZDT*"),
+    ("<+1030>-10:30<+11>-11,M10.1.0,M4.1.0", "2023-09-30T15:30:00Z", "2024-04-06T15:00:00Z", "37800 +1030", "39600 +11*"),
+    ("IST-1GMT0,M10.5.0,M3.5.0/1", "2023-10-29T01:00:00Z", "2024-03-31T01:00:00Z", "3600 IST", "0 GMT*"),
+    // Iran until 2022. `J` leaves out February 29.
+    ("<+0330>-3:30<+0430>,J79/24,J263/24", "2023-03-20T20:30:00Z", "2023-09-20T19:30:00Z", "12600 +0330", "16200 +0430*"),
+    ("<+0330>-3:30<+0430>,J79/24,J263/24", "2024-03-20T20:30:00Z", "2024-09-20T19:30:00Z", "12600 +0330", "16200 +0430*"),
+    ("AAA0BBB,J59/0,J60/0", "2023-02-28T00:00:00Z", "2023-02-28T23:00:00Z", "0 AAA", "3600 BBB*"), ("AAA0BBB,J59/0,J60/0", "2024-02-28T00:00:00Z", "2024-02-29T23:00:00Z", "0 AAA", "3600 BBB*"),
+    ("AAA0BBB,59/0,60/0", "2023-03-01T00:00:00Z", "2023-03-01T23:00:00Z", "0 AAA", "3600 BBB*"), ("AAA0BBB,59/0,60/0", "2024-02-29T00:00:00Z", "2024-02-29T23:00:00Z", "0 AAA", "3600 BBB*"),
+    ("AAA+1:02:03BBB+0:02:03,J1,J365/1:30", "2024-01-01T03:02:03Z", "2024-12-31T01:32:03Z", "-3723 AAA", "-123 BBB*"),
+])
+func aRuleGivesEveryLaterYear(_ footer: String, _ start: String, _ end: String, _ winter: String, _ summer: String) {
+    let zone = #require(readZone(smallFile(times: [], types: [], footer: footer)))
+    let (from, until) = (#require(Instant.parseRfc3339(start)).epochSeconds, #require(Instant.parseRfc3339(end)).epochSeconds)
+    let around = [from - 1, from, until - 1, until].map { t in shown(zone, t) }
+    #expect(around == [winter, summer, summer, winter])
+    // The calendar repeats after 400 years.
+    let cycle = 146_097 * SECONDS_PER_DAY
+    #expect(around == [from - 1, from, until - 1, until].map { t in shown(zone, t + cycle) })
+}
+
+/// Summer that never ends, as both versions of the standard write it.
+// https://www.rfc-editor.org/rfc/rfc8536#section-3.3.1
+@Test
+func summerCanLastAllYear() {
+    for footer in ["EST5EDT,0/0,J365/25", "XXX3EDT4,0/0,J365/23"] {
+        let zone = #require(readZone(smallFile(times: [], types: [], footer: footer)))
+        let newYear = #require(Instant.parseRfc3339("2024-01-01T00:00:00Z")).epochSeconds
+        for hour in -30..<30 { #expect(shown(zone, newYear + hour * 3600) == "-14400 EDT*") }
+        #expect(shown(zone, newYear + 180 * SECONDS_PER_DAY) == "-14400 EDT*")
+    }
+}
+
+@Test(arguments: [
+    "", "EST", "5", "<EST", "<>5", "<EST>", "EST+", "EST+-5", "EST5:", "EST5:5", "EST5:60", "EST5:00:60", "EST5:00:", "EST5 ", "EST5EDT", "EST5EDT4", "EST5EDT4x,J1,J2", "EST5,J1,J2",
+    "EST5EDT,", "EST5EDT,J1", "EST5EDT,J1,", "EST5EDT,J1,J2,", "EST5EDT,J1,J2x", "EST5EDT,J1/,J2", "EST5EDT,J1/2:5,J2", "EST5EDT,J1/168,J2", "EST5EDT,J1/-168,J2", "EST5EDT,J1/167:00:01,J2",
+    "EST5EDT,J,J2", "EST5EDT,J0,J2", "EST5EDT,J366,J2", "EST5EDT,366,J2", "EST5EDT,-1,J2", "EST5EDT,j1,J2",
+    "EST5EDT,M,J2", "EST5EDT,M3,J2", "EST5EDT,M3.2,J2", "EST5EDT,M3.2.,J2", "EST5EDT,M0.2.0,J2", "EST5EDT,M13.2.0,J2", "EST5EDT,M3.0.0,J2", "EST5EDT,M3.6.0,J2", "EST5EDT,M3.2.7,J2", "EST5EDT,M3-2.0,J2", "EST5EDT,M3.2-0,J2", "EST5EDT,J1,M3.2",
+])
+func aRuleHasNoOtherForm(_ footer: String) {
+    #expect(parsePosixTzFooter(footer).isNone)
+}
+
+/// Every form is read up to its limits.
+@Test
+func aRuleReachesItsLimits() {
+    for footer in ["A0", "EST5EDT,J1/167,J365/-167", "EST5EDT,0,365", "EST5EDT,M1.1.0,M12.5.6", "EST+5:59:59EDT-0:00:01,J1,J2"] { #expect(parsePosixTzFooter(footer).isSome) }
+    #expect(parsePosixTzFooter("EST5:30:15").map { rule in rule.stdOffset } == .some(-19_815))
+}
+
+/// A whole day was left out when Samoa changed the side of the date line.
+@Test
+func aGapCanBeADayLong() {
+    let (day, change) = (SECONDS_PER_DAY, 1_325_239_200)
+    let kinds = [ZoneType(offset: -36_000, isDst: true, name: 0), ZoneType(offset: 50_400, isDst: true, name: 0)]
+    let zone = #require(readZone(smallFile(times: [change - 90 * day, change], types: [0, 1], kinds: kinds, names: "X\0")))
+    let at: (String, Disambiguation) -> Result<String, DateTimeError> = { text, choice in
+        (CivilDateTime.parseIso(text)?).inZone(zone, disambiguation: choice).map { z in z.toRfc3339() }
+    }
+    for choice in [Disambiguation.compatible, .earlier, .later, .reject] {
+        #expect(at("2011-12-29T23:59:59", choice) == .ok("2011-12-29T23:59:59-10:00") && at("2011-12-31T00:00:00", choice) == .ok("2011-12-31T00:00:00+14:00"))
+    }
+    #expect(at("2011-12-30T12:00:00", .compatible) == .ok("2011-12-31T12:00:00+14:00") && at("2011-12-30T12:00:00", .later) == .ok("2011-12-31T12:00:00+14:00"))
+    #expect(at("2011-12-30T12:00:00", .earlier) == .ok("2011-12-29T12:00:00-10:00"))
+    #expect(at("2011-12-30T12:00:00", .reject) == .err(.skippedLocalTime("2011-12-30T12:00:00 does not exist in z due to DST gap")))
+}

@@ -97,12 +97,13 @@ impl TimeZone {
             }
             if e > s {
                 let footerStr = asciiBytesToString(remBytes.slice(s..<e))
-                footerRule = parsePosixTzFooter(footerStr)
-                if let rule = footerRule {
-                    if UtcOffset.fromSeconds(rule.stdOffset).isErr || UtcOffset.fromSeconds(rule.dstOffset).isErr {
-                        return .err(.unknownTimeZone(f"invalid UTC offset in TZif footer for '{name}'"))
-                    }
+                guard let rule = parsePosixTzFooter(footerStr) else {
+                    return .err(.unknownTimeZone(f"invalid TZif footer '{footerStr}' for '{name}'"))
                 }
+                if UtcOffset.fromSeconds(rule.stdOffset).isErr || UtcOffset.fromSeconds(rule.dstOffset).isErr {
+                    return .err(.unknownTimeZone(f"invalid UTC offset in TZif footer for '{name}'"))
+                }
+                footerRule = .some(rule)
             }
         }
         return .ok(
