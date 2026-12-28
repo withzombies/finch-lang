@@ -252,5 +252,5 @@ func aReplyOverHttpsSaysThatItIsDns() {
 @Test
 func aNameMayHaveCapitalsAndHyphens() {
     #expect(question("A-b.Zz09", .a, 0).map { query in query.owner } == .ok("a-b.zz09."))
-    for name in ["a@b", "a[b", "a`b", "a{b", "a/b", "a:b", "a,b", "a\0b"] { #expect(question(name, .a, 0) .map { _ in () } == .err(.invalidHost(name))) }
+    for name in ["a@b", "a[b", "a`b", "a{b", "a/b", "a:b", "a,b", "a\0b"] { #expect(question(name, .a, 0).map { _ in () } == .err(.invalidHost(name))) }
 }
