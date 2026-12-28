@@ -12,6 +12,8 @@ Those of a paused RFC stay in the RFC.
 - **219.** Should each try of a property test have a memory limit of its own, besides the limit of the test ([RFC 0050](0050-generated-tests.md))? Recommended: no.
 - **225.** Should `finch test --coverage` leave out by default that `a ?? b` or `a?.b` always has a value ([RFC 0051](0051-untested-code.md))? In four modules of the library 1 of 13 such entries was worth a test. In 11 modules 2 of 19 were. Wisps has 65 of them, and none of the 4 that were read led to a test. Recommended: yes. One line would count them, `-v` would show them, and `--deny-untested` would not fail because of them.
 - **226.** Should `zlibDecompress` and `inflate` refuse more bytes after the end of the data? They ignore these today, as Python's `zlib.decompress` does, while `gunzip` refuses them. Recommended: yes, because data is lost without a word otherwise.
+- **227.** Should `http` accept a header value with bytes that are not ASCII? One such byte, for example in a file name, makes the whole message an error today, also when a server answers our client. RFC 9110 section 5.5 says to treat these bytes as opaque data. Recommended: yes for values, in the client and the server. A name stays ASCII.
+- **228.** Should `parseRfc3339` accept only what RFC 3339 allows? Today it also reads `,` before a fraction, `+0100` without a colon and a year with a sign. Recommended: yes. It would still refuse second 60 of a leap second, which the RFC allows, because a `DateTime` cannot hold it.
 
 ## Answered lately
 
@@ -61,4 +63,4 @@ Questions 220 to 224 of [RFC 0051](0051-untested-code.md#unresolved-questions) w
 
 Questions 200 to 218 were answered on 27 December 2026, in [RFC 0047](0047-test-support.md), [RFC 0049](0049-bulk-rows.md) and [RFC 0050](0050-generated-tests.md).
 
-The next free number is 227.
+The next free number is 229.
