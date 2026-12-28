@@ -1,6 +1,6 @@
 # RFC 0051: Show the code that no test runs
 
-**Status:** Accepted by Ryan on 27 December 2026, with every recommendation. Step 1 of the plan is implemented. *Today* describes the compiler at `305a65c6` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It takes over `finch test --coverage` from the future possibilities of [RFC 0050 on generated tests](0050-generated-tests.md#future-possibilities).
+**Status:** Accepted by Ryan on 27 December 2026, with every recommendation. Steps 1 and 2 of the plan are implemented. *Today* describes the compiler at `305a65c6` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It takes over `finch test --coverage` from the future possibilities of [RFC 0050 on generated tests](0050-generated-tests.md#future-possibilities).
 
 ## Summary
 
@@ -224,7 +224,7 @@ Does more coverage mean better tests? [A study of large Java programs](https://c
 | Step | Work | Go on if |
 | --- | --- | --- |
 | 1 | *Done.* Places, marks and the list, on the runner of `finch mutate`. The guide | It names the five places in `uri`, and the times above hold |
-| 2 | `--changed` and `--deny-untested`, shared with `finch mutate` | |
+| 2 | *Done.* `--changed` and `--deny-untested`, shared with `finch mutate` | |
 | 3 | `--lcov`, and marks in `finch-lsp` beside the lines | An editor shows them |
 | 4 | Read the list for the library and Wisps, and add the tests that are missing | More than half of the entries are worth a test. Otherwise change what is a place |
 

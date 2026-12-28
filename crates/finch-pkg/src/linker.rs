@@ -139,6 +139,11 @@ pub enum BuildError {
         name: String,
         reason: String,
     },
+    /// `--changed` cannot compare with this branch.
+    Changed {
+        branch: String,
+        reason: String,
+    },
 }
 
 finchc::wrap_errors!(BuildError {
@@ -176,6 +181,9 @@ impl BuildError {
                 "error: cannot pack `{name}` of `[files]` in `{}`: {reason}\n",
                 manifest.display()
             ),
+            Self::Changed { branch, reason } => {
+                format!("error: cannot compare with `--changed {branch}`: {reason}\n")
+            }
             Self::Serialize { path, message } => {
                 format!(
                     "error: failed to serialize `{}`: {message}\n",

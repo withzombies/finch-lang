@@ -131,6 +131,7 @@ fn a_form_that_is_no_program_is_left_out_with_the_reason() {
     let scope = Scope {
         package: input(source).package_name,
         within: None,
+        lines: None,
     };
     let kinds = Selection::of(crate::catalog::Kind::named("border"));
     let all = check_changed(

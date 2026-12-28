@@ -1,50 +1,23 @@
 //! `finch mutate` as a person uses it.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use tempfile::TempDir;
+use support::{Ran, package};
 
-struct Ran {
-    code: Option<i32>,
-    out: String,
-    err: String,
-}
-
-impl Ran {
-    /// What it printed, without the time in the last line.
-    fn report(&self) -> String {
-        let end = self.out.rfind(". ");
-        let end = end.unwrap_or_else(|| panic!("{}{}", self.out, self.err));
-        self.out[..end].to_owned()
-    }
+/// What it printed, without the time in the last line.
+fn report(ran: &Ran) -> String {
+    let end = ran.out.rfind(". ");
+    let end = end.unwrap_or_else(|| panic!("{}{}", ran.out, ran.err));
+    ran.out[..end].to_owned()
 }
 
 fn mutate(dir: &Path, args: &[&str]) -> Ran {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_finch"));
-    let out = command.arg("mutate").args(args).current_dir(dir).output();
-    let out = out.expect("run finch");
-    Ran {
-        code: out.status.code(),
-        out: String::from_utf8(out.stdout).unwrap(),
-        err: String::from_utf8(out.stderr).unwrap(),
-    }
-}
-
-fn package(files: &[(&str, &str)]) -> TempDir {
-    let folder = TempDir::new().unwrap();
-    let manifest = (
-        "finch.toml",
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
-    );
-    for (path, text) in files.iter().chain([&manifest]) {
-        let path = folder.path().join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
-    folder
+    support::finch(dir, "mutate", args)
 }
 
 const PORTS: &str = "pub func isPort(_ number: Int) -> Bool { number > 0 && number < 65536 }
@@ -80,7 +53,7 @@ fn a_report_names_each_line_with_a_change_that_no_test_notices() {
     let ran = mutate(app.path(), &["--also", "exact"]);
     assert_eq!(ran.code, Some(0), "{}", ran.err);
     assert_eq!(
-        ran.report(),
+        report(&ran),
         "src/lib.finch:1: `number < 65536` could be `<=`
     1 test comes here, and both sides are never equal
 src/lib.finch:3: `number < 1024` could be `<=`
@@ -98,7 +71,7 @@ src/lib.finch:5: `number >= 7` could be `>`
         all.out
     );
     let many = mutate(app.path(), &["--also=exact", "--all", "--jobs=7"]);
-    assert_eq!(all.report(), many.report());
+    assert_eq!(report(&all), report(&many));
     assert!(!many.err.contains("Compiling"), "{}", many.err);
 }
 
@@ -113,8 +86,8 @@ fn options_choose_the_kinds_the_code_and_the_tests() {
     let count = |args: &[&str]| {
         let ran = mutate(app.path(), args);
         assert_eq!(ran.code, Some(0), "{args:?} {}", ran.err);
-        let report = ran.report();
-        report.lines().last().unwrap().to_owned()
+        let shown = report(&ran);
+        shown.lines().last().unwrap().to_owned()
     };
     assert_eq!(
         count(&["--only", "arithmetic"]),
@@ -167,7 +140,7 @@ func low() { #expect(isLow(80) && !isLow(5000)) }
     fs::write(app.path().join("src/lib.finch"), allowed).unwrap();
     let ran = mutate(app.path(), &["--deny-missed", "--also", "exact"]);
     assert_eq!(
-        (ran.code, ran.report().as_str()),
+        (ran.code, report(&ran).as_str()),
         (Some(0), "1 change: 1 noticed, 0 not")
     );
 }
@@ -204,47 +177,22 @@ pub func pause(_ long: Bool) {
     let ran = mutate(app.path(), &["--all", "--only", "condition,plain"]);
     assert_eq!(ran.code, Some(0), "{}", ran.err);
     assert_eq!(
-        ran.report(),
+        report(&ran),
         "src/lib.finch:18: `long` could be `false`
     1 test comes here, and it is always false
 7 changes: 6 noticed, 1 not"
     );
 }
 
-/// `finch test` runs one file after the other, so tests of two files need no
-/// common name for something that both use.
 #[test]
 fn tests_of_two_files_never_meet() {
-    let source = "pub func isLow(_ n: Int) -> Bool { n < 9 && n != 5 }\n";
-    let app = package(&[("src/lib.finch", source)]);
-    let place = app.path().join("in_use");
-    fs::create_dir(app.path().join("tests")).unwrap();
-    for (file, number) in [("first", 1), ("second", 2)] {
-        let test = format!(
-            "import app
-import fs
-import tasks
-import time
-
-@Test(sharing: \"{file}\")
-func {file}() {{
-    #require(fs.createDir(\"{}\"))
-    tasks.sleep(time.Duration.milliseconds(50))
-    #require(fs.removeDir(\"{}\"))
-    #expect(app.isLow({number}))
-}}
-",
-            place.display(),
-            place.display()
-        );
-        fs::write(app.path().join(format!("tests/{file}.finch")), test).unwrap();
-    }
+    let app = support::files_that_must_not_meet();
     let ran = mutate(
         app.path(),
         &["--all", "--only", "border,equal,logic", "--jobs=8"],
     );
     assert_eq!(
-        ran.report().lines().last(),
+        report(&ran).lines().last(),
         Some("3 changes: 1 noticed, 2 not"),
         "{}{}",
         ran.out,
@@ -294,7 +242,7 @@ pub func both(_ log: Log) -> Bool { say(log, \"a\", false) && say(log, \"b\", tr
     let app = package(&[("src/lib.finch", source)]);
     let ran = mutate(app.path(), &["--all", "--only", "logic,side"]);
     assert_eq!(
-        ran.report(),
+        report(&ran),
         "src/lib.finch:8: `say(log, \"a\", false) && say(log, \"b\", true)` could be `say(log, \"a\", false)`
     1 test comes here, and it never gives another value
 3 changes: 2 noticed, 1 not",

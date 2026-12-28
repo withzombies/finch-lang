@@ -414,6 +414,10 @@ impl<'a> Suites<'a> {
         let scope = Scope {
             package: plan.package.clone(),
             within: mutants.within.clone(),
+            lines: mutants
+                .lines
+                .as_ref()
+                .map(|lines| lines.get(&plan.package).cloned().unwrap_or_default()),
         };
         let changed = check_changed(&plan.input, config, plan.graph, &scope, &mutants.selection);
         Ok((require_ok(changed.sema)?, changed.changes, changed.dropped))

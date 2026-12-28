@@ -96,6 +96,9 @@ finch mutate src/ports/parser.finch
 finch mutate --only border,equal
 finch mutate --also number
 
+# Only lines that differ from a branch, for a review
+finch mutate --changed main
+
 # Only show the changes
 finch mutate --list
 
@@ -103,6 +106,7 @@ finch mutate --list
 finch mutate --deny-missed
 ```
 
+`--changed` compares as [`finch test --coverage --changed`](coverage.md#in-a-review) does.
 `-p`, `--workspace`, `--lib`, `--test` and `--jobs` work as in
 [`finch test`](testing-formatting-and-editors.md#running-and-filtering-tests).
 

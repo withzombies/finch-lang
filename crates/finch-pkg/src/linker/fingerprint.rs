@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use finch_abi::{ABI_VERSION, SupportedTarget};
 use finch_codegen::LinkOptions;
+use finch_diagnostics::lines::FileLines;
 use finch_mutate::Selection;
 use finch_sema::{ImportGraph, PackageInput};
 use finchc::DriverError;
@@ -60,6 +61,8 @@ pub(crate) struct Mutants {
     pub(crate) selection: Selection,
     /// Only the code in this file or folder changes.
     pub(crate) within: Option<PathBuf>,
+    /// Only the code on these lines changes, for each package by its name.
+    pub(crate) lines: Option<BTreeMap<String, FileLines>>,
 }
 
 impl Product<'_> {
@@ -127,6 +130,17 @@ pub(crate) fn compute(
                     }
                     let within = mutants.within.as_deref().unwrap_or(Path::new(""));
                     hash.update_bytes(within.as_os_str().as_encoded_bytes());
+                    let lines = mutants.lines.as_ref();
+                    hash.update_u64(u64::from(lines.is_some()));
+                    let lines = lines.and_then(|lines| lines.get(&pkg.name));
+                    for (path, ranges) in lines.into_iter().flat_map(FileLines::iter) {
+                        hash.update_bytes(path.as_os_str().as_encoded_bytes());
+                        hash.update_u64(ranges.len() as u64);
+                        for range in ranges {
+                            hash.update_u64(u64::from(*range.start()));
+                            hash.update_u64(u64::from(*range.end()));
+                        }
+                    }
                 }
             }
         }

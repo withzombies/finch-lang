@@ -16,6 +16,8 @@ pub struct MutateArgs {
     pub all: bool,
     pub list: bool,
     pub deny_missed: bool,
+    /// Only change lines that differ from this branch.
+    pub changed: Option<String>,
     pub jobs: Option<usize>,
     pub offline: bool,
     pub package: Option<String>,
@@ -37,6 +39,7 @@ impl Default for MutateArgs {
             all: false,
             list: false,
             deny_missed: false,
+            changed: None,
             jobs: None,
             offline: false,
             package: None,
@@ -79,6 +82,7 @@ pub(crate) fn parse(args: &[String]) -> Parsed<MutateArgs> {
             }
             _ if is_jobs(arg) && args.test_run(&mut run)? => {}
             _ if let Some(v) = args.value(&["-p", "--package"])? => out.package = Some(v),
+            _ if let Some(v) = args.value(&["--changed"])? => out.changed = Some(v),
             _ if let Some(v) = args.value(&["--test"])? => out.test = Some(v),
             _ if let Some(v) = args.value(&["--target"])? => out.target = Some(v),
             _ if let Some(v) = args.value(&["--manifest-path"])? => {
@@ -126,7 +130,7 @@ fn kinds(flag: &'static str, names: &str) -> Result<Vec<Kind>, ArgError> {
 
 pub(crate) fn help() -> String {
     let mut help = String::from(
-        "Usage: finch mutate [path] [--only <kinds>] [--also <kinds>] [--all] [--list] [--deny-missed] [-p <pkg>] [--workspace] [--lib] [--test <name>] [--jobs <count>] [--release] [--target <name>] [--offline] [--manifest-path <path>] [-v|--verbose]\n\nChange the code of a package in small ways and tell which changes no test notices. Each entry names a line and what could stand there. Then a test is missing, or the change makes no difference to anybody. Tests and other packages never change. The path can name a package, a file or folder in its `src`, or a folder of sources without a manifest.\n\nWithout a change, all tests have to pass. If a change makes no difference, say so above the line, for example with `// finch-mutate: allow(border)`.\n  --only         Only these kinds, with commas between them\n  --also         These kinds besides the usual ones\n  --all          Every change that no test noticed, and not only the first of each line\n  --list         Show the changes and run nothing\n  --deny-missed  Exit 1 if no test noticed some change\n\nKinds:\n",
+        "Usage: finch mutate [path] [--only <kinds>] [--also <kinds>] [--all] [--list] [--deny-missed] [--changed <branch>] [-p <pkg>] [--workspace] [--lib] [--test <name>] [--jobs <count>] [--release] [--target <name>] [--offline] [--manifest-path <path>] [-v|--verbose]\n\nChange the code of a package in small ways and tell which changes no test notices. Each entry names a line and what could stand there. Then a test is missing, or the change makes no difference to anybody. Tests and other packages never change. The path can name a package, a file or folder in its `src`, or a folder of sources without a manifest.\n\nWithout a change, all tests have to pass. If a change makes no difference, say so above the line, for example with `// finch-mutate: allow(border)`.\n  --only         Only these kinds, with commas between them\n  --also         These kinds besides the usual ones\n  --all          Every change that no test noticed, and not only the first of each line\n  --list         Show the changes and run nothing\n  --deny-missed  Exit 1 if no test noticed some change\n  --changed      Only lines that differ from this branch, committed or not\n\nKinds:\n",
     );
     for kind in Kind::all() {
         let asked = if kind.runs() {

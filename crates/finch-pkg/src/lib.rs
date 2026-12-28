@@ -377,6 +377,8 @@ pub fn execute_command(cmd: Command, cwd: &Path, color: ColorMode) -> Result<i32
             };
             let coverage = args.coverage.then(|| CoverageOptions {
                 cwd: cwd.to_path_buf(),
+                changed: args.changed,
+                deny_untested: args.deny_untested,
                 shares: args.verbose,
             });
             let opts = TestRunOptions {

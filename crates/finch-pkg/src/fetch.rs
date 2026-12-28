@@ -408,7 +408,7 @@ pub(crate) fn run(mut command: Command) -> Result<Vec<u8>, String> {
 
 fn cannot_start(error: io::Error) -> String {
     if error.kind() == io::ErrorKind::NotFound {
-        "cannot find the program `git`, which Finch uses to download packages".to_owned()
+        "cannot find the program `git`, which Finch uses to download packages and to compare branches".to_owned()
     } else {
         format!("cannot start `git`: {error}")
     }

@@ -18,7 +18,7 @@ use finchc::testing::changes::{ChangedProgram, Check, Fate, Progress, Unready, n
 
 use super::suites::{BuiltSuite, Suites};
 use super::text::{Paths, count};
-use super::{TestRunOptions, find_suites};
+use super::{TestRunOptions, changed_lines, find_suites};
 use crate::linker::fingerprint::{Extra, Mutants};
 use crate::linker::{BuildConfig, BuildError};
 use crate::manifest::MANIFEST_FILE_NAME;
@@ -137,11 +137,21 @@ fn suites_wanted(args: &MutateArgs) -> TestRunOptions {
     }
 }
 
-fn mutants(args: &MutateArgs, project: &Project) -> Mutants {
-    Mutants {
+fn mutants(args: &MutateArgs, project: &Project) -> Result<Mutants, BuildError> {
+    let lines = args.changed.as_deref().map(|branch| {
+        let packages = project.packages.iter();
+        packages
+            .map(|name| {
+                let folder = &project.ws.package(name)?.manifest_dir;
+                Ok((name.clone(), changed_lines::since(branch, folder)?))
+            })
+            .collect::<Result<_, BuildError>>()
+    });
+    Ok(Mutants {
         selection: Selection::of(args.kinds.iter().copied()),
         within: project.within.clone(),
-    }
+        lines: lines.transpose()?,
+    })
 }
 
 fn list(
@@ -149,7 +159,7 @@ fn list(
     project: &Project,
     config: &BuildConfig,
 ) -> Result<(Vec<Change>, Vec<Dropped>), BuildError> {
-    let mutants = mutants(args, project);
+    let mutants = mutants(args, project)?;
     let mut suites = Suites::new(&project.ws, config, &[], args.jobs)?;
     let mut changes = BTreeMap::new();
     let mut dropped = BTreeMap::new();
@@ -174,7 +184,7 @@ fn measure(
     config: &BuildConfig,
     check: Check,
 ) -> Result<Outcome, BuildError> {
-    let mutants = mutants(args, project);
+    let mutants = mutants(args, project)?;
     let suites = Suites::new(&project.ws, config, &[], args.jobs)?;
     let mut suites = suites.with(Extra::Mutants(&mutants));
     let folder = ScopedDir::create()?;

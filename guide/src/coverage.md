@@ -101,6 +101,36 @@ file for the file.
 
 There is no share to reach. Tests that only make a number larger help nobody.
 
+## In a review
+
+```sh
+finch test --coverage --changed main --deny-untested
+```
+
+`--changed` lists only places on lines that differ from a branch, a tag or a commit. With
+`--deny-untested` the command fails if there is an entry. Old code does not matter then, so
+a project can begin on any day.
+
+- The other side is the commit where the two branches parted. What others did
+  on `main` since then is not in the list.
+- Your side is what is on the disk, committed or not. A new file counts as a
+  whole, also before `git add`, unless `.gitignore` names it.
+- A file that you renamed or moved keeps its old lines.
+- A line that you only removed has no place.
+
+One entry stands for all that is inside it. So a function that no test calls is
+listed if one line in it differs.
+
+All tests run, since each can reach the new lines. [`finch mutate
+--changed`](mutation-tests.md#choose-what-to-change) follows the same rules.
+
+**Reject** a comparison that git cannot make. A folder without a repository, a
+repository without a commit, an unknown name and a branch without a common
+commit each have an error of their own, before the first test runs. In a job
+that clones with `--depth 1`, fetch the branch first and enough of its history.
+
+`--changed` and `--deny-untested` need `--coverage` and say so.
+
 ## What is counted
 
 - **Only what you wrote.** Methods that Finch derives have no places. A

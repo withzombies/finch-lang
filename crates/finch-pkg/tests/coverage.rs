@@ -1,51 +1,21 @@
 //! `finch test --coverage` as a person uses it.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::fmt::Write as _;
-use std::fs;
-use std::path::Path;
-use std::process::Command;
+mod support;
 
+use std::fmt::Write as _;
+use std::path::Path;
+
+use support::{Ran, package, write as write_files};
 use tempfile::TempDir;
 
-struct Ran {
-    code: Option<i32>,
-    out: String,
-    err: String,
-}
-
-impl Ran {
-    /// What comes after the results of the tests.
-    fn list(&self) -> &str {
-        let last = self.out.rfind("test result:");
-        let last = last.unwrap_or_else(|| panic!("{}{}", self.out, self.err));
-        self.out[last..].split_once("\n\n").unwrap().1
-    }
-}
-
 fn finch(dir: &Path, args: &[&str]) -> Ran {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_finch"));
-    let out = command.arg("test").args(args).current_dir(dir).output();
-    let out = out.expect("run finch");
-    Ran {
-        code: out.status.code(),
-        out: String::from_utf8(out.stdout).unwrap(),
-        err: String::from_utf8(out.stderr).unwrap(),
-    }
+    support::finch(dir, "test", args)
 }
 
-fn package(files: &[(&str, &str)]) -> TempDir {
-    let folder = TempDir::new().unwrap();
-    let manifest = (
-        "finch.toml",
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
-    );
-    for (path, text) in files.iter().chain([&manifest]) {
-        let path = folder.path().join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
-    folder
+/// What comes after the results of the tests.
+fn list(ran: &Ran) -> &str {
+    support::after_tests(ran)
 }
 
 /// One form of code that has places.
@@ -336,10 +306,10 @@ fn every_form_with_places_is_listed_until_a_test_reaches_them() {
             let ran = finch(app.path(), profile);
             assert_eq!(ran.code, Some(0), "{}{}", ran.out, ran.err);
             if with_rest {
-                let all = ran.list().strip_prefix("app: tests reach all of ");
-                assert!(all.is_some(), "{profile:?}\n{}", ran.list());
+                let all = list(&ran).strip_prefix("app: tests reach all of ");
+                assert!(all.is_some(), "{profile:?}\n{}", list(&ran));
             } else {
-                assert_eq!(squeezed(ran.list()), expected, "{profile:?}");
+                assert_eq!(squeezed(list(&ran)), expected, "{profile:?}");
             }
         }
     }
@@ -400,6 +370,18 @@ fn ports() -> TempDir {
 }
 
 #[test]
+fn tests_of_two_files_never_meet() {
+    let app = support::files_that_must_not_meet();
+    let ran = finch(app.path(), &["--coverage", "--jobs=8"]);
+    assert_eq!(ran.code, Some(0), "{}{}", ran.out, ran.err);
+    assert!(
+        list(&ran).starts_with("app: tests reach all of "),
+        "{}",
+        list(&ran)
+    );
+}
+
+#[test]
 fn a_list_names_all_code_of_the_package_that_no_test_reaches() {
     let app = ports();
     let ran = finch(app.path(), &["--coverage", "--jobs", "1"]);
@@ -413,20 +395,20 @@ src/more/half.finch
 
 app: 3 places that no test reaches, of 14, and 2 allowed
 ";
-    assert_eq!(ran.list(), all);
+    assert_eq!(list(&ran), all);
 
     let again = finch(app.path(), &["--coverage", "--jobs", "9"]);
-    assert_eq!(again.list(), all);
+    assert_eq!(list(&again), all);
     assert!(!again.err.contains("Compiling"), "{}", again.err);
 
     let shares = finch(app.path(), &["--coverage", "-v"]);
     for line in ["src/bin/tool.finch: 0 of 1\n", "src/lib.finch: 5 of 12\n"] {
-        assert!(shares.list().contains(line), "{}", shares.list());
+        assert!(list(&shares).contains(line), "{}", list(&shares));
     }
 
     // No other build changes.
     let plain = finch(app.path(), &[]);
-    assert_eq!(plain.list(), "");
+    assert_eq!(list(&plain), "");
 }
 
 #[test]
@@ -434,7 +416,7 @@ fn names_and_suites_choose_the_tests_and_what_is_listed() {
     let app = ports();
     let one = finch(app.path(), &["--coverage", "eighty"]);
     assert_eq!(
-        one.list(),
+        list(&one),
         "src/bin/tool.finch
   1  func main  no test calls it
 src/lib.finch
@@ -449,11 +431,11 @@ app: 5 places that no test reaches, of 14, and 2 allowed
     );
     // Somebody who names a part of the package asks about that part.
     let library = finch(app.path(), &["--coverage", "--lib"]);
-    assert!(!library.list().contains("tool"), "{}", library.list());
-    assert!(library.list().contains("`case _`"), "{}", library.list());
+    assert!(!list(&library).contains("tool"), "{}", list(&library));
+    assert!(list(&library).contains("`case _`"), "{}", list(&library));
     let test = finch(app.path(), &["--coverage", "--test", "ports"]);
-    assert!(!test.list().contains("`case _`"), "{}", test.list());
-    assert!(test.list().contains("`case 80`"), "{}", test.list());
+    assert!(!list(&test).contains("`case _`"), "{}", list(&test));
+    assert!(list(&test).contains("`case 80`"), "{}", list(&test));
 }
 
 #[test]
@@ -519,7 +501,7 @@ pub func two() -> Int { app.one(5) }
 func twoIsOne() { #expect(two() == 1) }
 ";
     let folder = TempDir::new().unwrap();
-    for (path, text) in [
+    let files = [
         (
             "finch.toml",
             "[workspace]\nmembers = [\"app\", \"other\"]\n",
@@ -535,11 +517,8 @@ func twoIsOne() { #expect(two() == 1) }
 [dependencies]\napp = { path = \"../app\" }\n",
         ),
         ("other/src/lib.finch", other),
-    ] {
-        let path = folder.path().join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
+    ];
+    write_files(folder.path(), &files);
     let ran = finch(folder.path(), &["--coverage", "--workspace"]);
     assert!(
         ran.out.ends_with(
@@ -569,5 +548,5 @@ func anySize(draw: testing.Draw) { #expect(size(draw.int(in: 0...99)) > 0) }
     let app = package(&[("src/lib.finch", code)]);
     let ran = finch(app.path(), &["--coverage"]);
     let all = "app: tests reach all of 3 places\n";
-    assert_eq!(ran.list(), all, "{}{}", ran.out, ran.err);
+    assert_eq!(list(&ran), all, "{}{}", ran.out, ran.err);
 }

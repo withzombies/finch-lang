@@ -3,6 +3,7 @@
 //! filter can never hide an error in a test that it leaves out. A suite that did
 //! not change since the last command is not compiled again.
 
+mod changed_lines;
 pub mod coverage;
 pub mod mutate;
 mod suites;
@@ -49,13 +50,15 @@ pub fn run_workspace_tests(
 ) -> Result<bool, BuildError> {
     let (total, packages) = run_suites(ws, selected_packages, options, config)?;
     print!("{}", total.repeated());
+    let mut is_ok = total.is_ok(options.run.deny_skips);
     if let Some(coverage) = &options.coverage {
         if total.failed() > 0 {
             println!();
         }
         print!("{}", coverage::list(&packages, coverage, total.failed()));
+        is_ok &= !coverage.deny_untested || coverage::is_complete(&packages);
     }
-    Ok(total.is_ok(options.run.deny_skips))
+    Ok(is_ok)
 }
 
 /// Run the suites and count for each place of the packages which tests come to
@@ -74,8 +77,16 @@ pub fn run_suites(
     }
     let mut total = Tally::default();
     let mut covered = Vec::new();
-    for (pkg, suites) in packages {
-        let mut package = PackageCoverage::new(pkg.name.clone());
+    let changed = options.coverage.as_ref();
+    let changed = changed.and_then(|coverage| coverage.changed.as_deref());
+    // A branch that does not exist is an error before the tests run.
+    let packages = packages.into_iter().map(|(pkg, suites)| {
+        let lines = changed.map(|branch| changed_lines::since(branch, &pkg.manifest_dir));
+        Ok((pkg, suites, lines.transpose()?))
+    });
+    let packages = packages.collect::<Result<Vec<_>, BuildError>>()?;
+    for (pkg, suites, lines) in packages {
+        let mut package = PackageCoverage::new(pkg.name.clone(), lines);
         for suite in builds.build(pkg, &suites)? {
             package.hold(&suite.about.places);
             total.append(run(&suite, &folder, &options.run, &mut package)?);

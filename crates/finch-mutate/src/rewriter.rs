@@ -5,7 +5,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use finch_diagnostics::{FileId, SourceMap, Span};
+use finch_diagnostics::lines::FileLines;
+use finch_diagnostics::{BytePos, FileId, SourceMap, Span};
 use finch_sema::hir::HirBlock;
 use finch_sema::module_loader::LoadedPackage;
 use finch_sema::rewrite::{RewriteBodies, Tools, Written};
@@ -119,6 +120,7 @@ impl RewriteBodies for Mutator {
         let nodes = WrittenNodes::of(written.syntax);
         let mut forms = Forms {
             path: &file.path,
+            lines: self.scope.lines.as_ref(),
             selection: &self.selection,
             wanted: &self.wanted,
             allowed: state.allowed.as_ref(),
@@ -142,6 +144,7 @@ fn change(
 /// Asks the catalog about a place and gives each form its number.
 pub(crate) struct Forms<'a> {
     path: &'a PathBuf,
+    lines: Option<&'a FileLines>,
     selection: &'a Selection,
     wanted: &'a Wanted,
     allowed: Option<&'a AllowMap<Kind>>,
@@ -166,6 +169,14 @@ impl Forms<'_> {
         show: impl Fn(Form) -> String,
     ) -> Vec<(u32, Form)> {
         let mut numbered = Vec::new();
+        let (first, last) = (
+            self.line(span.file, span.start),
+            self.line(span.file, span.end),
+        );
+        let is_elsewhere = |lines: &FileLines| !lines.has(self.path, first, last);
+        if self.lines.is_some_and(is_elsewhere) {
+            return numbered;
+        }
         for kind in self.selection.iter() {
             let is_allowed = |map: &AllowMap<Kind>| map.is_allowed(self.sources, span, kind);
             if self.allowed.is_some_and(is_allowed) {
@@ -188,7 +199,7 @@ impl Forms<'_> {
                     end: span.end.raw(),
                     kind,
                     form: index,
-                    line: self.line(span),
+                    line: first,
                 };
                 if !self.wanted.has(&change) {
                     continue;
@@ -200,9 +211,9 @@ impl Forms<'_> {
         numbered
     }
 
-    fn line(&self, span: Span) -> u32 {
-        let file = self.sources.get(span.file);
-        let line = file.map_or(0, |file| file.line_index(span.start) + 1);
+    fn line(&self, file: FileId, position: BytePos) -> u32 {
+        let file = self.sources.get(file);
+        let line = file.map_or(0, |file| file.line_index(position) + 1);
         u32::try_from(line).unwrap_or(u32::MAX)
     }
 }

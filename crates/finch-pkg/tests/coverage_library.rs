@@ -25,6 +25,7 @@ fn every_run_of_a_module_comes_to_the_same_places() {
         let options = CoverageOptions {
             cwd: library.clone(),
             shares: true,
+            ..CoverageOptions::default()
         };
         let list = options.clone();
         let options = TestRunOptions {

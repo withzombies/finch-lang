@@ -9,6 +9,7 @@ pub fn changes(source: &str, kinds: impl IntoIterator<Item = Kind>) -> Changed {
     let scope = Scope {
         package: input.package_name.clone(),
         within: None,
+        lines: None,
     };
     let kinds = Selection::of(kinds);
     let config = SemaConfig::default();

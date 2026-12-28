@@ -15,15 +15,19 @@ pub(super) fn text(
     for package in packages {
         let mut is_empty = true;
         for (path, file) in &package.files {
-            let entries = entries(file);
-            if entries.is_empty() && !shares {
+            let counts = package.counts(path, file);
+            let entries = entries(file, &package.states(path, file));
+            let is_named = shares && counts.contains(&true);
+            if entries.is_empty() && !is_named {
                 continue;
             }
             is_empty = false;
             out.push_str(&paths.show(path));
             if shares {
-                let reached = file.tests.iter().filter(|tests| **tests > 0).count();
-                let _ = write!(out, ": {reached} of {}", file.places.len());
+                let all = counts.iter().filter(|counts| **counts).count();
+                let reached = file.tests.iter().zip(&counts);
+                let reached = reached.filter(|(tests, counts)| **tests > 0 && **counts);
+                let _ = write!(out, ": {} of {all}", reached.count());
             }
             out.push('\n');
             out.push_str(&entries);
@@ -45,9 +49,9 @@ pub(super) fn text(
 }
 
 /// `  171-173  func isAsciiDigit   no test calls it`
-fn entries(file: &FileCoverage) -> String {
-    let places = file.places.iter().zip(file.states());
-    let untested = places.filter(|(_, state)| *state == State::Untested);
+fn entries(file: &FileCoverage, states: &[State]) -> String {
+    let places = file.places.iter().zip(states);
+    let untested = places.filter(|(_, state)| **state == State::Untested);
     let mut untested: Vec<_> = untested.map(|(place, _)| place).collect();
     untested.sort_by_key(|place| (place.first, place.last));
     let rows: Vec<_> = untested
@@ -73,15 +77,23 @@ fn entries(file: &FileCoverage) -> String {
 /// `uri: 5 places that no test reaches, of 214, and 2 allowed`
 fn total(package: &PackageCoverage) -> String {
     let name = &package.name;
-    let all: usize = package.files.values().map(|file| file.places.len()).sum();
-    let allowed = package.files.values().flat_map(FileCoverage::states);
-    let allowed = allowed.filter(|state| *state == State::Allowed).count();
-    let untested = package.untested();
+    let files = package.files.iter();
+    let all = files.flat_map(|(path, file)| package.counts(path, file));
+    let all = all.filter(|counts| *counts).count();
+    let allowed = package.number(State::Allowed);
+    let untested = package.number(State::Untested);
     let these = if untested == 1 { "place" } else { "places" };
+    let (lines, no_code) = match package.changed {
+        Some(_) => (" on changed lines", "no changed line has code"),
+        None => ("", "no code"),
+    };
     let mut out = match untested {
-        _ if all == 0 => format!("{name}: no code that a test could reach"),
-        0 if allowed == 0 => format!("{name}: tests reach all of {}", count(all, "place")),
-        _ => format!("{name}: {untested} {these} that no test reaches, of {all}"),
+        _ if all == 0 => format!("{name}: {no_code} that a test could reach"),
+        0 if allowed == 0 => {
+            let all = count(all, "place");
+            format!("{name}: tests reach all of {all}{lines}")
+        }
+        _ => format!("{name}: {untested} {these} that no test reaches, of {all}{lines}"),
     };
     if allowed > 0 {
         let _ = write!(out, ", and {allowed} allowed");

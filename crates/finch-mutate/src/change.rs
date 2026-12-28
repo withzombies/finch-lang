@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use finch_diagnostics::lines::FileLines;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::Kind;
@@ -69,4 +70,6 @@ pub struct Scope {
     pub package: String,
     /// Only this file, or the files in this folder.
     pub within: Option<PathBuf>,
+    /// Only code on these lines.
+    pub lines: Option<FileLines>,
 }

@@ -8,6 +8,7 @@ mod list;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use finch_diagnostics::lines::FileLines;
 use finch_diagnostics::{DiagnosticBag, SourceMap};
 use finch_sema::target_env_for;
 use finch_syntax::parse_with_target;
@@ -25,6 +26,9 @@ use crate::workspace::{PackageInfo, Workspace};
 pub struct CoverageOptions {
     /// Files are shown as somebody in this folder names them.
     pub cwd: PathBuf,
+    /// Only the lines that differ from this branch.
+    pub changed: Option<String>,
+    pub deny_untested: bool,
     /// Also show the share of each file.
     pub shares: bool,
 }
@@ -33,6 +37,8 @@ pub struct CoverageOptions {
 pub struct PackageCoverage {
     pub name: String,
     pub files: BTreeMap<PathBuf, FileCoverage>,
+    /// Only places on these lines count.
+    changed: Option<FileLines>,
 }
 
 /// The places of one file.
@@ -51,14 +57,30 @@ enum State {
     Allowed,
     /// Nothing comes to the place around it, which has an entry already.
     Inside,
+    /// No test comes here, and nobody asked about these lines.
+    Other,
 }
 
 impl PackageCoverage {
-    pub(super) fn new(name: String) -> Self {
+    pub(super) fn new(name: String, changed: Option<FileLines>) -> Self {
         Self {
             name,
             files: BTreeMap::new(),
+            changed,
         }
+    }
+
+    /// Whether each place of a file counts.
+    fn counts(&self, path: &Path, file: &FileCoverage) -> Vec<bool> {
+        let counts = |place: &Place| {
+            let Some(changed) = &self.changed else {
+                return true;
+            };
+            let own = place.lines.iter().map(|line| (*line, *line));
+            let mut lines = own.chain([place.decided]);
+            lines.any(|(first, last)| changed.has(path, first, last))
+        };
+        file.places.iter().map(counts).collect()
     }
 
     /// Know the places of `files`, also if no test comes to them. Several test
@@ -110,27 +132,44 @@ impl PackageCoverage {
         Ok(())
     }
 
-    /// How many entries the list has.
-    fn untested(&self) -> usize {
-        let states = self.files.values().flat_map(FileCoverage::states);
-        states.filter(|state| *state == State::Untested).count()
-    }
-}
-
-impl FileCoverage {
-    fn states(&self) -> Vec<State> {
-        let mut states: Vec<State> = Vec::with_capacity(self.places.len());
-        for (place, tests) in self.places.iter().zip(&self.tests) {
+    fn states(&self, path: &Path, file: &FileCoverage) -> Vec<State> {
+        let mut is_shown = self.counts(path, file);
+        // One entry stands for all that is inside. So it has to be there if only a
+        // line inside it is new.
+        for (at, place) in file.places.iter().enumerate().rev() {
+            if let Some(parent) = place.parent
+                && is_shown[at]
+                && file.tests[at] == 0
+            {
+                is_shown[parent as usize] = true;
+            }
+        }
+        let mut states: Vec<State> = Vec::with_capacity(file.places.len());
+        for ((place, tests), is_shown) in file.places.iter().zip(&file.tests).zip(is_shown) {
             let around = place.parent.map(|parent| states[parent as usize]);
             states.push(match around {
                 _ if *tests > 0 => State::Reached,
-                Some(State::Untested | State::Allowed | State::Inside) => State::Inside,
+                Some(State::Reached) | None if !is_shown => State::Other,
                 Some(State::Reached) | None if place.is_allowed => State::Allowed,
                 Some(State::Reached) | None => State::Untested,
+                Some(_) => State::Inside,
             });
         }
         states
     }
+
+    /// How many places have this state.
+    fn number(&self, state: State) -> usize {
+        let files = self.files.iter();
+        let states = files.flat_map(|(path, file)| self.states(path, file));
+        states.filter(|other| *other == state).count()
+    }
+}
+
+/// Whether a test comes to every place that counts.
+pub(super) fn is_complete(packages: &[PackageCoverage]) -> bool {
+    let mut packages = packages.iter();
+    packages.all(|package| package.number(State::Untested) == 0)
 }
 
 /// The list of all packages. `failed` tests may have stopped before they came to

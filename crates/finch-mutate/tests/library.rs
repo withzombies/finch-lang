@@ -32,6 +32,7 @@ fn check(module: &Path) -> (usize, Vec<String>) {
     let scope = Scope {
         package: name.to_owned(),
         within: None,
+        lines: None,
     };
     let changed = check_changed(&input, config, ImportGraph::Tests, &scope, &selection);
     let diagnostics = &changed.sema.diagnostics;
