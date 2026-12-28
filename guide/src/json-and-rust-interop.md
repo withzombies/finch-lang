@@ -34,7 +34,7 @@ func main() {
 }
 ```
 
-Synthesized `Encode` and `Decode` also work directly on structs and enums containing nested `[T]` arrays (including nested arrays such as `[[Int]]`), `[String: V]` dictionaries, and `Float64` fields — and the same synthesized `Decode` works automatically with `sql.queryOneDecoded` and `sql.queryAllDecoded` (mapping `snake_case` columns and `0`/`1` booleans):
+Synthesized `Encode` and `Decode` also work directly on structs and enums containing nested `[T]` arrays (including nested arrays such as `[[Int]]`), `[String: V]` dictionaries, `Set<T>`, and `Float64` fields — and the same synthesized `Decode` works automatically with `sql.queryOneDecoded` and `sql.queryAllDecoded` (mapping `snake_case` columns and `0`/`1` booleans):
 
 ```finch
 import json

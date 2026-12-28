@@ -19,7 +19,7 @@ func main() {
 }
 ```
 
-Finch separates **format-independent serialization traits** (`Encode`, `Decode`, `Encoder`, `Decoder`, `RecordDecoder`) from **concrete format libraries** (`json`, or user-defined formats implementing `Encoder` and `Decoder`). Structs and enums opt into compiler synthesis with `: Encode, Decode, Debug`—without macros, annotations, or runtime reflection.
+Finch separates **format-independent serialization traits** (`Encode`, `Decode`, `Encoder`, `Decoder`, `RecordDecoder`, `ListDecoder`) from **concrete format libraries** (`json`, `toml`, or [a format of your own](#write-a-format)). Structs and enums opt into compiler synthesis with `: Encode, Decode, Debug`—without macros, annotations, or runtime reflection.
 
 > **Guide:** See [JSON codecs](../json-and-rust-interop.md) for practical strict JSON decoding and encoding walkthroughs.
 
@@ -67,7 +67,7 @@ pub trait Decode {
 }
 ```
 
-- **Standard conformances**: `Bool`, all integer types, `Float64`, `String`, `Optional<T>` (when `T` conforms), `[T]` (when `T` conforms), and `[String: V]` (when `V` conforms).
+- **Standard conformances**: `Bool`, all integer types, `Float64`, `String`, `Optional<T>` (when `T` conforms), `[T]` and `Set<T>` (when `T` conforms), and `[String: V]` (when `V` conforms). In `collections`, `OrderedDict<String, V>`, `OrderedSet<T>` and `Deque<T>`. A dictionary with other keys has no encoding.
 - **Generic decoding**: Because `decode(from:)` is a `static` trait method, invoke it via a named generic parameter (`T.decode(from: decoder)?`), never through `any Decode`.
 
 ### Ask a type for its fields
@@ -174,6 +174,9 @@ pub trait Encoder {
     func beginRecord(_ name: String) -> Result<Void, EncodeError>
     func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError>
     func endRecord() -> Result<Void, EncodeError>
+    func beginList(count: Int) -> Result<Void, EncodeError>
+    func item<T: Encode>(_ value: T) -> Result<Void, EncodeError>
+    func endList() -> Result<Void, EncodeError>
     func integer(_ value: Int) -> Result<Void, EncodeError>
     func string(_ value: String) -> Result<Void, EncodeError>    // default provided
     func boolean(_ value: Bool) -> Result<Void, EncodeError>     // default provided
@@ -182,7 +185,17 @@ pub trait Encoder {
 }
 ```
 
-An encoder must implement the record operations and `integer(_:)`.
+An array is a list: `beginList(count:)`, one `item(_:)` for each item, and
+`endList()`. A set is a list too. A dictionary is a record named `Dictionary`
+whose fields are its keys. So a format that has the methods above can carry
+every type that `json` can.
+
+A list tells its `count` first, because formats such as MessagePack and
+PostgreSQL arrays write it before the items. A format that does not need it
+ignores it. A record tells no count, since a handwritten `encode` may leave
+fields out. A format that needs one keeps the fields until `endRecord()`.
+
+An encoder must implement the record and list operations and `integer(_:)`.
 The defaults for `string(_:)`, `boolean(_:)`, `float(_:)` and `null()` return
 `.err(.failed(...))`. Override each operation your format supports.
 An unsupported field fails the enclosing record when the writer
@@ -197,17 +210,22 @@ impl Encoder for IncompleteWriter {
         value.encode(to: self)
     }
     func endRecord() -> Result<Void, EncodeError> { .ok(()) }
+    func beginList(count: Int) -> Result<Void, EncodeError> { .ok(()) }
+    func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> { value.encode(to: self) }
+    func endList() -> Result<Void, EncodeError> { .ok(()) }
 }
 ```
 
 **Reject** `IncompleteWriter` because `Encoder.integer(_:)` has no default.
 
-### `Decoder` and `RecordDecoder`
+### `Decoder`, `RecordDecoder` and `ListDecoder`
 
 ```finch
 pub trait Decoder {
     associatedtype Record: RecordDecoder
+    associatedtype List: ListDecoder
     func record(_ name: String) -> Result<Record, DecodeError>
+    func list() -> Result<List, DecodeError>
     func integer() -> Result<Int, DecodeError>
     func string() -> Result<String, DecodeError>
     func boolean() -> Result<Bool, DecodeError>                  // default provided
@@ -219,6 +237,10 @@ pub trait RecordDecoder {
     func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError>
     func required<T: Decode>(_ name: String) -> Result<T, DecodeError>  // default provided
     func keys() -> [String]
+}
+
+pub trait ListDecoder {
+    func next<T: Decode>() -> Result<T?, DecodeError>
 }
 ```
 
@@ -236,6 +258,96 @@ it. It has no default, because only the reader knows its source. List a name
 twice if it is there twice. A `CodecValue.record` is a dictionary, so its keys
 come in no fixed order. Listing a key does not read its field, so the check for
 unknown keys still reports it.
+
+`list()` opens a list at its first item, and `next()` decodes one item after
+the other until it returns `nil`. The reader tells no count. An array grows
+only with the items that are there, so a false count in the input reserves no
+memory, and a reader can stop at a limit with an error. For a list of optionals
+`.some(nil)` is an item and `nil` is the end.
+
+A decoder that has no lists returns `Result<Never, DecodeError>` from `list()`.
+`Never` has no values, so the method can only return an error. The same works
+for `record(_:)`.
+
+```finch
+struct OneNumber {
+    let number: Int
+}
+
+impl Decoder for OneNumber {
+    func integer() -> Result<Int, DecodeError> { .ok(self.number) }
+    func string() -> Result<String, DecodeError> { .err(.invalidValue("String")) }
+    func record(_ name: String) -> Result<Never, DecodeError> { .err(.invalidValue(name)) }
+    func list() -> Result<Never, DecodeError> { .err(.invalidValue("Array")) }
+    func optional<T: Decode>() -> Result<T?, DecodeError> {
+        T.decode(from: self).map { value in .some(value) }
+    }
+}
+
+func main() {
+    precondition(Int.decode(from: OneNumber(number: 7)) == .ok(7))
+    precondition(Array<Int>.decode(from: OneNumber(number: 7)) == .err(.invalidValue("Array")))
+}
+```
+
+#### Lists with items of different types
+
+The items of a list need not have one type. A handwritten codec can take them
+one by one. Ask for one more item than you need, because nothing else notices
+items that are left over:
+
+```finch
+import json
+
+struct Reading: Equatable {
+    let station: String
+    let degrees: Float64
+}
+
+impl Encode for Reading {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.beginList(count: 2)?
+        encoder.item(self.station)?
+        encoder.item(self.degrees)?
+        return encoder.endList()
+    }
+}
+
+impl Decode for Reading {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Reading, DecodeError> {
+        let list = decoder.list()?
+        let station: String? = list.next()?
+        let degrees: Float64? = list.next()?
+        let more: Int? = list.next()?
+        guard let station, let degrees, more.isNone else {
+            return .err(.invalidValue("a station and its degrees"))
+        }
+        return .ok(Reading(station: station, degrees: degrees))
+    }
+}
+
+func main() {
+    let readings = [Reading(station: "North", degrees: -3.5)]
+    precondition(json.encode(readings) == .ok(#"[["North",-3.5]]"#))
+    let read: Result<[Reading], JsonError> = json.decode(#"[["North",-3.5]]"#)
+    precondition(read == .ok(readings))
+    let wrong: Result<[Reading], JsonError> = json.decode(#"[["North","cold"]]"#)
+    precondition(wrong.err().map { e in f"{e}" } == .some("invalid JSON value at [0][1]: Float64"))
+}
+```
+
+**Reject** an item whose type has no codec. The error is at the value that you
+pass, and it names the type:
+
+```finch,compile_fail
+struct Secret { let text: String }
+
+func write<E: Encoder>(_ encoder: E, _ secret: Secret) {
+    let _ = encoder.item(secret)     // `Secret` does not conform to `Encode`
+}
+```
+
+#### Read a field that must be there
 
 ```finch
 import json
@@ -348,7 +460,8 @@ pub enum PathStep {
 ```
 
 Both forms of text show the path. `==` compares only the case and its
-payload. The other codecs have no paths yet.
+payload. A format of your own gets paths with [`codec.ErrorPaths`](#paths-in-errors).
+`toml` and `asn1` have none yet.
 
 ```finch
 import json
@@ -495,6 +608,7 @@ pub enum CodecValue {
     case integer(Int)
     case string(String)
     case record([String: CodecValue])
+    case list([CodecValue])
 }
 ```
 
@@ -509,9 +623,9 @@ pub enum CodecValue {
 
 Use `json.encode` for application JSON. The two writers in `codec`
 show how to implement the public `Encoder` trait in Finch. Tiny writes
-integers and records. The example JSON writer adds strings, booleans
-and null. Both return `EncodeError.failed` for an array, dictionary or
-`Float64` because the public trait has no operations for those values.
+integers, records and lists. The example JSON writer adds strings, booleans
+and null. Both return `EncodeError.failed` for a `Float64`, because they
+leave out that method.
 
 ```finch
 import codec
@@ -526,10 +640,325 @@ func main() {
     let point = Point(x: 1, y: 2)
     precondition(codec.encodeWithTinyWriter(point) == .ok("Point{x=1;y=2;}"))
     precondition(codec.encodeWithJsonWriter(point) == .ok(#"{"x":1,"y":2}"#))
-    precondition(codec.encodeWithJsonWriter([point]).isErr)
+    precondition(codec.encodeWithJsonWriter([point]) == .ok(#"[{"x":1,"y":2}]"#))
+    precondition(codec.encodeWithTinyWriter([point]) == .ok("[Point{x=1;y=2;};]"))
+    precondition(codec.encodeWithJsonWriter(0.5).isErr)
     precondition(json.encode([point]) == .ok(#"[{"x":1,"y":2}]"#))
 }
 ```
+
+---
+
+## Write a format
+
+A format is an `Encoder` and a `Decoder`. Every type with `Encode` and
+`Decode` can then use it, with its arrays, dictionaries, sets and optionals.
+This one is a part of [CBOR](https://www.rfc-editor.org/rfc/rfc8949), a binary
+format. A list begins with its count. A record has no count, and the byte
+`0xFF` ends it, so the writer never has to go back.
+
+The reader first takes the bytes apart and then lets the type ask for its
+values. Three things keep it safe from an input that somebody made to harm it:
+
+- **A count reserves no memory.** Each item takes at least one byte, so the
+  input ends long before a false count does.
+- **`maxDepth` limits lists and records inside each other.** Each level takes
+  stack.
+- **A repeated key is an error.**
+
+```finch
+import bytes
+import codec
+import collections
+
+func cborEncode<T: Encode>(_ value: T) -> Result<[UInt8], EncodeError> {
+    let writer = CborWriter()
+    value.encode(to: writer)?
+    return .ok(writer.out.toBytes())
+}
+
+func cborDecode<T: Decode>(_ input: [UInt8], maxDepth: Int = 100) -> Result<T, codec.DecodeFailure> {
+    let paths = codec.ErrorPaths()
+    return paths.located(CborParser(input: bytes.ByteReader.fromBytes(input)).whole(maxDepth).andThen { value in
+        T.decode(from: CborReader(value: value, paths: paths))
+    })
+}
+
+class CborWriter {
+    let out: bytes.ByteWriter = bytes.ByteWriter.empty()
+}
+
+impl CborWriter {
+    // The kind is in the first three bits. A small number follows in the same byte.
+    func head(_ kind: UInt8, _ number: Int) -> Result<Void, EncodeError> {
+        let start = kind << 5
+        if number < 24 {
+            self.out.writeU8(start | UInt8(number))
+        } else if number <= Int(UInt8.max) {
+            self.out.writeU8(start | 24)
+            self.out.writeU8(UInt8(number))
+        } else if number <= Int(UInt16.max) {
+            self.out.writeU8(start | 25)
+            self.out.writeU16BE(UInt16(number))
+        } else if number <= Int(UInt32.max) {
+            self.out.writeU8(start | 26)
+            self.out.writeU32BE(UInt32(number))
+        } else {
+            self.out.writeU8(start | 27)
+            self.out.writeU64BE(UInt64(number))
+        }
+        return .ok(())
+    }
+
+    func byte(_ byte: UInt8) -> Result<Void, EncodeError> {
+        self.out.writeU8(byte)
+        return .ok(())
+    }
+}
+
+impl Encoder for CborWriter {
+    // A record does not say how many fields it has, so an end mark follows them.
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> { self.byte(0xBF) }
+
+    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
+        self.string(name)?
+        return value.encode(to: self)
+    }
+
+    func endRecord() -> Result<Void, EncodeError> { self.byte(0xFF) }
+
+    func beginList(count: Int) -> Result<Void, EncodeError> { self.head(4, count) }
+    func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> { value.encode(to: self) }
+    func endList() -> Result<Void, EncodeError> { .ok(()) }
+
+    func integer(_ value: Int) -> Result<Void, EncodeError> {
+        if value < 0 { self.head(1, -1 - value) } else { self.head(0, value) }
+    }
+
+    func string(_ value: String) -> Result<Void, EncodeError> {
+        let text = value.utf8.toArray()
+        self.head(3, text.count)?
+        self.out.writeBytes(text)
+        return .ok(())
+    }
+
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> { self.byte(if value { 0xF5 } else { 0xF4 }) }
+    func null() -> Result<Void, EncodeError> { self.byte(0xF6) }
+
+    func float(_ value: Float64) -> Result<Void, EncodeError> {
+        self.out.writeU8(0xFB)
+        self.out.writeF64BE(value)
+        return .ok(())
+    }
+}
+
+enum CborValue {
+    case null
+    case boolean(Bool)
+    case integer(Int)
+    case float(Float64)
+    case text(String)
+    case list([CborValue])
+    case record(collections.OrderedDict<String, CborValue>)
+}
+
+class CborParser {
+    let input: bytes.ByteReader
+}
+
+impl CborParser {
+    func whole(_ maxDepth: Int) -> Result<CborValue, DecodeError> {
+        let value = self.value(maxDepth)?
+        return if self.input.isAtEnd() { .ok(value) } else { .err(.invalidValue("bytes after the value")) }
+    }
+
+    func value(_ depth: Int) -> Result<CborValue, DecodeError> {
+        let first = self.read(self.input.readU8())?
+        let kind = first >> 5
+        if kind == 7 { return self.simple(first) }
+        // 31 opens a list or a record that has an end mark instead of a count.
+        let count: Int? = if first & 31 == 31 && kind >= 4 { nil } else { .some(self.number(first & 31)?) }
+        return match (kind, count) {
+            case let (0, .some(number)) => .ok(.integer(number))
+            case let (1, .some(number)) => .ok(.integer(-1 - number))
+            case let (3, .some(count)) => self.text(count)
+            case (4, _) => self.list(count, depth)
+            case (5, _) => self.record(count, depth)
+            case _ => .err(.invalidValue(f"a CBOR value of kind {kind}"))
+        }
+    }
+
+    func read<T>(_ part: Result<T, bytes.PackError>) -> Result<T, DecodeError> {
+        part.mapError { _ in DecodeError.invalidValue("the input ends too early") }
+    }
+
+    func number(_ short: UInt8) -> Result<Int, DecodeError> {
+        let number: UInt64 = match short {
+            case 24 => UInt64(self.read(self.input.readU8())?)
+            case 25 => UInt64(self.read(self.input.readU16BE())?)
+            case 26 => UInt64(self.read(self.input.readU32BE())?)
+            case 27 => self.read(self.input.readU64BE())?
+            case _ => UInt64(short)
+        }
+        if short > 27 || number > UInt64(Int.max) { return .err(.invalidValue("Int")) }
+        return .ok(Int(number))
+    }
+
+    func simple(_ byte: UInt8) -> Result<CborValue, DecodeError> {
+        match byte {
+            case 0xF4 => .ok(.boolean(false))
+            case 0xF5 => .ok(.boolean(true))
+            case 0xF6 => .ok(.null)
+            case 0xFB => self.read(self.input.readF64BE()).map { number in CborValue.float(number) }
+            case _ => .err(.invalidValue(f"the CBOR byte {byte}"))
+        }
+    }
+
+    func text(_ count: Int) -> Result<CborValue, DecodeError> {
+        let read = self.read(self.input.readExact(count))?
+        guard let text = String.fromUtf8(read) else { return .err(.invalidValue("text that is not UTF-8")) }
+        return .ok(.text(text))
+    }
+
+    // Whether another part follows after `read` of them.
+    func hasMore(_ count: Int?, _ read: Int) -> Result<Bool, DecodeError> {
+        if let count { return .ok(read < count) }
+        let next = self.read(self.input.readU8())?
+        if next == 0xFF { return .ok(false) }
+        self.read(self.input.seek(self.input.position() - 1))?
+        return .ok(true)
+    }
+
+    // A false count takes no memory. Each item needs a byte, so the input ends first.
+    func list(_ count: Int?, _ depth: Int) -> Result<CborValue, DecodeError> {
+        if depth == 0 { return .err(.invalidValue("too many lists and records inside each other")) }
+        var items: [CborValue] = []
+        while self.hasMore(count, items.count)? { items = items.appending(self.value(depth - 1)?) }
+        return .ok(.list(items))
+    }
+
+    func record(_ count: Int?, _ depth: Int) -> Result<CborValue, DecodeError> {
+        if depth == 0 { return .err(.invalidValue("too many lists and records inside each other")) }
+        var fields = collections.OrderedDict<String, CborValue>()
+        while self.hasMore(count, fields.count)? {
+            guard case let .text(name) = self.value(0)? else { return .err(.invalidValue("a key that is no text")) }
+            if fields.containsKey(name) { return .err(.duplicateKey(name)) }
+            fields = fields.inserting(self.value(depth - 1)?, forKey: name)
+        }
+        return .ok(.record(fields))
+    }
+}
+
+struct CborReader {
+    let value: CborValue
+    let paths: codec.ErrorPaths
+}
+
+struct CborRecord {
+    let fields: collections.OrderedDict<String, CborValue>
+    let paths: codec.ErrorPaths
+}
+
+class CborList {
+    let items: [CborValue]
+    let paths: codec.ErrorPaths
+    var taken: Int = 0
+}
+
+impl Decoder for CborReader {
+    func record(_ name: String) -> Result<CborRecord, DecodeError> {
+        guard case let .record(fields) = self.value else { return .err(.invalidValue(name)) }
+        return .ok(CborRecord(fields: fields, paths: self.paths))
+    }
+
+    func list() -> Result<CborList, DecodeError> {
+        guard case let .list(items) = self.value else { return .err(.invalidValue("Array")) }
+        return .ok(CborList(items: items, paths: self.paths))
+    }
+
+    func integer() -> Result<Int, DecodeError> {
+        if case let .integer(number) = self.value { .ok(number) } else { .err(.invalidValue("Int")) }
+    }
+
+    func string() -> Result<String, DecodeError> {
+        if case let .text(text) = self.value { .ok(text) } else { .err(.invalidValue("String")) }
+    }
+
+    func boolean() -> Result<Bool, DecodeError> {
+        if case let .boolean(flag) = self.value { .ok(flag) } else { .err(.invalidValue("Bool")) }
+    }
+
+    func float() -> Result<Float64, DecodeError> {
+        if case let .float(number) = self.value { .ok(number) } else { .err(.invalidValue("Float64")) }
+    }
+
+    func optional<T: Decode>() -> Result<T?, DecodeError> {
+        if case .null = self.value { return .ok(nil) }
+        return T.decode(from: self).map { value in .some(value) }
+    }
+}
+
+// A field that the type does not know is ignored.
+impl RecordDecoder for CborRecord {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
+        guard let value = self.fields[name] else { return .ok(.missing) }
+        let read: Result<T, DecodeError> = T.decode(from: CborReader(value: value, paths: self.paths))
+        return self.paths.inside(.key(name), read).map { value in Field.present(value) }
+    }
+
+    func keys() -> [String] { self.fields.keys() }
+}
+
+impl ListDecoder for CborList {
+    func next<T: Decode>() -> Result<T?, DecodeError> {
+        guard let value = self.items.get(self.taken) else { return .ok(nil) }
+        let read: Result<T, DecodeError> = T.decode(from: CborReader(value: value, paths: self.paths))
+        let item = self.paths.inside(.position(self.taken), read)
+        self.taken += 1
+        return item.map { value in .some(value) }
+    }
+}
+
+struct Bird: Encode, Decode, Equatable {
+    let name: String
+    let eggs: [Int]
+    let rings: [String: Bool]
+    let colors: Set<String>
+    let note: String?
+}
+
+func main() {
+    let bird = Bird(name: "wren", eggs: [2, 300], rings: ["left": true], colors: #{"brown"}, note: nil)
+    let written = cborEncode(bird).unwrapOr([])
+    let read: Result<Bird, codec.DecodeFailure> = cborDecode(written)
+    precondition(read == .ok(bird))
+
+    // `[{_ "b": "c"}]` in the notation of the specification. `_` stands for the end mark.
+    precondition(cborEncode([["b": "c"]]) == .ok([0x81, 0xBF, 0x61, 0x62, 0x61, 0x63, 0xFF]))
+
+    // `{"birds": [1, "x"]}`, with a count for the record. The reader takes both forms.
+    let wrong: Result<[String: [Int]], codec.DecodeFailure> = cborDecode(
+        [0xA1, 0x65, 0x62, 0x69, 0x72, 0x64, 0x73, 0x82, 0x01, 0x61, 0x78])
+    precondition(wrong.err().map { e in f"{e}" } == .some("invalid value at birds[1]: Int"))
+}
+```
+
+### Paths in errors
+
+`codec.ErrorPaths` gives a format the same paths as `json` has. Make one for
+each input. Pass the result of every item and field through `inside` with its
+step, and the result of the whole through `located`:
+
+| Declaration | Meaning |
+| :--- | :--- |
+| `ErrorPaths()` | Collects the path of the value that failed. |
+| `inside<T>(_ step: json.PathStep, _ read: Result<T, DecodeError>) -> Result<T, DecodeError>` | An error now has `step` in front of its path. A success passes unchanged. |
+| `located<T>(_ read: Result<T, DecodeError>) -> Result<T, DecodeFailure>` | Gives an error its path. |
+| `DecodeFailure` | Has the `reason: DecodeError` and the `path: json.Path`. Its text names both and never the value. |
+
+The path belongs to the error that comes out. A type can try one form, drop
+the error and try another, and the path of the first does not stay behind.
+An error that leaves the format without `located` has no path.
 
 ---
 
@@ -591,8 +1020,10 @@ func main() {
 
 When the keys are known, decode into a Finch record. The field default
 applies when the document omits `secure`. An unknown key produces a
-`toml.CodecError`, and so do more than 1,000 records inside each other. Pass
-`maxDepth` to allow another number.
+`toml.CodecError`, and so do more than 1,000 records and lists inside each
+other. Pass `maxDepth` to allow another number. A list of records becomes an
+array of tables, such as `[[nests]]`. TOML has no null: a field that is `nil`
+is left out, and a list with a `nil` in it is an error.
 
 ```finch
 import toml

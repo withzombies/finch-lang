@@ -62,7 +62,7 @@ walk through complete tasks and explain how to choose between modules.
 ## Data formats and memory
 
 - [`json`](json.md) — Encode and decode typed values as JSON.
-- [`codec`](codec.md) — Work with record readers, validation and partial updates.
+- [`codec`](codec.md) — Work with record readers, errors of your own formats, validation and partial updates.
 - [`toml`](toml.md) — Read and write structured TOML documents.
 - [`encoding`](encoding.md) — Convert hex, Base64, percent escapes and CSV records.
 - [`asn1`](asn1.md) — Read and write ASN.1 values using DER.
