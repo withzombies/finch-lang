@@ -70,6 +70,7 @@ fn interpreted(source: &str, expected: &str, borrow: Borrow) -> Counts {
         optimize: true,
         borrow,
         test_mode: false,
+        count_rounds: false,
     };
     let mir = lower_typed_package(&sema.package, &mode).expect("valid MIR");
     let result = finch_interp::run(mir.as_module(), &finch_interp::Options::default());

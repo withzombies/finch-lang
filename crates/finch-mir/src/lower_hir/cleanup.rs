@@ -199,6 +199,10 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
     /// Consume the status from the poll itself so a cancelled task runs its
     /// lexical cleanups even when no callback suspends. Drop cannot suspend.
     pub(super) fn poll_loop_back_edge(&mut self, header: BlockId, span: Span) {
+        if self.ctx.options.count_rounds {
+            let count = MirCallee::runtime(symbols::RT_CHANGE_ROUND);
+            self.b.call_next(count, Vec::new(), None, span);
+        }
         let cancel = self
             .b
             .func()

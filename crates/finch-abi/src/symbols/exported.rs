@@ -40,6 +40,9 @@ runtime_symbols! {
     RT_CANCELLATION_CANCEL(Object) = "rt_cancellation_cancel";
     RT_CANCELLATION_IS_CANCELLED(Object) -> Bool = "rt_cancellation_is_cancelled";
     RT_CANCELLATION_NEW() -> Object = "rt_cancellation_new";
+    RT_CHANGE_IS_ON(I64) -> Bool = "rt_change_is_on";
+    RT_CHANGE_NOTE(I64, I64) = "rt_change_note";
+    RT_CHANGE_ROUND() = "rt_change_round";
     RT_CLAIM_FINISH(Ptr, I8) = "rt_claim_finish";
     RT_CODEC_DEC_BOOLEAN(Ptr, Slot(&Bool), Slot(&Buffer)) -> I32 = "rt_codec_dec_boolean", fails(Tag);
     RT_CODEC_DEC_CHECK_UNKNOWN(Ptr, Slot(&Buffer)) -> I32 = "rt_codec_dec_check_unknown", fails(UnknownKey);

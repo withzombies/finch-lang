@@ -23,7 +23,7 @@ use crate::scope::claim::Compiled;
 use crate::scope::origins;
 use crate::scope::scope::Scope;
 use crate::sync::bridge::{Clock as _, Interruption, RuntimeClock, TimerHandle};
-use crate::{test_draws, test_log};
+use crate::{test_changes, test_draws, test_log};
 
 struct Case {
     /// Unlike an index, no two cases of a process share it. Zero means none.
@@ -152,6 +152,7 @@ fn schedule(number: u64, limit: Limit) -> Option<TimerHandle> {
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_test_case_begin(limit_ms: i64, tries: i64) {
     let [limit_ms, tries] = [limit_ms, tries].map(|number| u64::try_from(number).unwrap_or(0));
+    test_changes::begin_case();
     let (limit, is_reported) = if tries > 0 {
         test_draws::begin_try(tries, limit_ms)
     } else {
@@ -215,6 +216,7 @@ pub extern "C" fn rt_test_case_end(completed: bool) -> i64 {
     if let Some(timer) = case.as_mut().and_then(|case| case.timer.take()) {
         RuntimeClock.cancel_timer(timer);
     }
+    test_changes::end_case();
     let verdict = match &case {
         _ if outer.is_some() => Verdict::Interrupted,
         Some(case) if case.failed => Verdict::Failed,

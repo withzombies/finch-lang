@@ -41,10 +41,16 @@ pub enum RecordKind {
     /// first, as eight little-endian bytes: this text takes the place of all
     /// earlier ones but the first `count`.
     Drawn = 9,
+    /// What the test met at a change that is not in use, as
+    /// [`crate::changes::change_record`] writes it.
+    Change = 10,
+    /// What the process has [`crate::changes::Used`] so far. Only the last one
+    /// counts.
+    Used = 11,
 }
 
 impl RecordKind {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 11] = [
         Self::Started,
         Self::Failed,
         Self::Skipped,
@@ -54,6 +60,8 @@ impl RecordKind {
         Self::LeftOut,
         Self::Choice,
         Self::Drawn,
+        Self::Change,
+        Self::Used,
     ];
 }
 
@@ -109,7 +117,7 @@ fn records_read_back_and_damage_is_noticed() {
         split_record(rest),
         Some((RecordKind::Skipped, empty, empty))
     );
-    for damaged in [&log[..4], &log[..7], &[10, 0, 0, 0, 0], empty] {
+    for damaged in [&log[..4], &log[..7], &[12, 0, 0, 0, 0], empty] {
         assert_eq!(split_record(damaged), None);
     }
 }

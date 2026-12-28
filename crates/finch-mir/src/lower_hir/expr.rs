@@ -66,6 +66,7 @@ impl<'a, 'pkg> FnLowerer<'a, 'pkg> {
 
             // Only a condition asks. No is always right.
             HirExprKind::IsQuiet(_) => Operand::const_bool(false),
+            HirExprKind::Change { number, step } => self.lower_change(*number, *step, span),
             HirExprKind::NilLit => self.lower_nil(&expr.ty, span),
 
             HirExprKind::StringLit(s) => Operand::const_str(s.clone()),

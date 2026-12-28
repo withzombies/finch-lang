@@ -54,6 +54,7 @@ func main() {
             debug_assertions: !optimize,
             borrow: finch_mir::Borrow::Off,
             test_mode: false,
+            count_rounds: false,
         };
         let module = lower_typed_package(&checked.package, &options)
             .expect("valid cleanup lowering")

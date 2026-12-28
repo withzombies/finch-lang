@@ -56,6 +56,9 @@ exported_functions! {
     "rt_cancellation_cancel", 1, finch_rt::scope::cancellation::rt_cancellation_cancel;
     "rt_cancellation_is_cancelled", 1, finch_rt::scope::cancellation::rt_cancellation_is_cancelled;
     "rt_cancellation_new", 0, finch_rt::scope::cancellation::rt_cancellation_new;
+    "rt_change_is_on", 1, finch_rt::test_changes::rt_change_is_on;
+    "rt_change_note", 2, finch_rt::test_changes::rt_change_note;
+    "rt_change_round", 0, finch_rt::test_changes::rt_change_round;
     "rt_claim_finish", 2, finch_rt::scope::rt_claim_finish;
     "rt_codec_abandon", 1, finch_rt::batteries::codec_stream::rt_codec_abandon;
     "rt_codec_dec_boolean", 3, finch_rt::codec::rt_codec_dec_boolean;

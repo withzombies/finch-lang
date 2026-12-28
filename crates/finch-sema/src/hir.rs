@@ -1742,6 +1742,20 @@ impl Default for CallNames {
 pub type HirStringPart = finch_syntax::ast::Interpolation<Box<HirExpr>>;
 pub type HirFormatField = finch_syntax::ast::FormatField<Box<HirExpr>>;
 
+/// What a program that holds changes of itself asks or tells about one of them.
+/// One process uses one change at most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChangeStep {
+    /// `Bool`: whether this process uses the change. It also notes that a test
+    /// came here.
+    IsOn,
+    /// `Void`: with the change, other code would run here. A test can notice
+    /// that even if the values are the same.
+    RunsOther,
+    /// `Void`: with the change, the value here would be another one.
+    HasOtherValue,
+}
+
 /// Expression kinds in HIR.
 #[derive(Debug, Clone)]
 pub enum HirExprKind {
@@ -1755,6 +1769,12 @@ pub enum HirExprKind {
     /// written by the compiler. In `self.pages[k] = change(self.pages[k])` the
     /// function can change `self.pages`. The finished module tells if it does.
     IsQuiet(Span),
+    /// A question about one change of the program, only written by a
+    /// [`crate::rewrite::RewriteBodies`].
+    Change {
+        number: u32,
+        step: ChangeStep,
+    },
     NilLit,
     StringLit(String),
     /// A list or dictionary that the program makes once, see [`HirExpr::from_const`].

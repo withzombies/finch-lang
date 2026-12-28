@@ -265,10 +265,7 @@ impl Expander<'_, '_> {
         let mut quiet = block(quiet);
         // Each closure of the program is there twice now.
         visit_block(&mut quiet, &mut |expr: &mut HirExpr| {
-            if let HirExprKind::Closure { id, .. } = &mut expr.kind {
-                *id = ClosureId::new(self.0.next_closure);
-                self.0.next_closure += 1;
-            }
+            self.0.separate_closure(expr);
             true
         });
         let asks = HirExpr {
@@ -444,9 +441,7 @@ impl Expander<'_, '_> {
     }
 
     fn temporary(&mut self, name: &str, ty: Ty, span: Span) -> LocalId {
-        let id = self.0.add_local(name, ty, span);
-        self.0.locals[id.index()].is_temporary = true;
-        id
+        self.0.add_temporary(name, ty, span)
     }
 
     /// Evaluate a value now and use the result by name.

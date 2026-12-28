@@ -82,6 +82,7 @@ impl Product {
             optimize: release,
             borrow: Borrow::All,
             test_mode: self == Self::Tests,
+            count_rounds: false,
         }
     }
 

@@ -15,7 +15,7 @@ finch-exports.workspace = true
 finch-text.workspace = true
 libc.workspace = true
 rustix = { workspace = true, features = ["net", "process"] }
-nix = { workspace = true, features = ["signal", "poll", "event", "inotify"] }
+nix = { workspace = true, features = ["signal", "poll", "event", "inotify", "resource"] }
 socket2 = { workspace = true, features = ["all"] }
 unicode-segmentation.workspace = true
 unicode-width.workspace = true

@@ -332,6 +332,7 @@ impl<'a> Paths<'a> {
             | HirExprKind::FloatLit(_)
             | HirExprKind::BoolLit(_)
             | HirExprKind::IsQuiet(_)
+            | HirExprKind::Change { .. }
             | HirExprKind::NilLit
             | HirExprKind::StringLit(_)
             | HirExprKind::Constant(_)

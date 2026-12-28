@@ -528,6 +528,10 @@ fn hash_expr(expr: &HirExpr, scopes: &[&[HirLocal]], h: &mut Fnv1aHasher) {
             b.hash(h);
         }
         HirExprKind::IsQuiet(_) => 32u8.hash(h),
+        HirExprKind::Change { number, step } => {
+            33u8.hash(h);
+            (number, step).hash(h);
+        }
         HirExprKind::NilLit => 3u8.hash(h),
         HirExprKind::Constant(value) => {
             31u8.hash(h);

@@ -10,6 +10,7 @@ mod branches;
 mod builtin_traits;
 pub(crate) mod builtins;
 mod calls;
+mod changes;
 mod check_parts;
 mod checks;
 mod cleanup;
@@ -86,6 +87,9 @@ pub struct LowerOptions {
     pub borrow: Borrow,
     /// Generate `@Test` harness entry point instead of user `main()`.
     pub test_mode: bool,
+    /// Count the rounds of all loops, for a program that holds changes of
+    /// itself: one of them can turn a loop into one without an end.
+    pub count_rounds: bool,
 }
 
 impl Default for LowerOptions {
@@ -95,6 +99,7 @@ impl Default for LowerOptions {
             optimize: true,
             borrow: Borrow::All,
             test_mode: false,
+            count_rounds: false,
         }
     }
 }

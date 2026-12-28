@@ -134,6 +134,8 @@ pub struct SemaContext {
     pub exit_summaries: HashMap<DefId, ExitEffectSummary>,
     /// Scaling and synthesis metrics.
     pub metrics: SemaMetrics,
+    /// Changes each body once its types are known.
+    pub(crate) rewriter: Option<crate::rewrite::Rewriter>,
 }
 
 /// Outer type constructor used to index trait conformances in `O(1)`.

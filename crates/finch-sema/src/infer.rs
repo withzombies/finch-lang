@@ -60,6 +60,7 @@ mod or_patterns;
 mod patterns;
 pub(crate) mod properties;
 mod results;
+mod rewriting;
 mod signatures;
 mod static_calls;
 mod static_constants;
@@ -348,6 +349,7 @@ fn check_callable(
         {
             checker.check_body_fits(&sig.ret_ty, &checked);
         }
+        checker.rewrite(&sig, blk, &mut checked);
         checker.expand_subscripts(|expand| {
             written = Some(checked.clone());
             visit_block(&mut checked, expand);
@@ -507,6 +509,13 @@ impl<'a> FnChecker<'a> {
             first_stores: Vec::new(),
             span,
         });
+        id
+    }
+
+    /// Add a local that no source declares.
+    fn add_temporary(&mut self, name: &str, ty: Ty, span: Span) -> LocalId {
+        let id = self.add_local(name, ty, span);
+        self.locals[id.index()].is_temporary = true;
         id
     }
 

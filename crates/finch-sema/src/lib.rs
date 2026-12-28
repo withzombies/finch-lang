@@ -33,6 +33,7 @@ pub mod presentation;
 mod process_text;
 pub mod ranges;
 mod resolve;
+pub mod rewrite;
 mod self_builds;
 #[cfg(test)]
 mod toolchain_names;
@@ -237,24 +238,37 @@ pub fn analyze_loaded_package(
     loaded: &module_loader::LoadedPackage,
     bag: &mut DiagnosticBag,
 ) -> PackageAnalysis {
+    analyze_changed(loaded, None, bag)
+}
+
+fn analyze_changed(
+    loaded: &module_loader::LoadedPackage,
+    rewriter: Option<rewrite::Rewriter>,
+    bag: &mut DiagnosticBag,
+) -> PackageAnalysis {
     // The largest recursive frames belong to expression inference. In
     // debug builds each call can occupy tens of KiB. The parser bounds
     // the tree, but a permitted chain can still exceed a host thread's
     // stack, especially in an editor or test worker.
-    let inline_limit = if cfg!(debug_assertions) { 20 } else { 128 };
+    // A changed body is deeper than its source.
+    let inline_limit = match rewriter {
+        Some(_) => 0,
+        None if cfg!(debug_assertions) => 20,
+        None => 128,
+    };
     let deep = loaded
         .modules
         .values()
         .flat_map(|m| &m.files)
         .find(|file| file.tree_height > inline_limit);
     let Some(file) = deep else {
-        return analyze(loaded, bag);
+        return analyze(loaded, rewriter, bag);
     };
     let result = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("finch-sema".into())
             .stack_size(32 * 1024 * 1024)
-            .spawn_scoped(scope, || analyze(loaded, bag))
+            .spawn_scoped(scope, || analyze(loaded, rewriter, bag))
             .map(|worker| worker.join())
     });
     match result {
@@ -273,8 +287,13 @@ pub fn analyze_loaded_package(
     }
 }
 
-fn analyze(loaded: &module_loader::LoadedPackage, bag: &mut DiagnosticBag) -> PackageAnalysis {
+fn analyze(
+    loaded: &module_loader::LoadedPackage,
+    rewriter: Option<rewrite::Rewriter>,
+    bag: &mut DiagnosticBag,
+) -> PackageAnalysis {
     let mut ctx = collect::SemaContext::new(loaded);
+    ctx.rewriter = rewriter;
     let bodies = collect::collect_package(&mut ctx, loaded, bag);
     value_layout::check(&ctx, bag);
 

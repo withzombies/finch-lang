@@ -68,6 +68,7 @@ impl SemaContext {
             ownership_summaries: HashMap::new(),
             exit_summaries: HashMap::new(),
             metrics: SemaMetrics::default(),
+            rewriter: None,
         };
 
         ctx.seed_prelude_and_stdlib();

@@ -2,6 +2,7 @@
 
 use std::process::ExitStatus;
 
+use finch_abi::changes::{ChangeNote, Used, read_change_record, read_used_record};
 use finch_abi::draws::Choice;
 use finch_abi::test_case::{RecordKind, split_record};
 
@@ -30,6 +31,14 @@ pub(super) struct Tried {
     pub choices: Vec<Choice>,
     /// The same for the report.
     pub drawn: Vec<String>,
+    pub met: Met,
+}
+
+/// What a test met of the changes in its program while none was in use.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Met {
+    pub changes: Vec<(u32, ChangeNote)>,
+    pub used: Used,
 }
 
 impl Tried {
@@ -160,6 +169,8 @@ impl Records {
                 }
                 RecordKind::Choice => tried.choices.push(Choice::read(text)?),
                 RecordKind::Drawn => tried.show(text)?,
+                RecordKind::Change => tried.met.changes.push(read_change_record(text)?),
+                RecordKind::Used => tried.met.used = read_used_record(text)?,
             }
         }
         Some(records)

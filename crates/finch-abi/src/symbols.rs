@@ -151,6 +151,8 @@ pub const TEST_CASE_INDEX_ENV: &str = "FINCH_INTERNAL_TEST_CASE_INDEX";
 /// The file with the [`crate::draws::Plan`] of a test that draws values. Without
 /// it the program makes all tries with the usual seed.
 pub const TEST_DRAWS_ENV: &str = "FINCH_INTERNAL_TEST_DRAWS";
+/// What a program with changes does about them, as a [`crate::changes::ChangeRun`].
+pub const TEST_CHANGE_ENV: &str = "FINCH_INTERNAL_TEST_CHANGE";
 
 /// The declaration of a runtime function or inline pseudo-operation.
 pub fn lookup_runtime_symbol(name: &str) -> Option<&'static RuntimeSymbol> {

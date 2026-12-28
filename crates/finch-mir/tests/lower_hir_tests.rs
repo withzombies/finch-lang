@@ -2263,6 +2263,7 @@ func main() {{
                     borrow: finch_mir::Borrow::Off,
                     debug_assertions: !optimize,
                     test_mode: false,
+                    count_rounds: false,
                 },
             );
             let main = &module.functions[module.entry_fn.unwrap().index()];
