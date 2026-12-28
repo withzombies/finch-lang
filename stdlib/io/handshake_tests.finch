@@ -62,9 +62,19 @@ func aLoginOrNameThatDoesNotFitIsRefused() {
             #expect(isOther(result, "socks5: credentials longer than 255 bytes") && sent == [5, 2, 0, 2])
         }
     }
+    #expect(socks5ConnectRequest(host: "a", port: 65535) == .ok([5, 1, 0, 3, 1, 97, 255, 255]))
     for port in [0, 65536, -1] {
         #expect(socks5ConnectRequest(host: "127.0.0.1", port: port).isErr && socks5ConnectRequest(host: "db", port: port).isErr)
     }
+}
+
+/// RFC 1929. Both the name and the password must be right.
+@Test(arguments: [("ab", "cd", true), ("ab", "ce", false), ("ac", "cd", false), ("", "cd", false), ("ab", "", false), ("abc", "d", false)])
+func aSocksProxyChecksTheWholeLogin(_ user: String, _ password: String, _ isRight: Bool) {
+    let login = [UInt8(5), 1, 2, 1, UInt8(user.count)] + user.utf8.toArray() + [UInt8(password.count)] + password.utf8.toArray()
+    let (result, sent) = answered(login + [5, 1, 0, 3, 1, 97, 255, 255]) { t in socks5Accept(t, username: .some("ab"), password: .some("cd")) }
+    #expect(if isRight { result == .ok("a:65535") } else { isOther(result, "socks5: bad credentials") })
+    #expect(sent == [5, 2, 1, if isRight { 0 } else { 1 }])
 }
 
 /// The second list is what the proxy answers before it gives up.
@@ -139,7 +149,7 @@ func aLoginForAnHttpProxyIsOneLine(_ login: String) {
 }
 
 @Test(arguments: [
-    ("CONNECT db:1 HTTP/1.1\r\n\r\n", .some(("db:1", nil))), ("CONNECT db:1 HTTP/1.1\r\nno colon\r\nPROXY-Authorization:  Basic a:b \r\n\r\n", .some(("db:1", .some("Basic a:b")))),
+    ("CONNECT db:1 HTTP/1.1\r\n\r\n", .some(("db:1", nil))), ("CONNECT db:1 HTTP/1.1\r\nno colon\r\nPROXY-Authorization:  Basic a:b \r\nHost: db\r\n\r\n", .some(("db:1", .some("Basic a:b")))),
     ("GET / HTTP/1.1\r\n\r\n", nil), ("CONNECT db:1\r\n\r\n", nil), ("CONNECT  db:1 HTTP/1.1\r\n\r\n", nil), ("connect db:1 HTTP/1.1\r\n\r\n", nil),
     ("CONNECT db:1 HTTP/1.1\r\nHost: db:1\r\n", nil),
 ])

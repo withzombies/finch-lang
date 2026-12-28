@@ -221,6 +221,7 @@ func aPoolHasAtLeastOneConnectionAndKnowsItsLimits() {
         return .ok(1)
     }
     #expect(inside.isOk && pool.refusal().isNone)
+    #expect(idOf(pool.replacingAfter(time.Duration.hours(1))) == .ok(1) && pool.evictedCount() == 0)
 }
 
 @Test
