@@ -50,6 +50,19 @@ func aSessionNeedsAValidConfiguration() {
     #expect(setupError(SelfSignedIdentity.generate(["é"])).hasPrefix("self-signed cert generation failed: "))
 }
 
+/// One byte holds the length of a name. Before this check, a longer one garbled the greeting.
+// https://www.rfc-editor.org/rfc/rfc7301#section-3.1
+@Test
+func aProtocolNameFitsIntoOneByte() {
+    let id = #require(SelfSignedIdentity.generate(["localhost"]))
+    for (name, message) in [("a".repeating(255), "none"), ("", "an ALPN protocol has 1 to 255 bytes"), ("a".repeating(256), "an ALPN protocol has 1 to 255 bytes"), ("é".repeating(128), "an ALPN protocol has 1 to 255 bytes")] {
+        #expect(setupError(TlsSession.client(serverName: "localhost", config: TlsClientConfig.defaultWebpki().withAlpn(["h2", name]))) == message)
+        #expect(setupError(TlsSession.server(config: TlsServerConfig.fromIdentity(id).withAlpn([name, "h2"]))) == message)
+    }
+    let long = "a".repeating(255)
+    #expect(tlsTestInMemoryAlpn(clientAlpn: [long], serverAlpn: [long]) == .ok((.some(long), .some(long))))
+}
+
 /// Whatever comes after the end is ignored, also if one read brings all of it.
 // https://www.rfc-editor.org/rfc/rfc8446#section-6.1
 @Test

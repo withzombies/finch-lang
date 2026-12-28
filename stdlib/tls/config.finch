@@ -56,7 +56,8 @@ impl TlsClientConfig {
         self.copy(useWebpkiRoots: false)
     }
 
-    /// Returns a copy offering `protocols` for ALPN negotiation.
+    /// Returns a copy offering `protocols` for ALPN negotiation. Each has 1 to 255 bytes,
+    /// or no session starts with it.
     pub func withAlpn(_ protocols: [String]) -> TlsClientConfig {
         self.copy(alpnProtocols: protocols)
     }
@@ -116,7 +117,8 @@ impl TlsServerConfig {
         TlsServerConfig.fromPem(certPem: identity.certPem, keyPem: identity.keyPem)
     }
 
-    /// Returns a copy supporting `protocols` for ALPN negotiation.
+    /// Returns a copy supporting `protocols` for ALPN negotiation. Each has 1 to 255 bytes,
+    /// or no session starts with it.
     pub func withAlpn(_ protocols: [String]) -> TlsServerConfig {
         self.copy(alpnProtocols: protocols)
     }

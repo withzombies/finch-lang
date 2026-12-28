@@ -45,6 +45,7 @@ impl TlsSession {
         if serverName.isEmpty {
             return .err(.invalidConfig("serverName must not be empty"))
         }
+        tlsCheckAlpn(config.alpnProtocols)?
         let wire = rt_tls_client_new(serverName, config.encodeWire())
         let payload = tlsCheckSetup(wire)?
         let (sessionId, helloStart) = tlsReadI64BE(payload, 0)?
@@ -57,6 +58,7 @@ impl TlsSession {
         if config.certPem.isEmpty || config.keyPem.isEmpty {
             return .err(.invalidConfig("server certPem and keyPem must not be empty"))
         }
+        tlsCheckAlpn(config.alpnProtocols)?
         let wire = rt_tls_server_new(config.certPem, config.keyPem, config.encodeAlpnWire())
         let payload = tlsCheckSetup(wire)?
         let (sessionId, _) = tlsReadI64BE(payload, 0)?
@@ -216,6 +218,12 @@ pub struct TlsSessionInfo: Equatable, Debug {
 }
 
 // Private helpers
+
+// One byte holds the length of a name, so a longer one would garble the greeting.
+func tlsCheckAlpn(_ protocols: [String]) -> Result<Void, TlsError> {
+    let fits = protocols.allSatisfy { name in (1...255).contains(name.utf8.count) }
+    return if fits { .ok(()) } else { .err(.invalidConfig("an ALPN protocol has 1 to 255 bytes")) }
+}
 
 func tlsSessionInfo(_ state: Int, _ version: TlsVersion, _ protocol: [UInt8]) -> TlsSessionInfo {
     let label: String? = if protocol.isEmpty { nil } else { String.fromUtf8(protocol) }
