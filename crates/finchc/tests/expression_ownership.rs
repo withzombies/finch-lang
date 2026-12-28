@@ -2394,3 +2394,54 @@ func main() {
         "one 1 0\ntwo 3 3\nlast 4 6\ngone 10\n9\n20\n",
     );
 }
+
+/// The type that a condition writes is known to the call, as in a `let`
+/// statement. `any Shape` holds a value of the type that the call decides.
+#[test]
+fn a_condition_tells_its_type_to_the_call() {
+    check_both(
+        "typed_conditions",
+        r##"
+import json
+trait Shape { func area() -> Int }
+struct Circle { let r: Int }
+impl Shape for Circle { func area() -> Int { self.r } }
+func firstOf<T>(_ items: [T]) -> T? { items.first }
+struct Source { let text: String }
+impl Source {
+    func next<T: Decode>() -> Result<T?, String> {
+        let read: Result<T?, JsonError> = json.decode(self.text)
+        return read.mapError { e in f"{e}" }
+    }
+    func get<T: Decode>() -> T? { 
+        let read: Result<T?, String> = self.next()
+        return read.unwrapOr(nil)
+     }
+}
+func a(s: Source) -> Result<Int, String> {
+    guard let x: Int = s.next()? else { return .ok(-1) }
+    return .ok(x)
+}
+func b(s: Source) -> Int {
+    var n = 0
+    if let x: Int = s.get() { n = n + x }
+    while let x: Int = s.get() {
+        n = n + x
+        if n > 20 { break }
+    }
+    if let (l, r): (Int, String) = firstOf([(1, "a")]) { n = n + l + r.count }
+    if let nested: Int? = s.get() { n = n + (nested ?? 100) }
+    return n
+}
+func c(shapes: [Circle], one: Circle?) -> Int {
+    guard let s: any Shape = one, let t: any Shape = firstOf(shapes), let n: UInt8 = firstOf([7]) else { return 0 }
+    return s.area() + t.area() + Int(n)
+}
+func main() {
+    print(f"{a(s: Source(text: "8"))!r} {a(s: Source(text: "null"))!r} {a(s: Source(text: "true"))!r} {b(s: Source(text: "8"))}")
+    print(f"{c(shapes: [Circle(r: 2)], one: .some(Circle(r: 3)))}")
+}
+"##,
+        "ok(8) ok(-1) err(\"invalid JSON value: Int\") 34\n12\n",
+    );
+}

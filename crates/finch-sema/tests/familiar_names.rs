@@ -405,3 +405,32 @@ fn a_function_of_the_program_gets_no_advice_for_the_prelude() {
         );
     }
 }
+
+/// A condition passes its type on. It does not wrap a value or change its type.
+#[test]
+fn a_typed_condition_still_needs_an_optional_of_that_type() {
+    for (condition, message) in [
+        ("let x: String = a", "expected `String`, found `Int`"),
+        ("let x: Int = b", "requires an optional `T?`, found `Int`"),
+        ("let x: Int = 5", "requires an optional `T?`, found `Int`"),
+        ("let x: String = first([1])", "`Int`"),
+        ("let x = make()", "cannot infer generic type parameter `T`"),
+    ] {
+        let source = format!(
+            "func first<T>(_ items: [T]) -> T? {{ items.first }}\nfunc make<T>() -> T? {{ nil }}\nfunc f(a: Int?, b: Int) {{ if {condition} {{ print(1) }} }}\nfunc main() {{}}"
+        );
+        let output = check_source("typed.finch", source.as_str());
+        let errors = output.diagnostics.diagnostics();
+        assert_eq!(errors.len(), 1, "{condition}\n{errors:#?}");
+        assert!(
+            errors[0].message.contains(message)
+                || errors[0].labels.iter().any(|label| {
+                    label
+                        .message
+                        .as_deref()
+                        .is_some_and(|text| text.contains(message))
+                }),
+            "{condition}\n{errors:#?}"
+        );
+    }
+}

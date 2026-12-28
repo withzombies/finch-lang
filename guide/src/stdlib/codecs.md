@@ -316,12 +316,11 @@ impl Encode for Reading {
 impl Decode for Reading {
     static func decode<D: Decoder>(from decoder: D) -> Result<Reading, DecodeError> {
         let list = decoder.list()?
-        let station: String? = list.next()?
-        let degrees: Float64? = list.next()?
-        let more: Int? = list.next()?
-        guard let station, let degrees, more.isNone else {
+        guard let station: String = list.next()?, let degrees: Float64 = list.next()? else {
             return .err(.invalidValue("a station and its degrees"))
         }
+        let more: Int? = list.next()?
+        if more.isSome { return .err(.invalidValue("a station and its degrees")) }
         return .ok(Reading(station: station, degrees: degrees))
     }
 }

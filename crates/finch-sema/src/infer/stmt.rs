@@ -432,8 +432,15 @@ impl FnChecker<'_> {
                     value,
                     span,
                 } => {
+                    let declared = ty.as_ref().map(|ty| self.resolve_type(ty));
+                    // The value is an optional of the written type. Only `any Trait`
+                    // may hold a value of another one, which the call then decides.
+                    let wanted = declared
+                        .clone()
+                        .filter(|ty| !matches!(ty, Ty::Existential { .. }))
+                        .map(Ty::optional);
                     let hv = match (value, &pattern.kind) {
-                        (Some(v), _) => self.check_expr(v, None),
+                        (Some(v), _) => self.check_expr(v, wanted.as_ref()),
                         (None, ast::PatternKind::Binding { name, .. }) => {
                             let ident_expr = Expr {
                                 id: ast::NodeId::DUMMY,
@@ -446,13 +453,10 @@ impl FnChecker<'_> {
                         (None, _) => HirExpr::error(*span),
                     };
                     let unwrapped = self.unwrap_condition(&hv.ty, *span);
-                    let final_ty = if let Some(te) = ty {
-                        let a = self.resolve_type(te);
-                        self.check_assignable(&a, &unwrapped, *span, "`if let` binding");
-                        a
-                    } else {
-                        unwrapped.clone()
-                    };
+                    if let Some(declared) = &declared {
+                        self.check_assignable(declared, &unwrapped, *span, "`if let` binding");
+                    }
+                    let final_ty = declared.unwrap_or_else(|| unwrapped.clone());
                     out.push(self.bind_condition(pattern, &final_ty, unwrapped, hv));
                 }
                 IfCondition::Case { pattern, value, .. } => {

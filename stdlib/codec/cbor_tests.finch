@@ -354,11 +354,11 @@ impl Encode for Mixed {
 impl Decode for Mixed {
     static func decode<D: Decoder>(from decoder: D) -> Result<Mixed, DecodeError> {
         let list = decoder.list()?
-        let first: Int? = list.next()?
-        let second: [Int]? = list.next()?
-        let third: [Int]? = list.next()?
+        guard let first: Int = list.next()?, let second: [Int] = list.next()?, let third: [Int] = list.next()? else {
+            return .err(.invalidValue("three items"))
+        }
         let more: Int? = list.next()?
-        guard let first, let second, let third, more.isNone else { return .err(.invalidValue("three items")) }
+        if more.isSome { return .err(.invalidValue("three items")) }
         return .ok(Mixed(first: first, second: second, third: third))
     }
 }

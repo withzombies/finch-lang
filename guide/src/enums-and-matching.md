@@ -761,6 +761,27 @@ func main() {
 }
 ```
 
+Write a type after the name if the value alone does not say it. It is the
+type **inside** the optional:
+
+```finch
+import json
+
+struct Reply { let text: String }
+
+impl Reply {
+    func value<T: Decode>() -> T? {
+        let read: Result<T, JsonError> = json.decode(self.text)
+        return read.ok()
+    }
+}
+
+func main() {
+    let reply = Reply(text: "80")
+    if let port: Int = reply.value() { print(port) }    // 80
+}
+```
+
 `let` opens **one** optional, the one on the right. Optionals inside the
 tuple stay optionals. For two values that may both be missing, write
 two conditions: `if let a = x, let b = y`.
