@@ -189,7 +189,11 @@ fn measure(
             })
             .collect();
         let tests: usize = programs.iter().map(|program| program.tests.len()).sum();
-        eprintln!("     Running {tests} tests with {} changes", changes.len());
+        let (tests, all) = (
+            report::count(tests, "test"),
+            report::count(changes.len(), "change"),
+        );
+        eprintln!("     Running {tests} with {all}");
         match notice(&programs, changes.len(), &folder, args.jobs, check)
             .map_err(DriverError::io("run the tests in", folder.path()))?
         {

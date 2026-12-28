@@ -606,6 +606,20 @@ func clampsPorts(_ given: Int, _ expected: Int) {
   for fixed `GET` responses. `process.MockProcessRunner(runs: testing.Answers.inTurn([...]))` and
   `watch.MockWatcher(testing.Answers.inTurn([...]))` take them at the start.
 
+## Find missing tests
+
+`finch mutate` changes the package in small ways and runs the tests that come to each
+changed place. `finch mutate src/ports` changes one folder or file.
+
+- An entry such as ``src/lib.finch:1: `port < 1024` could be `<=` `` with
+  `both sides are never equal` asks for a test with the value at the border. Add the
+  test, and the entry is gone.
+- `no test comes here` asks for the first test of that code.
+- Some changes make no difference to anybody. Leave these entries, or write
+  `// finch-mutate: allow(border)` with a reason above the line. There is no score to reach.
+- `--all` shows every entry of a line, `--list` runs nothing, and `--only border,equal`
+  picks kinds. `--also number` adds the one that does not run by default. `--deny-missed` fails.
+
 ## Read next
 
 - HTTP and WebSocket services: [references/services.md](references/services.md)

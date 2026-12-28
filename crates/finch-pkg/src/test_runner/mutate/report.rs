@@ -138,7 +138,7 @@ fn why(change: &Change, fate: &Fate) -> String {
     format!("{come}, and {pass} with the change")
 }
 
-fn count(number: usize, what: &str) -> String {
+pub(super) fn count(number: usize, what: &str) -> String {
     let ending = if number == 1 { "" } else { "s" };
     format!("{number} {what}{ending}")
 }

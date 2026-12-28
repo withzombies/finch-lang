@@ -86,8 +86,9 @@ impl Mutator {
 impl RewriteBodies for Mutator {
     fn begin(&self, loaded: &LoadedPackage) {
         let modules = loaded.modules.values();
-        let modules = modules
-            .filter(|module| module.package_name == self.scope.package && !module.packed_files);
+        let modules = modules.filter(|module| {
+            module.package_name == self.scope.package && module.packed_files.is_none()
+        });
         let mut asts = std::collections::BTreeMap::new();
         let mut files = HashMap::new();
         for module in modules {
