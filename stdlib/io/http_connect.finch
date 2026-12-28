@@ -104,6 +104,10 @@ func tpHttpConnectHandshake<T: BufferedByteReader & ByteWriter>(
 ) -> Result<Void, IOError> {
     var req = f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n"
     if let auth = proxyAuthorization {
+        // A line break would begin another header.
+        if auth.utf8.toArray().contains(where: { b in b < 32 && b != 9 || b == 127 }) {
+            return .err(.other("http connect: the authorization has a control character"))
+        }
         req = req + f"Proxy-Authorization: {auth}\r\n"
     }
     req = req + "\r\n"

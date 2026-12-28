@@ -1,0 +1,256 @@
+// Answers and requests that break the rules of SOCKS5 (RFC 1928 and RFC 1929) or HTTP CONNECT, and
+// endpoints that are no endpoints. Every one has its own error, and no byte of the tunnel is lost.
+
+import fs
+import tempfile
+
+// What `body` returns for bytes that have already arrived, and what it sent.
+func answered<T>(_ arrived: [UInt8], _ body: (MemoryDuplexTransport) -> T) -> (T, [UInt8]) {
+    let (near, far) = MemoryDuplexTransport.pair()
+    _ = far.writeAll(arrived)
+    _ = far.finish()
+    let result = body(near)
+    near.close()
+    var sent: [UInt8] = []
+    while case let .ok(part) = far.read(1000), !part.isEmpty { sent = sent + part }
+    return (result, sent)
+}
+
+func isOther<T>(_ result: Result<T, IOError>, _ text: String) -> Bool { result.err() == .some(.other(text)) }
+
+@Test(arguments: [
+    ([4, 0], "socks5: proxy replied with version 4"), ([5, 255], "socks5: no acceptable authentication method"),
+    ([5, 1], "socks5: proxy selected unsupported method 1"), ([5, 2, 1, 1], "socks5: authentication failed"),
+    ([5, 0, 4, 0, 0, 1], "socks5: malformed reply"), ([5, 0, 5, 1, 0, 1], "socks5: general SOCKS server failure"),
+    ([5, 0, 5, 2, 0, 1], "socks5: connection not allowed by ruleset"), ([5, 0, 5, 3, 0, 1], "socks5: network unreachable"),
+    ([5, 0, 5, 4, 0, 1], "socks5: host unreachable"), ([5, 0, 5, 5, 0, 1], "socks5: connection refused"),
+    ([5, 0, 5, 6, 0, 1], "socks5: TTL expired"), ([5, 0, 5, 7, 0, 1], "socks5: command not supported"),
+    ([5, 0, 5, 8, 0, 1], "socks5: address type not supported"), ([5, 0, 5, 9, 0, 1], "socks5: unknown reply code 9"),
+    ([5, 0, 5, 0, 0, 2], "socks5: unknown bound address type 2"),
+])
+func aWrongAnswerOfASocksProxyHasItsError(_ answer: [UInt8], _ text: String) {
+    let (result, _) = answered(answer) { t in socks5Connect(t, host: "db", port: 1, username: .some("a"), password: .some("b")) }
+    #expect(isOther(result, text))
+}
+
+/// The address in the answer has three forms. What follows it belongs to the tunnel.
+@Test(arguments: [
+    [5, 0, 5, 0, 0, 1, 1, 2, 3, 4, 0, 80], [5, 0, 5, 0, 0, 3, 2, 97, 98, 0, 80], [5, 0, 5, 0, 0, 3, 0, 0, 80],
+    [5, 0, 5, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 80],
+])
+func theTunnelBeginsAfterTheAddressOfTheProxy(_ answer: [UInt8]) {
+    let (rest, sent) = answered(answer + [104, 105]) { t in
+        socks5Connect(t, host: "db", port: 258, username: nil, password: nil).andThen { _ in t.read(10) }
+    }
+    #expect(rest == .ok([104, 105]) && sent == [5, 1, 0, 5, 1, 0, 3, 2, 100, 98, 1, 2])
+    for size in 2..<answer.count {
+        let (cut, _) = answered(answer.prefix(size)) { t in socks5Connect(t, host: "db", port: 1, username: nil, password: nil) }
+        #expect(cut == .err(.closed))
+    }
+}
+
+@Test
+func aLoginOrNameThatDoesNotFitIsRefused() {
+    let long = "a".repeating(255)
+    for (user, password, fits) in [(long, long, true), (long + "a", "b", false), ("a", long + "b", false)] {
+        let (result, sent) = answered([5, 2, 1, 0, 5, 0, 0, 1, 0, 0, 0, 0, 0, 0]) { t in
+            socks5Connect(t, host: "db", port: 1, username: .some(user), password: .some(password))
+        }
+        if fits {
+            #expect(result.isOk && sent.slice(4..<6) == [1, 255] && sent[261] == 255)
+        } else {
+            #expect(isOther(result, "socks5: credentials longer than 255 bytes") && sent == [5, 2, 0, 2])
+        }
+    }
+    for port in [0, 65536, -1] {
+        #expect(socks5ConnectRequest(host: "127.0.0.1", port: port).isErr && socks5ConnectRequest(host: "db", port: port).isErr)
+    }
+}
+
+/// The second list is what the proxy answers before it gives up.
+@Test(arguments: [
+    ([4, 1], "socks5: client sent version 4", []), ([5, 1, 2], "socks5: no acceptable method offered", [5, 255]),
+    ([5, 0], "socks5: no acceptable method offered", [5, 255]),
+    ([5, 1, 0, 5, 2, 0, 1], "socks5: only CONNECT is supported", [5, 0, 5, 7, 0, 1, 0, 0, 0, 0, 0, 0]),
+    ([5, 1, 0, 5, 1, 0, 2], "socks5: unsupported address type 2", [5, 0, 5, 8, 0, 1, 0, 0, 0, 0, 0, 0]),
+    ([5, 1, 0, 5, 1, 0, 3, 2, 97, 58, 0, 80], "socks5: invalid domain", [5, 0]),
+    ([5, 1, 0, 5, 1, 0, 3, 2, 97, 37, 0, 80], "socks5: invalid domain", [5, 0]),
+    ([5, 1, 0, 5, 1, 0, 3, 0, 0, 80], "socks5: invalid endpoint", [5, 0]),
+    ([5, 1, 0, 5, 1, 0, 3, 1, 255, 0, 80], "socks5: invalid endpoint", [5, 0]),
+    ([5, 1, 0, 5, 1, 0, 3, 3, 97, 10, 98, 0, 80], "socks5: invalid endpoint", [5, 0]),
+    ([5, 1, 0, 5, 1, 0, 3, 1, 97, 0, 0], "socks5: invalid endpoint", [5, 0]),
+])
+func aWrongRequestToASocksProxyHasItsError(_ request: [UInt8], _ text: String, _ answer: [UInt8]) {
+    let (result, sent) = answered(request) { t in socks5Accept(t, username: nil, password: nil) }
+    #expect(isOther(result, text) && sent == answer)
+}
+
+@Test(arguments: [
+    ([1, 192, 0, 2, 7, 1, 187], "192.0.2.7:443"), ([3, 2, 100, 98, 255, 255], "db:65535"),
+    ([4, 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 80], "[2001:db8::1]:80"),
+])
+func aSocksRequestNamesItsTarget(_ target: [UInt8], _ endpoint: String) {
+    let whole = [UInt8(5), 2, 1, 0, 5, 1, 0] + target
+    let (result, sent) = answered(whole) { t in socks5Accept(t, username: nil, password: nil) }
+    #expect(result == .ok(endpoint) && sent == [5, 0])
+    for size in 1..<whole.count {
+        #expect(answered(whole.prefix(size)) { t in socks5Accept(t, username: nil, password: nil) }.0 == .err(.closed))
+    }
+}
+
+@Test(arguments: [
+    ("HTTP/1.0 200\r\n\r\n", nil), ("HTTP/1.1 299 Fine\r\nA: b\r\nC: d\r\n\r\n", nil),
+    ("HTTP/1.1 199 No\r\n\r\n", .some("http connect: proxy responded 199")), ("HTTP/1.1 300 No\r\n\r\n", .some("http connect: proxy responded 300")),
+    ("HTTP/2 200 OK\r\n\r\n", .some("http connect: malformed status line 'HTTP/2 200 OK'")), ("HTTP/1.1\r\n\r\n", .some("http connect: malformed status line 'HTTP/1.1'")),
+    ("HTTP/1.1 20 OK\r\n\r\n", .some("http connect: malformed status line 'HTTP/1.1 20 OK'")), ("HTTP/1.1 2x0 OK\r\n\r\n", .some("http connect: malformed status line 'HTTP/1.1 2x0 OK'")),
+    ("HTTP/1.1 2/0 OK\r\n\r\n", .some("http connect: malformed status line 'HTTP/1.1 2/0 OK'")),
+])
+func anHttpProxyOpensATunnelOnlyWithAStatusFrom200To299(_ answer: String, _ text: String?) {
+    let (result, sent) = answered((answer + "hi").utf8.toArray()) { t in
+        tpHttpConnectHandshake(t, authority: "db:1", proxyAuthorization: nil).andThen { _ in t.read(10) }
+    }
+    match text {
+        case let .some(text) => #expect(isOther(result, text))
+        case nil => #expect(result == .ok([104, 105]))
+    }
+    #expect(String.fromUtf8(sent) == .some("CONNECT db:1 HTTP/1.1\r\nHost: db:1\r\n\r\n"))
+}
+
+@Test
+func anHttpProxyMayAnswerWithAHundredHeaders() {
+    for (count, fits) in [(100, true), (101, false)] {
+        let answer = "HTTP/1.1 200 OK\r\n" + "A: b\r\n".repeating(count) + "\r\n"
+        let (result, _) = answered(answer.utf8.toArray()) { t in tpHttpConnectHandshake(t, authority: "db:1", proxyAuthorization: nil) }
+        #expect(if fits {
+            result.isOk
+        } else {
+            isOther(result, "http connect: too many response headers")
+        })
+    }
+}
+
+/// A line break would end the header and begin another one.
+@Test(arguments: ["Basic a\r\nX: y", "Basic a\n", "\r", "a\0b"])
+func aLoginForAnHttpProxyIsOneLine(_ login: String) {
+    let (result, sent) = answered("HTTP/1.1 200 OK\r\n\r\n".utf8.toArray()) { t in
+        tpHttpConnectHandshake(t, authority: "db:1", proxyAuthorization: .some(login))
+    }
+    #expect(isOther(result, "http connect: the authorization has a control character") && sent.isEmpty)
+}
+
+@Test(arguments: [
+    ("CONNECT db:1 HTTP/1.1\r\n\r\n", .some(("db:1", nil))), ("CONNECT db:1 HTTP/1.1\r\nno colon\r\nPROXY-Authorization:  Basic a:b \r\n\r\n", .some(("db:1", .some("Basic a:b")))),
+    ("GET / HTTP/1.1\r\n\r\n", nil), ("CONNECT db:1\r\n\r\n", nil), ("CONNECT  db:1 HTTP/1.1\r\n\r\n", nil), ("connect db:1 HTTP/1.1\r\n\r\n", nil),
+    ("CONNECT db:1 HTTP/1.1\r\nHost: db:1\r\n", nil),
+])
+func onlyAConnectRequestIsAccepted(_ request: String, _ wanted: (String, String?)?) {
+    #expect(answered(request.utf8.toArray()) { t in httpConnectAccept(t) }.0.ok() == wanted)
+}
+
+@Test(arguments: [
+    ("[::1", .missingSeparator, "expected host:port"), ("[::1]", .missingSeparator, "expected host:port"), ("[::1]80", .missingSeparator, "expected host:port"),
+    (":80", .emptyHost, "host is empty"), ("a b:80", .invalidHost("a b"), "invalid host \"a b\""), ("a:", .emptyPort, "port is empty"),
+    ("a:8o", .invalidPort("8o"), "invalid port \"8o\""), ("a:-1", .invalidPort("-1"), "invalid port \"-1\""), ("a:+1", .invalidPort("+1"), "invalid port \"+1\""),
+    ("a:65536", .portOutOfRange(65536), "port 65536 is outside 1...65535"),
+    ("a:9223372036854775808", .portOutOfRange(65536), "port 65536 is outside 1...65535"), ("a:92233720368547758070", .portOutOfRange(65536), "port 65536 is outside 1...65535"),
+    ("a\r\nX: y:80", .invalidHost("a\r\nX: y"), "invalid host \"a\\r\\nX: y\""),
+])
+func aTextThatIsNoEndpointSaysWhy(_ text: String, _ error: AddrParseError, _ message: String) {
+    #expect(HostPort.parse(text) == .err(error) && error.description() == message)
+    #expect(HostPort.of("", port: 1) == .err(.emptyHost))
+}
+
+@Test
+func anOutputHasAllBytesOrDoesNotExist() -> Result<Void, IOError> {
+    let done = tempfile.withTempDir { dir in
+        let path = f"{dir.path()}/a.txt"
+        #expect(withWriter(path) { out in pumpBytes(from: bytes.ByteReader.fromBytes([1, 2, 3]), to: out) } == .ok(3))
+        #expect(fs.readBytes(path) == .ok([1, 2, 3]))
+        // A file that exists stays.
+        #expect(withWriter(path) { out in out.writeAll([9]) }.isErr && fs.readBytes(path) == .ok([1, 2, 3]))
+        for (mode, isAtomic) in [(WriteMode.atomicReplace, true), (.createNew, false)] {
+            let name = f"{dir.path()}/{mode!r}"
+            let failed: Result<Void, IOError> = withWriter(name, mode: mode) { out in
+                out.writeAll([7])?
+                return .err(.other("stop"))
+            }
+            #expect(failed == .err(.other("stop")) && fs.exists(name) != isAtomic)
+        }
+        #expect(withWriter(f"{dir.path()}/none/a") { out in out.writeAll([1]) } == .err(.notFound))
+        return .ok(())
+    }
+    #expect(done.isOk)
+    return .ok(())
+}
+
+@Test
+func anOutputBelowARootIsPublishedOnlyAtItsEnd() {
+    let done = tempfile.withTempDir { dir in
+        let root = fs.openRoot(dir.path())?
+        #expect(withWriter(root, name: "x/a", createParents: true) { out in out.writeAll([1, 2]) }.isOk)
+        #expect(root.readBytes("x/a") == .ok([1, 2]))
+        #expect(withWriter(root, name: "x/a") { out in out.writeAll([3]) }.isErr && root.readBytes("x/a") == .ok([1, 2]))
+        let failed: Result<Void, IOError> = withWriter(root, name: "x/a", replace: true) { out in
+            out.writeAll([3])?
+            return .err(.closed)
+        }
+        #expect(failed == .err(.closed) && root.readBytes("x/a") == .ok([1, 2]))
+        #expect(withWriter(root, name: "x/a", replace: true) { out in out.writeAll([4]) }.isOk && root.readBytes("x/a") == .ok([4]))
+        #expect(withWriter(root, name: "y/a") { out in out.writeAll([4]) } == .err(.notFound))
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+/// A reader that gives more than it was asked for.
+struct GreedyReader { let extra: Int }
+
+impl ByteReader for GreedyReader {
+    func read(_ maxBytes: Int) -> Result<[UInt8], IOError> { .ok("a".repeating(maxBytes + self.extra).utf8.toArray()) }
+}
+
+@Test
+func aSizeThatIsNotPositiveIsNoRead() -> Result<Void, IOError> {
+    let wrong = IOError.other("read size must be positive")
+    let (near, _) = MemoryDuplexTransport.pair()
+    for size in [0, -1] {
+        #expect(near.read(size) == .err(wrong) && bytes.ByteReader.fromBytes([1]).read(size) == .err(wrong))
+        #expect(limitReader(bytes.ByteReader.fromBytes([1]), maxBytes: 5).read(size) == .err(wrong))
+        #expect(ReadAhead.new().read(size, from: { _ in .ok([1]) }) == .err(wrong) && ReadAhead.new().readExact(size, from: { _ in .ok([1]) }) == .ok([]))
+    }
+    #expect(limitReader(bytes.ByteReader.fromBytes([1]), maxBytes: -1).read(1) == .err(.other("negative byte limit")))
+    #expect(pumpBytes(from: GreedyReader(extra: 1), to: bytes.ByteWriter.empty()) == .err(.other("reader exceeded requested size")))
+    return .ok(())
+}
+
+@Test
+func aPipeAndAQueueEndWithTheirBlock() {
+    let pipe = MemoryPipe.create()
+    #expect(pipe.isQuiet())
+    #expect(pipe.use { p in p.writeAll([1, 2]) }.isOk && !pipe.isQuiet() && pipe.isClosed())
+    #expect(pipe.writeAll([3]) == .err(.closed) && pipe.read(5) == .ok([1, 2]) && pipe.read(5) == .ok([]))
+    let queue: MemoryQueue<Int> = MemoryQueue.create()
+    #expect(queue.use { q in q.push(1) } && !queue.push(2) && queue.next() == .some(1) && queue.next() == nil)
+}
+
+@Test
+func aBufferedSocketKeepsWhatItReadAhead() -> Result<Void, IOError> {
+    withListener("127.0.0.1:0") { listener in
+        #expect((listener.localAddress()?).description() == f"127.0.0.1:{listener.localPort()}")
+        let client = Socket.connect(f"127.0.0.1:{listener.localPort()}")?
+        let peer = listener.accept()?
+        client.writeBytes("one\ntwo".utf8.toArray())?
+        client.finish()?
+        let far = SocketTransport.wrap(peer)
+        let rest = far.use { t in
+            #expect(t.readLine() == .ok("one"))
+            var rest: [UInt8] = []
+            while case let .ok(part) = t.read(2), !part.isEmpty { rest = rest + part }
+            #expect(t.bufferedCount() == 0 && t.writeAll([]).isOk)
+            return rest
+        }
+        #expect(rest == "two".utf8.toArray() && peer.writeBytes([1]).isErr)
+        client.close()
+        return .ok(())
+    }
+}

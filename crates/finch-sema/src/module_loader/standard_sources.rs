@@ -91,6 +91,7 @@ standard_modules! {
         "io/http_connect",
         "io/transport_tests",
         "io/proxy_tests",
+        "io/handshake_tests",
         "io/stream_bounds_tests",
         "io/network",
     ],
