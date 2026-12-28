@@ -8,6 +8,7 @@ use crate::assoc::WhereEnv;
 use crate::collect::{ConstantError, SemaContext, StoredKind};
 use crate::hir::HirModule;
 use crate::ids::{DefId, ModuleId, WellKnown};
+use crate::infer::Cause;
 use crate::traits::is_ty_send;
 use crate::ty::Ty;
 
@@ -119,12 +120,15 @@ pub(super) fn check_module_level_state(
                 continue;
             }
 
-            let (span, reason) = match &info.const_error {
+            let (span, reason, cause) = match &info.const_error {
                 Some(ConstantError::Reported) => continue,
-                Some(ConstantError::Rejected(span, message)) => (*span, message.as_str()),
+                Some(ConstantError::Rejected(span, message, cause)) => {
+                    (*span, message.as_str(), *cause)
+                }
                 None => (
                     ml.init.span,
                     "runtime expressions, I/O, fallible setup, and task creation are not allowed in module initializers",
+                    Cause::Other,
                 ),
             };
             let mut error = Diagnostic::error(if ml.owner.is_some() {
@@ -146,6 +150,10 @@ pub(super) fn check_module_level_state(
                     "service"
                 };
                 error = error.with_help(format!("declare the {kind} with a module-level `let`"));
+            } else if cause == Cause::Other {
+                error = error.with_help(
+                    "write the value itself, or compute it in a function and call that where you need it",
+                );
             }
             bag.emit(error);
         }

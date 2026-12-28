@@ -18,10 +18,11 @@ mod bindings;
 pub(super) mod classes;
 mod equality;
 mod evaluate;
+mod operators;
 mod order;
 pub(crate) mod saturation;
 
-pub(crate) use evaluate::integer as constant_integer;
+pub(crate) use evaluate::{Cause, integer as constant_integer};
 use evaluate::{Fault, evaluate};
 use order::Node;
 
@@ -211,7 +212,7 @@ fn report(place: &str, fault: Fault, help: &str, object_help: &str, bag: &mut Di
     let Fault::Refused {
         span,
         reason,
-        is_object,
+        cause,
     } = fault
     else {
         return;
@@ -220,6 +221,10 @@ fn report(place: &str, fault: Fault, help: &str, object_help: &str, bag: &mut Di
         Diagnostic::error(format!("{place} must be a compile-time constant: {reason}"))
             .with_code(codes::E0301)
             .with_primary_label(span, reason)
-            .with_help(if is_object { object_help } else { help }),
+            .with_help(if cause == Cause::Object {
+                object_help
+            } else {
+                help
+            }),
     );
 }

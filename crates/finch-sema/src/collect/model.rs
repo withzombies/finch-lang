@@ -12,6 +12,7 @@ use crate::hir::{
     ConstValue, FuncKind, HirEnum, HirGenericParam, HirWherePredicate, Memberwise, TypeFacts, Vis,
 };
 use crate::ids::{CallableKey, DefId, ModuleId, PackageId};
+use crate::infer::Cause;
 use crate::ty::Ty;
 
 /// Classification of a collected declaration.
@@ -499,7 +500,7 @@ pub struct ConstantOwner {
 
 #[derive(Debug, Clone)]
 pub(crate) enum ConstantError {
-    Rejected(Span, String),
+    Rejected(Span, String, Cause),
     /// A cycle, an expansion error, or a dependency on such a binding.
     Reported,
 }

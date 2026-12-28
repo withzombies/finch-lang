@@ -69,9 +69,9 @@ mod subscripts;
 mod updating;
 mod wrapping;
 
-pub(crate) use constants::constant_integer;
 #[cfg(any(kani, feature = "kani-check"))]
 pub(crate) use constants::saturation;
+pub(crate) use constants::{Cause, constant_integer};
 pub use modules::check_all_bodies;
 pub(crate) use results::enum_type;
 

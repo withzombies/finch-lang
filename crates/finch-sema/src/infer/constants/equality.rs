@@ -35,6 +35,8 @@ const fn nominal(value: &ConstValue) -> Option<DefId> {
     }
 }
 
+/// The `equals` of the type. Between two values written as `Float64`, `==`
+/// follows IEEE 754 instead, see `operators::same_float`.
 pub(super) fn equals(
     ctx: &SemaContext,
     lhs: &ConstValue,
@@ -50,7 +52,11 @@ pub(super) fn equals(
         ));
     }
     match (lhs, rhs) {
-        (FloatBits(a), FloatBits(b)) => Ok(f64::from_bits(*a) == f64::from_bits(*b)),
+        // Inside another value a NaN equals itself.
+        (FloatBits(a), FloatBits(b)) => {
+            let (a, b) = (f64::from_bits(*a), f64::from_bits(*b));
+            Ok(a == b || a.is_nan() && b.is_nan())
+        }
         // Absence tests need no equality operation on the wrapped type.
         (Nil, _) | (_, Nil) => Ok(lhs == rhs),
         (EnumCase { tag: a, .. }, EnumCase { tag: b, .. }) if a != b => Ok(false),

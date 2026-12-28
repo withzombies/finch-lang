@@ -108,7 +108,7 @@ fn evaluate_binding(ctx: &mut SemaContext, id: DefId, init: &HirExpr) {
         None
     };
     let result = match state {
-        Some(value) => Ok(value),
+        Some(state) => state,
         None => evaluate(ctx, init),
     };
     let Some(slot) = ctx.module_lets.get_mut(&id) else {
@@ -117,15 +117,19 @@ fn evaluate_binding(ctx: &mut SemaContext, id: DefId, init: &HirExpr) {
     match result {
         Ok(value) => slot.const_val = Some(value),
         Err(Fault::Reported) => slot.const_error = Some(ConstantError::Reported),
-        Err(Fault::Refused { span, reason, .. }) => {
-            slot.const_error = Some(ConstantError::Rejected(span, reason));
+        Err(Fault::Refused {
+            span,
+            reason,
+            cause,
+        }) => {
+            slot.const_error = Some(ConstantError::Rejected(span, reason, cause));
         }
     }
 }
 
 /// `Atomic(n)` and `Service<State>()` directly in a module binding. They are
 /// recognized by identity, so a function called `Atomic` is only a function.
-fn process_state(ctx: &SemaContext, init: &HirExpr, ty: &Ty) -> Option<ConstValue> {
+fn process_state(ctx: &SemaContext, init: &HirExpr, ty: &Ty) -> Option<Result<ConstValue, Fault>> {
     let HirExprKind::Call {
         target: CallTarget::Direct { def_id, .. },
         args,
@@ -136,15 +140,16 @@ fn process_state(ctx: &SemaContext, init: &HirExpr, ty: &Ty) -> Option<ConstValu
     };
     match (WellKnown::from_def_id(*def_id)?, args.as_slice(), ty) {
         (WellKnown::Atomic, [input], _) => match evaluate(ctx, input) {
-            Ok(ConstValue::Int { value, .. }) => Some(ConstValue::ModuleAtomic {
+            Ok(ConstValue::Int { value, .. }) => Some(Ok(ConstValue::ModuleAtomic {
                 init: i64::try_from(value).ok()?,
-            }),
-            _ => None,
+            })),
+            Ok(_) => None,
+            Err(fault) => Some(Err(fault)),
         },
         (WellKnown::Service, _, Ty::Opaque { args, .. }) => match args.as_slice() {
-            [state_ty] => Some(ConstValue::ModuleService {
+            [state_ty] => Some(Ok(ConstValue::ModuleService {
                 state_ty: state_ty.clone(),
-            }),
+            })),
             _ => None,
         },
         _ => None,

@@ -6,11 +6,11 @@ use finch_diagnostics::Span;
 
 use super::super::literals::written_form;
 use super::super::making::is_made_empty;
+use super::operators::{self, Stop};
 use super::{equality, is_missing, saturation};
 use crate::collect::SemaContext;
 use crate::hir::{
     BinaryOp, CallTarget, ConstParts, ConstValue, FuncKind, HirExpr, HirExprKind, HirGenericParam,
-    NumericConversion, UnaryOp,
 };
 use crate::ids::{DefId, WellKnown};
 use crate::infer::properties::BuiltinProperty;
@@ -29,30 +29,50 @@ const DURATION_UNITS: [(&str, i128); 4] = [
     ("hours", 3_600_000),
 ];
 
+/// What kind of advice helps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cause {
+    /// A function would stop the program here too.
+    Trap,
+    /// The value would be, or would contain, a class or an actor.
+    Object,
+    /// The reason says what to write.
+    Advised,
+    /// Only a function can compute it.
+    Other,
+}
+
 pub(super) enum Fault {
     /// Another diagnostic explains it.
     Reported,
     Refused {
         span: Span,
         reason: String,
-        /// The value would be, or would contain, a class or an actor.
-        is_object: bool,
+        cause: Cause,
     },
 }
 
 type Evaluated<T = ConstValue> = Result<T, Fault>;
 
 fn refuse<T>(span: Span, reason: impl Into<String>) -> Evaluated<T> {
+    refuse_as(Cause::Other, span, reason)
+}
+
+fn refuse_as<T>(cause: Cause, span: Span, reason: impl Into<String>) -> Evaluated<T> {
     Err(Fault::Refused {
         span,
         reason: reason.into(),
-        is_object: false,
+        cause,
     })
 }
 
 /// The values that `expr` uses must be evaluated before.
 pub(super) fn evaluate(ctx: &SemaContext, expr: &HirExpr) -> Evaluated {
-    let mut evaluator = Evaluator { ctx, parts: 0 };
+    let mut evaluator = Evaluator {
+        ctx,
+        parts: 0,
+        is_skipped: false,
+    };
     evaluator.value(expr, 1)
 }
 
@@ -68,9 +88,31 @@ pub(crate) fn integer(ctx: &SemaContext, expr: &HirExpr) -> Option<i128> {
 struct Evaluator<'a> {
     ctx: &'a SemaContext,
     parts: usize,
+    /// Inside the right side of an `&&` or `||` that the left side decides.
+    /// It has to be a constant, but nothing in it can stop the program.
+    is_skipped: bool,
 }
 
 impl Evaluator<'_> {
+    /// An operation that would stop the program. Where a function would never
+    /// reach it, `instead` lets the check of the other parts go on.
+    fn trap(&self, span: Span, reason: impl Into<String>, instead: ConstValue) -> Evaluated {
+        if self.is_skipped {
+            return Ok(instead);
+        }
+        refuse_as(Cause::Trap, span, reason)
+    }
+
+    fn finish(&self, outcome: Result<ConstValue, Stop>, span: Span) -> Evaluated {
+        match outcome {
+            Ok(value) => Ok(value),
+            Err(Stop::Trap(kind, reason)) => {
+                self.trap(span, reason, ConstValue::Int { kind, value: 0 })
+            }
+            Err(Stop::Unsupported(reason)) => refuse_as(Cause::Advised, span, reason),
+        }
+    }
+
     /// Count a part that is written here.
     fn count(&mut self, level: usize, span: Span) -> Evaluated<()> {
         self.parts += 1;
@@ -138,7 +180,10 @@ impl Evaluator<'_> {
                     }
                 })
             }
-            HirExprKind::Unary { op, operand } => self.unary(*op, operand, level, span),
+            HirExprKind::Unary { op, operand } => {
+                let operand = self.value(operand, level)?;
+                self.finish(operators::unary(*op, &operand), span)
+            }
             HirExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, level, span),
             // `x == nil`, see `presence_test`.
             HirExprKind::FieldAccess {
@@ -166,6 +211,11 @@ impl Evaluator<'_> {
             HirExprKind::InterpolatedString(_) => refuse(
                 span,
                 "a constant cannot put text together, and this text has values in it",
+            ),
+            HirExprKind::If { .. } | HirExprKind::Match { .. } => refuse_as(
+                Cause::Advised,
+                span,
+                "a constant cannot choose with `if` or `match`; write the value that it should have",
             ),
             _ => refuse(span, "expression is not a compile-time constant"),
         }
@@ -203,22 +253,6 @@ impl Evaluator<'_> {
         }
     }
 
-    fn unary(&mut self, op: UnaryOp, operand: &HirExpr, level: usize, span: Span) -> Evaluated {
-        match (op, self.value(operand, level)?) {
-            (UnaryOp::Neg, ConstValue::Int { kind, value }) => {
-                match value.checked_neg().filter(|n| kind.fits_i128(*n)) {
-                    Some(value) => Ok(ConstValue::Int { kind, value }),
-                    None => refuse(span, format!("negation overflows `{kind}`")),
-                }
-            }
-            (UnaryOp::Neg, ConstValue::FloatBits(bits)) => {
-                Ok(ConstValue::FloatBits((-f64::from_bits(bits)).to_bits()))
-            }
-            (UnaryOp::Not, ConstValue::Bool(b)) => Ok(ConstValue::Bool(!b)),
-            _ => refuse(span, "unsupported unary operator in constant expression"),
-        }
-    }
-
     fn binary(
         &mut self,
         op: BinaryOp,
@@ -228,27 +262,26 @@ impl Evaluator<'_> {
         span: Span,
     ) -> Evaluated {
         let left = self.value(lhs, level)?;
-        let right = self.value(rhs, level)?;
-        match (op, left, right) {
-            (op, ConstValue::Int { kind, value: a }, ConstValue::Int { value: b, .. })
-                if !matches!(op, BinaryOp::Eq | BinaryOp::Ne) =>
-            {
-                match arithmetic(op, kind, a, b) {
-                    Ok(value) => Ok(ConstValue::Int { kind, value }),
-                    Err(reason) => refuse(span, reason),
-                }
-            }
-            (BinaryOp::And, ConstValue::Bool(a), ConstValue::Bool(b)) => {
-                Ok(ConstValue::Bool(a && b))
-            }
-            (BinaryOp::Or, ConstValue::Bool(a), ConstValue::Bool(b)) => {
-                Ok(ConstValue::Bool(a || b))
-            }
-            (BinaryOp::Eq | BinaryOp::Ne, a, b) => match equality::equals(self.ctx, &a, &b) {
-                Ok(same) => Ok(ConstValue::Bool(same == (op == BinaryOp::Eq))),
-                Err(reason) => refuse(span, reason),
-            },
-            _ => refuse(span, "unsupported binary operation in constant expression"),
+        let decides = match op {
+            BinaryOp::And => left == ConstValue::Bool(false),
+            BinaryOp::Or => left == ConstValue::Bool(true),
+            _ => false,
+        };
+        let outer = self.is_skipped;
+        self.is_skipped |= decides;
+        let right = self.value(rhs, level);
+        self.is_skipped = outer;
+        let right = right?;
+        if !matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            return self.finish(operators::binary(op, &left, &right), span);
+        }
+        let same = match operators::same_float(&left, &right) {
+            Some(same) => Ok(same),
+            None => equality::equals(self.ctx, &left, &right),
+        };
+        match same {
+            Ok(same) => Ok(ConstValue::Bool(same == (op == BinaryOp::Eq))),
+            Err(reason) => refuse(span, reason),
         }
     }
 
@@ -280,22 +313,12 @@ impl Evaluator<'_> {
             CallTarget::EnumVariant { enum_def, tag } => {
                 self.enum_case(*enum_def, *tag, args, level)
             }
-            CallTarget::NumericConversion(NumericConversion::Checked) => {
-                let ([arg], Ty::Int(kind)) = (args, &call.ty) else {
-                    return refuse(span, "expected an integer constant");
+            CallTarget::NumericConversion(mode) => {
+                let [arg] = args else {
+                    return Err(Fault::Reported);
                 };
-                match self.value(arg, level)? {
-                    ConstValue::Int { value, .. } if kind.fits_i128(value) => {
-                        Ok(ConstValue::Int { kind: *kind, value })
-                    }
-                    ConstValue::Int { .. } => {
-                        refuse(span, format!("integer conversion overflows `{kind}`"))
-                    }
-                    _ => refuse(arg.span, "expected an integer constant"),
-                }
-            }
-            CallTarget::NumericConversion(_) => {
-                refuse(span, "this conversion is not possible in a constant")
+                let value = self.value(arg, level)?;
+                self.finish(operators::convert(*mode, &value, &call.ty), span)
             }
             CallTarget::ClassInit { class_def, .. } => self.object(*class_def, span),
             CallTarget::Direct { def_id, .. } if *def_id == WellKnown::SetCtor.def_id() => {
@@ -333,7 +356,8 @@ impl Evaluator<'_> {
             | CallTarget::ExistentialWitness { method_def, .. } => self.function(*method_def, call),
             CallTarget::Error => Err(Fault::Reported),
             CallTarget::StructCopy { .. } => {
-                refuse(span, "a constant cannot call `copy`; write the whole value")
+                let reason = "a constant cannot call `copy`; write the whole value";
+                refuse_as(Cause::Advised, span, reason)
             }
             CallTarget::Indirect | CallTarget::ExternalFfi { .. } => refuse(
                 span,
@@ -366,17 +390,28 @@ impl Evaluator<'_> {
             return refuse(count.span, "expected an integer constant");
         };
         if value < 0 {
-            return refuse(count.span, "a duration cannot be negative");
+            let none = duration_of(kind, 0);
+            return self.trap(count.span, "a duration cannot be negative", none);
         }
         let millis = value.checked_mul(unit);
         let Some(value) = millis.filter(|millis| kind.fits_i128(*millis)) else {
-            return refuse(span, "the duration does not fit in milliseconds");
+            let none = duration_of(kind, 0);
+            return self.trap(span, "the duration does not fit in milliseconds", none);
         };
         Ok(duration_of(kind, value))
     }
 
     /// Say which code the call would run.
     fn function(&self, id: DefId, call: &HirExpr) -> Evaluated {
+        if let HirExprKind::Call { callee: None, .. } = &call.kind
+            && matches!(call.ty, Ty::Array(_))
+        {
+            return refuse_as(
+                Cause::Advised,
+                call.span,
+                "a constant cannot join lists; write one list with all items",
+            );
+        }
         let of_trait = match &call.kind {
             HirExprKind::Call {
                 target: CallTarget::TraitConformance { trait_def, .. },
@@ -429,7 +464,7 @@ impl Evaluator<'_> {
                     "`{}` makes an object, and a constant cannot hold one",
                     self.ctx.def_name(owner)
                 ),
-                is_object: true,
+                cause: Cause::Object,
             }),
             _ => refuse(
                 call.span,
@@ -450,7 +485,7 @@ impl Evaluator<'_> {
                 "`{}` is {article} {kind}, and a constant cannot hold an object",
                 self.ctx.def_name(class)
             ),
-            is_object: true,
+            cause: Cause::Object,
         })
     }
 
@@ -540,7 +575,7 @@ impl Evaluator<'_> {
         };
         match saturation::fold(op, kind, value, argument) {
             Some(Ok(value)) => Ok(ConstValue::Int { kind, value }),
-            Some(Err(reason)) => refuse(span, reason),
+            Some(Err(reason)) => self.trap(span, reason, ConstValue::Int { kind, value: 0 }),
             None => refuse(span, "expression is not a compile-time constant"),
         }
     }
@@ -558,32 +593,6 @@ fn duration_of(kind: IntKind, value: i128) -> ConstValue {
     ConstValue::Struct {
         struct_def: WellKnown::Duration.def_id(),
         parts: parts(&[], vec![(Ty::Int(kind), ConstValue::Int { kind, value })]),
-    }
-}
-
-/// The checked operators trap where these return a reason.
-fn arithmetic(op: BinaryOp, kind: IntKind, a: i128, b: i128) -> Result<i128, String> {
-    let checked = |result: Option<i128>, name: &str| {
-        result
-            .filter(|n| kind.fits_i128(*n))
-            .ok_or_else(|| format!("constant {name} overflows `{kind}`"))
-    };
-    match op {
-        BinaryOp::Add => checked(a.checked_add(b), "addition"),
-        BinaryOp::Sub => checked(a.checked_sub(b), "subtraction"),
-        BinaryOp::Mul => checked(a.checked_mul(b), "multiplication"),
-        BinaryOp::Div if b == 0 => Err("division by zero in constant expression".into()),
-        BinaryOp::Div => checked(a.checked_div(b), "division"),
-        BinaryOp::Rem if b == 0 => Err("remainder by zero in constant expression".into()),
-        // Finch checks the quotient for both / and %. It can overflow the
-        // operand width even when a % b is zero.
-        BinaryOp::Rem => {
-            checked(a.checked_div(b), "remainder").and(checked(a.checked_rem(b), "remainder"))
-        }
-        BinaryOp::WrapAdd => Ok(kind.wrap_i128(a.wrapping_add(b))),
-        BinaryOp::WrapSub => Ok(kind.wrap_i128(a.wrapping_sub(b))),
-        BinaryOp::WrapMul => Ok(kind.wrap_i128(a.wrapping_mul(b))),
-        _ => Err("unsupported binary operation in constant expression".into()),
     }
 }
 
