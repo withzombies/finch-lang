@@ -199,6 +199,21 @@ func cancelledTransactions(_ path: String) -> Result<Void, sql.SqlError> {
     _ = pool.execBatch("CREATE TABLE a (n INTEGER); CREATE TABLE b (n INTEGER)")?
     let stored = Atomic(0)
     let halfway = Atomic(0)
+    // At least one transaction is cut in its middle, also on a slow machine.
+    // It never leaves its body, so each round gives it more time to begin.
+    var limit = 50
+    while halfway.read() == 0 {
+        let cut = tasks.withTimeout(time.Duration.milliseconds(limit)) {
+            sql.withTransaction(pool) { tx in
+                _ = tx.execute("INSERT INTO a VALUES (?)", params: [.int(-1)])?
+                _ = halfway.add(1)
+                tasks.sleep(time.Duration.seconds(600))
+                return tx.execute("INSERT INTO b VALUES (?)", params: [.int(-1)])
+            }
+        }
+        #expect(!cut.isOk)
+        limit = limit * 2
+    }
     withScope { scope in
         for n in 0..<400 {
             scope.spawn {
