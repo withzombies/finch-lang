@@ -293,3 +293,31 @@ func captureGroupByteLengthAndIndexMetadata() {
     #expect(c.byteLength == 5)
     #expect(c.text == "hello")
 }
+
+@Test
+func aGroupWithoutAMatchHasNoText() {
+    let found = #require(mustCompile("(a)|(b)").captures("b"))
+    #expect(found.groupCount() == 3)
+    #expect(found.textAt(1).isNone && found.textAt(3).isNone && found.textAt(-1).isNone)
+    #expect(found.textAt(2) == .some("b"))
+}
+
+@Test
+func aLimitOfZeroOrLessIsNoLimit() {
+    let comma = mustCompile(",")
+    for limit in [-1, 0, 4, Int.max] {
+        #expect(comma.split("a,b,c", limit: limit) == ["a", "b", "c"])
+        #expect(comma.findAll("a,b,c", maxMatches: limit).map { found in found.start } == [1, 3])
+    }
+    #expect(comma.split("a,b,c", limit: 1) == ["a,b,c"])
+    #expect(comma.findAll("a,b,c", maxMatches: 1).count == 1)
+}
+
+@Test
+func textWithoutAMatchStaysAsItIs() {
+    let digit = mustCompile("[0-9]")
+    #expect(digit.replaceFirst("finch", with: "x") == "finch")
+    #expect(digit.replaceAll("", with: "x") == "")
+    #expect(digit.split("finch") == ["finch"])
+    #expect(digit.findAll("finch").isEmpty)
+}

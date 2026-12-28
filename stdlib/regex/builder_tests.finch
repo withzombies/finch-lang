@@ -137,3 +137,26 @@ func builderHandlesNestedGroupsInAChildTask() {
     #expect(re.isMatch(""))
     #expect(!re.isMatch("b"))
 }
+
+@Test(arguments: [
+    (.anyOf(""), "a character set cannot be empty"),
+    (.noneOf(""), "a character set cannot be empty"),
+    (.oneOf([]), "oneOf needs a literal choice"),
+    (.choice([]), "choice needs an alternative"),
+    (.exactly(-1, [.letter]), "exactly needs a nonnegative count"),
+    (.between(-1, 2, [.letter]), "between needs 0 <= minimum <= maximum"),
+    (.between(3, 2, [.letter]), "between needs 0 <= minimum <= maximum"),
+    (.capture("", [.letter]), "invalid capture name"),
+    (.capture("a>b", [.letter]), "invalid capture name"),
+])
+func aPartSaysWhatItNeeds(_ part: RegexPart, _ reason: String) {
+    #expect(Regex.build([part]).err() == .some(.invalidPattern(reason)))
+}
+
+@Test
+func aChoiceHasOnlyItsAlternatives() {
+    let choice = mustBuild([.start, .choice([[.text("a")], [.text("b")], [.text("c")]]), .end])
+    #expect(["a", "b", "c", "", "ab", "|"].map { text in choice.isMatch(text) } == [true, true, true, false, false, false])
+    let same = mustBuild([.start, .between(2, 2, [.text("a")]), .end])
+    #expect(["a", "aa", "aaa"].map { text in same.isMatch(text) } == [false, true, false])
+}
