@@ -6,6 +6,7 @@ pub mod cond_compile;
 mod kani_proofs;
 pub mod lexer;
 pub mod parser;
+mod size_limits;
 
 pub use cond_compile::{TargetEnv, preprocess};
 use finch_diagnostics::codes;
@@ -23,7 +24,10 @@ pub fn parse_with_target(
     let tokens = lexer::lex(file_id, source, bag);
     let tokens = cond_compile::preprocess(tokens, env, bag);
     let mut parser = Parser::new(file_id, source, tokens);
-    parser.parse_source_file(bag)
+    let file = parser.parse_source_file(bag);
+    size_limits::check_file(file_id, source, bag);
+    size_limits::check_functions(&file, bag);
+    file
 }
 
 /// Lexes, preprocesses `#if` directives for the host target, and parses a `.finch` source file.

@@ -9,6 +9,18 @@ intermediate values or smaller functions. The compiler bounds both
 recursive parsing and the depth of the tree it builds. A long list of
 independent statements or array elements does not accumulate nesting.
 
+One function can have at most 800 statements and `match` arms, with those
+of its closures. `E0131` points to its name. The longest function of the
+standard library has about 250. A generator should divide its output into
+smaller functions, or put its data into an array or a dictionary. The
+elements of a literal do not count.
+
+A file can have at most 1,500 lines, with comments and blank lines. `E0132`
+points to the first line too many. Such a file still fits easily into the
+context of a language model, as about 18,000 tokens. The files of a folder
+are one module, so declarations can move to another file there without an
+import. The lint `L0014` warns from 501 lines on.
+
 ## Declarations and names
 
 ```finch

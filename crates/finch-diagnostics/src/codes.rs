@@ -77,6 +77,8 @@ codes! {
     E0128, "A function has more parameters than the limit.";
     E0129, "This kind of declaration cannot be inside a function.";
     E0130, "A trait has a `where` clause.";
+    E0131, "A function has more statements than the limit.";
+    E0132, "A file has more lines than the limit.";
 
     // Modules, names and declarations.
     E0201, "Two modules have the same name.";

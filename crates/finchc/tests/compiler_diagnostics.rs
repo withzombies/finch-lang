@@ -383,7 +383,13 @@ func main() { apply(Box(value: 1)) }
 #[test]
 fn constant_dependencies_are_evaluated_without_recursing_between_bindings() {
     let mut declarations = (0..4096)
-        .map(|i| format!("let k{i} = k{} + 1\n", i + 1))
+        .map(|i| {
+            format!(
+                "let k{i} = k{} + 1{}",
+                i + 1,
+                if i % 4 == 0 { "\n" } else { "; " }
+            )
+        })
         .collect::<Vec<_>>();
     declarations.push("let k4096 = 1\n".to_owned());
     for _ in 0..2 {
