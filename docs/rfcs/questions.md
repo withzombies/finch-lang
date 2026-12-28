@@ -6,6 +6,11 @@ its RFC. The numbers do not change when others are removed.
 
 Those of a paused RFC stay in the RFC.
 
+- **230.** Should `asn1` refuse three more forms that X.690 forbids, and `datetime` two damaged TZif files? A high tag number that begins with the octet 0x80, universal tag 0 with a length inside an indefinite container, and a character such as `@` in `UTCTime` and `GeneralizedTime` are accepted today. In `datetime` it is a TZif file with an abbreviation that has no end, or with bytes after version 1. Recommended: yes, all of them.
+- **231.** Should `[Z]` stay accepted as a zone in `Zoned.parseRfc9557`, with the meaning UTC? Recommended: check RFC 9557 first, and refuse it if the RFC does not name it.
+- **232.** Should `redis` write the number `-0` of RESP3 back with its sign? Today it becomes `0`. Recommended: yes.
+- **233.** May `finch fuzz` use the marks of `finch test --coverage` as its counters, and not one byte for each block of MIR as RFC 0050 says? It is less code and one mechanism less. Recommended: yes, if the comparison with chance stays good.
+
 ## Answered lately
 
 Ryan answered these on 28 December 2026.
