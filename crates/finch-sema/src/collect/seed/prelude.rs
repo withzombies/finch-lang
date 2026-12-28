@@ -1,5 +1,6 @@
 //! Prelude traits, standard types and the five unqualified functions.
 
+use finch_abi::prelude_cases::PreludeEnum;
 use finch_abi::symbols::*;
 use finch_diagnostics::Span;
 
@@ -285,6 +286,7 @@ impl SemaContext {
     }
 
     fn seed_enums(&mut self) {
+        use PreludeEnum as Listed;
         use WellKnown::*;
         let text = || Some(Ty::String);
         self.seed_enum(Never, "Never", [], []);
@@ -300,94 +302,49 @@ impl SemaContext {
         let cases = [("ok", Some(value.ty())), ("err", Some(error.ty()))];
         self.seed_enum(Result, "Result", [value, error], cases);
         let value = self.type_parameter("T", &[]);
-        let cases = [("missing", None), ("present", Some(value.ty()))];
-        self.seed_enum(Field, "Field", [value], cases);
-        self.seed_enum(
+        let present = Some(value.ty());
+        self.seed_listed(Field, Listed::Field, [value], [None, present]);
+        self.seed_listed(
             NormalizationForm,
-            "NormalizationForm",
+            Listed::NormalizationForm,
             [],
-            ["nfc", "nfd", "nfkc", "nfkd"].map(|name| (name, None)),
+            [None, None, None, None],
         );
-        self.seed_enum(
-            Ordering,
-            "Ordering",
-            [],
-            ["less", "equal", "greater"].map(|name| (name, None)),
-        );
-        self.seed_enum(
-            EncodeError,
-            "EncodeError",
-            [],
-            [
-                ("failed", text()),
-                ("ambiguousNull", None),
-                ("unsupportedName", text()),
-            ],
-        );
-        self.seed_enum(
+        self.seed_listed(Ordering, Listed::Ordering, [], [None, None, None]);
+        self.seed_listed(EncodeError, Listed::EncodeError, [], [text(), None, text()]);
+        self.seed_listed(
             DecodeError,
-            "DecodeError",
+            Listed::DecodeError,
             [],
-            ["missingKey", "unknownKey", "duplicateKey", "invalidValue"].map(|name| (name, text())),
+            [text(), text(), text(), text()],
         );
-        self.seed_enum(
+        self.seed_listed(
             JsonError,
-            "JsonError",
+            Listed::JsonError,
             [],
-            [
-                ("invalidSyntax", text()),
-                ("missingKey", text()),
-                ("unknownKey", text()),
-                ("duplicateKey", text()),
-                ("invalidValue", text()),
-                ("ambiguousNull", None),
-            ],
+            [text(), text(), text(), text(), text(), None],
         );
-        self.seed_enum(
+        self.seed_listed(
             IOError,
-            "IOError",
+            Listed::IOError,
             [],
-            [
-                ("closed", None),
-                ("unsupported", None),
-                ("notFound", None),
-                ("other", text()),
-                ("limitExceeded", None),
-            ],
+            [None, None, None, text(), None],
         );
-        self.seed_enum(
-            ServiceError,
-            "ServiceError",
-            [],
-            ["unavailable", "closed", "outcomeUnknown"].map(|name| (name, None)),
-        );
-        for (id, name, case, payload, wrapped) in [
+        self.seed_listed(ServiceError, Listed::ServiceError, [], [None, None, None]);
+        for (id, listed, payload) in [
             (
                 StartupError,
-                "StartupError",
-                "service",
+                Listed::StartupError,
                 Some(plain_enum(ServiceError)),
-                "initialization",
             ),
-            (TimeoutError, "TimeoutError", "expired", None, "operation"),
-            (
-                CancellationError,
-                "CancellationError",
-                "cancelled",
-                None,
-                "operation",
-            ),
+            (TimeoutError, Listed::TimeoutError, None),
+            (CancellationError, Listed::CancellationError, None),
         ] {
             let error = self.type_parameter("E", &[]);
-            let cases = [(case, payload), (wrapped, Some(error.ty()))];
-            self.seed_enum(id, name, [error], cases);
+            let wrapped = Some(error.ty());
+            self.seed_listed(id, listed, [error], [payload, wrapped]);
         }
-        self.seed_enum(
-            PermitAttempt,
-            "PermitAttempt",
-            [],
-            [("granted", None), ("busy", None)],
-        );
+        self.seed_listed(PermitAttempt, Listed::PermitAttempt, [], [None, None]);
     }
 
     fn seed_opaques(&mut self) {
@@ -587,13 +544,26 @@ impl SemaContext {
         self.expose_type(ModuleId::PRELUDE, name, def_id);
     }
 
+    /// An enum whose cases `finch-abi` lists, with the payload of each. A test
+    /// compares the numbers of both.
+    fn seed_listed<const G: usize, const C: usize>(
+        &mut self,
+        wk: WellKnown,
+        listed: PreludeEnum,
+        generics: [HirGenericParam; G],
+        payloads: [Option<Ty>; C],
+    ) {
+        let cases = listed.case_names().iter().copied().zip(payloads);
+        self.seed_enum(wk, listed.name(), generics, cases);
+    }
+
     /// A case has at most one payload.
-    fn seed_enum<const G: usize, const C: usize>(
+    fn seed_enum<'a, const G: usize>(
         &mut self,
         wk: WellKnown,
         name: &str,
         generics: [HirGenericParam; G],
-        cases: [(&str, Option<Ty>); C],
+        cases: impl IntoIterator<Item = (&'a str, Option<Ty>)>,
     ) {
         let def_id = wk.def_id();
         self.register_def(
