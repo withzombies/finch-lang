@@ -177,10 +177,8 @@ func http1ReadHeaders(_ reader: HttpBufReader) -> Result<Headers, HttpError> {
         }
         let name = line.slice(utf8: 0..<colon) ?? ""
         let value = line.slice(utf8: (colon + 1)..<line.utf8.count) ?? ""
-        if !isToken(name) || !httpFieldValue(value) {
-            return .err(.protocolError("invalid HTTP header name or value"))
-        }
-        fields = fields.appending(HeaderField(name: name, value: httpTrimmed(value)))
+        if !isToken(name) { return .err(.protocolError(f"invalid HTTP header name {name!r}")) }
+        fields = fields.appending(httpReceivedText(name, httpTrimmed(value))?)
     }
     return .ok(Headers(entries: fields))
 }
@@ -188,7 +186,7 @@ func http1ReadHeaders(_ reader: HttpBufReader) -> Result<Headers, HttpError> {
 // A header line that is not UTF-8.
 func http1OpaqueHeader(_ raw: [UInt8]) -> Result<HeaderField, HttpError> {
     guard let colon = raw.firstIndex(of: 58), let name = String.fromUtf8(raw.slice(0..<colon)), isToken(name) else {
-        return .err(.protocolError("invalid HTTP header name or value"))
+        return .err(.protocolError("invalid HTTP header name"))
     }
     var (start, end) = (colon + 1, raw.count)
     while start < end && httpIsBlank(raw[start]) { start += 1 }

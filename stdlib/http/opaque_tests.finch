@@ -110,7 +110,8 @@ func requireHeaders(_ read: Result<Headers, HttpError>) -> Headers { #require(re
 ])
 func aHeaderThatDecidesHasToBeText(_ name: String) {
     let small = name.lowercased()
-    for read in [everywhere(name, [97, 0xE9]), everywhere(small, [0xFF])].flatMap({ list in list }) {
+    // HTTP/2 and HTTP/3 have no capitals in a name.
+    for read in [everywhere(name, [97, 0xE9]).prefix(3), everywhere(small, [0xFF])].flatMap({ list in list }) {
         #expect(read.err() == .some(.protocolError(f"the value of the HTTP header {name!r} is not valid UTF-8")) ||
             read.err() == .some(.protocolError(f"the value of the HTTP header {small!r} is not valid UTF-8")))
     }
@@ -134,6 +135,73 @@ func namesAndControlCharactersAreRefusedAsBefore() {
             #expect(read == .err(.protocolError("non-ASCII byte in header field string")))
         }
     }
+}
+
+/// HTTP/1 separates fields with these. A field that another version carried must not become two.
+// https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2.1
+@Test(arguments: ["a\rb", "a\nb", "a\r\nHost: evil", "a\0", "\u{1}", "a\u{1F}b", "a\u{7F}", "\n", "é\r\nx: y"])
+func noVersionReadsAControlCharacter(_ value: String) {
+    // In HTTP/1 itself, both together are the end of the line.
+    let versions = if value.contains("\r\n") { 2..<5 } else { 0..<5 }
+    for name in ["x-name", "content-length"] {
+        for read in everywhere(name, value.utf8.toArray()).slice(versions) { #expect(read.isErr) }
+    }
+    for read in packedOnly(":path", value) { #expect(read.isErr) }
+    // The writers of HTTP/1 and of the native client ask this.
+    #expect(Headers.of([("x-name", value)]).validate().isErr)
+}
+
+@Test
+func onlyHttp1HasBlanksAroundAValue() {
+    for value in [" a", "a ", "\ta", "a\t", " ", "\t", " \u{E9}"] {
+        #expect(#require(requestWith(line("x-name", value.utf8.toArray()))).headers.get("x-name") == .some(httpTrimmed(value)))
+        for read in packedOnly("x-name", value) {
+            #expect(read == .err(.protocolError("invalid value for HTTP header \"x-name\"")))
+        }
+    }
+    for value in ["", "a b", "a\tb", "\u{A0}a", "a, b"] {
+        for read in packedOnly("x-name", value) { #expect(read == .ok([HeaderField(name: "x-name", value: value)])) }
+    }
+}
+
+/// `:path` becomes a part of the first line in HTTP/1.
+@Test(arguments: [("/a", true), ("*", true), ("", true), ("/a b", false), ("/ HTTP/1.1", false), ("/a\tb", false), (" /", false), ("/ ", false)])
+func aPseudoHeaderHasNoBlank(_ value: String, _ isFine: Bool) {
+    for name in [":path", ":authority", ":method", ":status", ":scheme", ":protocol"] {
+        for read in packedOnly(name, value) { #expect(read.isOk == isFine) }
+    }
+}
+
+@Test(arguments: [
+    ("x-a", true), ("a", true), ("x_a.b!", true), (":path", true), ("X-A", false), ("x-A", false), ("", false), (":", false), ("::a", false),
+    ("a:", false), ("a:b", false), ("a b", false), ("a\r\nb", false), ("a\0", false), ("a\u{7F}", false), (":Path", false), ("a\"", false),
+])
+func aNameInHttp2IsASmallToken(_ name: String, _ isFine: Bool) {
+    for read in packedOnly(name, "/") {
+        #expect(read.isOk == isFine)
+        if !isFine { #expect(read == .err(.protocolError(f"invalid HTTP header name {name!r}"))) }
+    }
+}
+
+// In HPACK also with an index into the table, and in both with Huffman codes.
+@Test
+func everyFormOfAFieldIsChecked() {
+    // "a\nb" and "a" with a line break, coded as RFC 7541 Appendix B says: 00011 | 30 bits | 100011.
+    let broken = h2FromHex("861fffffffc8ff")
+    for start in ["4f", "0f00", "1f00", "00017a", "10017a", "40017a"] {
+        #expect(hpackDecode(h2FromHex(start).appending(contentsOf: broken)).isErr)
+        #expect(hpackDecode(h2FromHex(start).appending(contentsOf: h2FromHex("03610a62"))).isErr)
+        #expect(hpackDecode(h2FromHex(start).appending(contentsOf: h2FromHex("03612062"))).isOk)
+    }
+    for start in ["00005c", "00007c", "0000217a", "0000317a"] {
+        #expect(qpackDecode(h2FromHex(start).appending(contentsOf: h2FromHex("03610a62"))).isErr)
+        #expect(qpackDecode(h2FromHex(start).appending(contentsOf: h2FromHex("03612062"))).isOk)
+    }
+}
+
+func packedOnly(_ name: String, _ value: String) -> [Result<[HeaderField], HttpError>] {
+    let raw = value.utf8.toArray()
+    return [hpackDecode(packed(name, raw)), qpackDecode(qpacked(name, raw))]
 }
 
 /// Both sides count the bytes that were sent, not those of U+FFFD.

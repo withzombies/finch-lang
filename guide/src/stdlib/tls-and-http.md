@@ -474,7 +474,11 @@ func main() {
   logins, cookies, the type and the encoding of the body, `Forwarded`, and names that begin
   with `If-`, `Proxy-`, `Sec-`, `Access-Control-` or `X-Forwarded-`.
 
-A name is always ASCII, and control characters are an error in every value. If a reply has
+A name is always ASCII. A value with a control character other than a tab is an error in every
+version of HTTP. With a line break in it, a proxy would write two headers where one arrived.
+In HTTP/2 and HTTP/3, a blank at an end of a value, a capital in a name and any blank in a
+pseudo-header such as `:path` are errors too. `Headers.validate` checks what your program
+sends, and both clients and the server call it. `hpackEncode` and `qpackEncode` do not. If a reply has
 more headers than the client keeps, you get an error too. No header is left out without one.
 
 ### A server that answers early

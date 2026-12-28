@@ -14,6 +14,7 @@
 import strings
 
 /// Encodes header fields using the HPACK static table (no dynamic indexing, no Huffman).
+/// It does not check them. Call `Headers.validate` first for values from outside the program.
 /// A field marked as secret is sent as a literal that no proxy may index (RFC 7541 §7.1.3).
 pub func hpackEncode(_ fields: [HeaderField]) -> [UInt8] {
     var out: [UInt8] = []
@@ -92,6 +93,8 @@ impl HpackDecoder {
     }
 
     /// Decodes an HPACK header block fragment, updating this decoder's dynamic table.
+    /// A name or value that HTTP does not allow is an error (RFC 9113 §8.2.1). End the
+    /// connection after an error, because this table no longer matches that of the sender.
     pub func decode(_ block: [UInt8]) -> Result<[HeaderField], HttpError> {
         var out: [HeaderField] = []
         var pos = 0
@@ -183,7 +186,7 @@ impl HpackDecoder {
 
     func decodeName(_ bytes: [UInt8], offset: Int) -> Result<(String, Int), HttpError> {
         let (raw, end) = self.decodeBytes(bytes, offset: offset)?
-        return .ok((hpBytesToString(raw)?, end))
+        return .ok((hpName(raw)?, end))
     }
 
     func decodeBytes(_ bytes: [UInt8], offset: Int) -> Result<([UInt8], Int), HttpError> {
@@ -317,12 +320,24 @@ func hpPlain(_ raw: [UInt8], isHuffman: Bool, tables: HuffmanTables? = nil) -> R
     if isHuffman { hpDecodeHuffman(raw, tables: tables ?? buildHuffmanTables()) } else { .ok(raw) }
 }
 
-// Names and the pseudo-headers, such as `:path`, are ASCII. They are no header values.
+// Pseudo-headers, such as `:path`, are ASCII. They become the first line of a message in
+// HTTP/1, where a blank separates the parts, so they have none at all.
 func hpField(_ name: String, _ raw: [UInt8], isSecret: Bool) -> Result<HeaderField, HttpError> {
-    let ascii = hpBytesToString(raw)
-    if ascii.isOk || name.hasPrefix(":") { return ascii.map { text in HeaderField(name: name, value: text, isSecret: isSecret) } }
-    if raw.contains(where: httpIsControl) { return .err(.protocolError(f"invalid value for HTTP header {name!r}")) }
+    if name.hasPrefix(":") {
+        _ = hpBytesToString(raw)?
+        if raw.contains(where: httpIsBlank) { return .err(.protocolError(f"invalid value for HTTP header {name!r}")) }
+    }
     return httpReceivedField(name, raw, isSecret: isSecret)
+}
+
+// RFC 9113 section 8.2.1 refuses capitals, and only a pseudo-header has a colon, in front.
+func hpName(_ raw: [UInt8]) -> Result<String, HttpError> {
+    let name = hpBytesToString(raw)?
+    let token = if name.hasPrefix(":") { name.dropFirst(1) } else { name }
+    if !isToken(token) || raw.contains(where: { c in c >= 65 && c <= 90 }) {
+        return .err(.protocolError(f"invalid HTTP header name {name!r}"))
+    }
+    return .ok(name)
 }
 
 func hpBytesToString(_ bytes: [UInt8]) -> Result<String, HttpError> {

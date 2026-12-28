@@ -272,16 +272,32 @@ func httpFieldValue(_ text: String) -> Bool {
 
 func httpIsControl(_ c: UInt8) -> Bool { (c < 32 && c != 9) || c == 127 }
 
+// Every field that arrives comes through here, in each version of HTTP.
+//
+// Another version can carry what HTTP/1 uses to separate fields, so a value with a line break
+// becomes a field of its own once somebody passes it on (RFC 9113 section 8.2.1, RFC 9114
+// section 10.3). A value has no control character other than a tab, and no blank at an end.
+// HTTP/1 takes those blanks away before.
+//
 // RFC 9110 section 5.5 allows bytes above 127 and calls them opaque. Text in UTF-8 stays
 // as it is. Other bytes give no reason to refuse the message, unless a program could
 // decide something by a value that it did not get whole.
 func httpReceivedField(_ name: String, _ raw: [UInt8], isSecret: Bool = false) -> Result<HeaderField, HttpError> {
-    if let text = String.fromUtf8(raw) { return .ok(HeaderField(name: name, value: text, isSecret: isSecret)) }
-    if httpNeedsText(name.lowercased()) {
+    let text = String.fromUtf8(raw)
+    if text.isNone && httpNeedsText(name.lowercased()) {
         return .err(.protocolError(f"the value of the HTTP header {name!r} is not valid UTF-8"))
     }
-    if raw.contains(where: httpIsControl) { return .err(.protocolError(f"invalid value for HTTP header {name!r}")) }
-    return .ok(HeaderField(name: name, value: String.fromUtf8Lossy(raw), isSecret: isSecret, received: .some(raw)))
+    // The text of damaged bytes still has every control character and blank of them.
+    let field = httpReceivedText(name, text ?? String.fromUtf8Lossy(raw), isSecret: isSecret)?
+    return .ok(if text.isSome { field } else { field.copy(received: .some(raw)) })
+}
+
+func httpReceivedText(_ name: String, _ value: String, isSecret: Bool = false) -> Result<HeaderField, HttpError> {
+    let bytes = value.utf8
+    if !httpFieldValue(value) || !bytes.isEmpty && (httpIsBlank(bytes[0]) || httpIsBlank(bytes[bytes.count - 1])) {
+        return .err(.protocolError(f"invalid value for HTTP header {name!r}"))
+    }
+    return .ok(HeaderField(name: name, value: value, isSecret: isSecret))
 }
 
 // Headers that say where a message ends, whom it is for, who sent it, what its body is,
