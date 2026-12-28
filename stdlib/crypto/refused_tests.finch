@@ -1,0 +1,154 @@
+// What the ciphers, keys and signatures refuse, and vectors of the standards.
+
+// 2^64 is 1 modulo 3, so one word of all would favor the first number.
+@Test
+func aDrawThatWouldFavorANumberIsRepeated() {
+    let bounds = #require(RandomIntBounds.checked(10, 13, closed: false))
+    #expect(bounds.accept(0).isNone)
+    #expect(bounds.accept(1) == .some(11))
+    #expect(bounds.accept(2) == .some(12))
+    #expect(bounds.accept(3) == .some(10))
+    #expect(bounds.accept(UInt64.max) == .some(10))
+    let even = #require(RandomIntBounds.checked(0, 7, closed: true))
+    #expect(even.accept(0) == .some(0))
+    #expect(even.accept(UInt64.max) == .some(7))
+}
+
+func numbers(_ first: Int, count: Int, step: Int = 1) -> [UInt8] {
+    var out: [UInt8] = []
+    for index in 0..<count { out = out.appending(UInt8(first + index * step)) }
+    return out
+}
+
+func someBytes(_ count: Int) -> [UInt8] {
+    numbers(7, count: count, step: 0)
+}
+
+@Test(arguments: [0, 11, 13, 24])
+func aNonceHasTwelveBytes(_ count: Int) {
+    let key = #require(SymmetricKey.fromBytes(someBytes(32)))
+    let expected: Result<[UInt8], CryptoError> = .err(.invalidNonceLength(12, count))
+    let nonce = someBytes(count)
+    let text = someBytes(40)
+    #expect(ChaCha20Poly1305.new().sealDetached(key: key, nonce: nonce, plaintext: text, aad: []) == expected)
+    #expect(ChaCha20Poly1305.new().openDetached(key: key, nonce: nonce, ciphertext: text, aad: []) == expected)
+    #expect(Aes256Gcm.new().sealDetached(key: key, nonce: nonce, plaintext: text, aad: []) == expected)
+    #expect(Aes256Gcm.new().openDetached(key: key, nonce: nonce, ciphertext: text, aad: []) == expected)
+}
+
+@Test(arguments: [0, 1, 15, 16, 17, 27, 28])
+func aTextWithoutItsTagDoesNotOpen(_ count: Int) {
+    let key = #require(SymmetricKey.fromBytes(someBytes(32)))
+    let text = someBytes(count)
+    let refused: Result<[UInt8], CryptoError> = .err(.authenticationFailed)
+    #expect(ChaCha20Poly1305.new().openDetached(key: key, nonce: someBytes(12), ciphertext: text, aad: []) == refused)
+    #expect(Aes256Gcm.new().openDetached(key: key, nonce: someBytes(12), ciphertext: text, aad: []) == refused)
+    #expect(decrypt(key: key, sealed: text) == refused)
+}
+
+@Test
+func everyByteOfASealedTextCounts() {
+    let key = #require(SymmetricKey.fromBytes(someBytes(32)))
+    let sealed = #require(encrypt(key: key, plaintext: "red".utf8.toArray(), aad: [1]))
+    #expect(sealed.count == 12 + 3 + 16)
+    #expect(decrypt(key: key, sealed: sealed, aad: [1]) == .ok("red".utf8.toArray()))
+    for index in 0..<sealed.count {
+        var changed = sealed
+        changed[index] ^= 1
+        #expect(decrypt(key: key, sealed: changed, aad: [1]) == .err(.authenticationFailed))
+        #expect(decrypt(key: key, sealed: sealed.slice(0..<index), aad: [1]) == .err(.authenticationFailed))
+    }
+}
+
+@Test(arguments: [0, 31, 33, 64])
+func aKeyHasThirtyTwoBytes(_ count: Int) {
+    let bytes = someBytes(count)
+    let refused = CryptoError.invalidKeyLength(32, count)
+    #expect(SymmetricKey.fromBytes(bytes).err() == .some(refused))
+    #expect(X25519PublicKey.fromBytes(bytes).err() == .some(refused))
+    #expect(X25519SecretKey.fromBytes(bytes).err() == .some(refused))
+    #expect(Ed25519VerifyingKey.fromBytes(bytes).err() == .some(refused))
+    #expect(Ed25519SigningKey.fromSeed(bytes).err() == .some(refused))
+}
+
+// The points of low order from https://cr.yp.to/ecdh.html. Each gives a secret that
+// everybody knows.
+@Test(arguments: [
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "0100000000000000000000000000000000000000000000000000000000000000",
+    "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+    "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+])
+func aPeerCannotChooseTheSecret(_ point: String) {
+    let secret = #require(X25519SecretKey.fromBytes(someBytes(32)))
+    let peer = #require(X25519PublicKey.fromBytes(mustHex(point)))
+    #expect(secret.diffieHellman(peerPublic: peer) == .err(.lowOrderPoint))
+    #expect(deriveSharedSessionKey(mySecret: secret, peerPublic: peer).err() == .some(.lowOrderPoint))
+}
+
+// RFC 8032, 7.1, test 1. The second half of a signature is a number below the group
+// order. With the order added, the equation still holds, so it has to be refused
+// (section 5.1.7).
+@Test
+func aSignatureHasOneForm() {
+    let key = #require(Ed25519VerifyingKey.fromBytes(mustHex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")))
+    let good = mustHex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")
+    let other = mustHex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901554c8c7872aa064e049dbb3013fbf29380d25bf5f0595bbe24655141438e7a101b")
+    #expect(key.verify(message: [], signature: good))
+    #expect(!key.verify(message: [], signature: other))
+    #expect(key.verifyChecked(message: [], signature: good).isOk)
+    #expect(key.verifyChecked(message: [], signature: other).err() == .some(.invalidSignature))
+    #expect(!key.verify(message: [], signature: []))
+    #expect(!key.verify(message: [], signature: good.slice(0..<63)))
+    #expect(!key.verify(message: [], signature: good.appending(0)))
+}
+
+// RFC 5869, test cases 2 and 3, and the end of the longest output as Python computes it.
+@Test
+func hkdfFollowsTheStandard() {
+    let long = hkdfSha256(ikm: numbers(0, count: 0x50), salt: numbers(0x60, count: 0x50), info: numbers(0xb0, count: 0x50), outputLength: 82)
+    #expect(long == .ok(mustHex("b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87")))
+    let ikm = numbers(0x0b, count: 22, step: 0)
+    #expect(hkdfSha256(ikm: ikm, info: [], outputLength: 42) == .ok(mustHex("8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8")))
+    let most = #require(hkdfSha256(ikm: ikm, info: [], outputLength: 8160))
+    #expect(most.count == 8160 && most.slice(8144..<8160) == mustHex("de02634126d2e57f47aae9cd77993ea6"))
+}
+
+// https://github.com/P-H-C/phc-winner-argon2, `src/test.c`: "password" with "somesalt".
+@Test
+func aHashOfAnotherProgramIsRead() {
+    let hash = "$argon2id$v=19$m=256,t=2,p=1$c29tZXNhbHQ$nf65EOgLrQMR/uIPnA4rEsF5h7TKyQwu9U1bMCHGi/4"
+    #expect(verifyPassword("password", against: hash) == .ok(true))
+    #expect(verifyPassword("Password", against: hash) == .ok(false))
+    #expect(verifyPassword("", against: hash) == .ok(false))
+}
+
+@Test(arguments: [
+    Argon2Params(mCostKib: 0, tCost: 1, pCost: 1),
+    Argon2Params(mCostKib: 1024, tCost: 0, pCost: 1),
+    Argon2Params(mCostKib: 1024, tCost: 1, pCost: 0),
+    Argon2Params(mCostKib: 8, tCost: 1, pCost: 2),
+    Argon2Params(mCostKib: -1, tCost: 1, pCost: 1),
+    Argon2Params(mCostKib: 1024, tCost: 4_294_967_297, pCost: 1),
+])
+func aHashNeedsUsableCosts(_ params: Argon2Params) {
+    let refused = match hashPassword("a", params: params) {
+        case .err(.passwordHashError(_)) => true
+        case _ => false
+    }
+    #expect(refused)
+}
+
+@Test(arguments: [(0, 7, false, nil), (0, 0, true, .some(0)), (-3, -2, false, .some(-3)), (Int.max, Int.max, true, .some(Int.max))])
+func onlyOneNumberNeedsNoDraw(_ low: Int, _ high: Int, _ closed: Bool, _ only: Int?) {
+    #expect(#require(RandomIntBounds.checked(low, high, closed: closed)).singleton() == only)
+}
+
+@Test(arguments: [-1, 0, 8161])
+func hkdfHasALargestLength(_ length: Int) {
+    let refused = CryptoError.invalidParameter("hkdfSha256 outputLength must be in 1..=8160")
+    #expect(hkdfSha256(ikm: [1], info: [], outputLength: length) == .err(refused))
+}

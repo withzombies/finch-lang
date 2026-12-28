@@ -300,6 +300,7 @@ standard_modules! {
         "crypto/passwords",
         "crypto/crypto_tests",
         "crypto/key_tests",
+        "crypto/refused_tests",
     ],
     "compress" = 27 => STD_COMPRESS [
         "compress/compress",
