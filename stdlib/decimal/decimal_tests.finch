@@ -64,6 +64,10 @@ func exactArithmetic() {
     #expect(f"{dec("9999999999999999999999999998") + Decimal(1)}" == "9999999999999999999999999999")
     #expect(f"{dec("4294967295") * dec("4294967297")}" == "18446744073709551615")
     #expect(f"{dec("99999999999999") * dec("99999999999999")}" == "9999999999999800000000000001")
+    // 2 to the 93rd times 5 to the 40th. Before the zeros go, it has 186 bits.
+    let twos = dec("9903520314283042199192993792")
+    let fives = dec("0.9094947017729282379150390625")
+    #expect(f"{twos * fives}" == "9007199254740992000000000000")
     var total = Decimal(0)
     for _ in 0..<10 { total += dec("0.1") }
     total *= dec("3")
