@@ -1,0 +1,150 @@
+// Every method of the three kinds of lazy values against plain loops over an array.
+
+import iter
+
+// The items whose place fits.
+func at<T>(_ items: [T], _ fits: (Int) -> Bool) -> [T] {
+    var out: [T] = []
+    for i in 0..<items.count { if fits(i) { out = out.appending(items[i]) } }
+    return out
+}
+
+func groups(_ items: [Int], starts: (Int) -> Bool, size: Int, short: Bool) -> [[Int]] {
+    if size <= 0 { return [] }
+    var out: [[Int]] = []
+    for i in 0..<items.count {
+        if starts(i) && (short || i + size <= items.count) { out = out.appending(at(items) { k in k >= i && k - i < size }) }
+    }
+    return out
+}
+
+func numbered(_ items: [Int], from start: Int) -> [(Int, Int)] {
+    var out: [(Int, Int)] = []
+    for i in 0..<items.count { out = out.appending((start + i, items[i])) }
+    return out
+}
+
+// What each kind answers, in one shape. `lists` are those with items, `pairs` those with two.
+struct Answers: Equatable {
+    let lists: [[Int]]
+    let nested: [[[Int]]]
+    let pairs: [[(Int, Int)]]
+    let first: Int?
+    let flags: [Bool]
+    let sums: [Int]
+    let text: String
+}
+
+func small(_ n: Int) -> Bool { n < 4 }
+func half(_ n: Int) -> Int? { if n % 2 == 0 { .some(n / 2) } else { nil } }
+func twice(_ n: Int) -> [Int] { if n == 2 { [] } else { [n, -n] } }
+
+func expected(_ items: [Int], _ n: Int) -> Answers {
+    let count = items.count
+    var lead = 0
+    while lead < count && small(items[lead]) { lead += 1 }
+    var halves: [Int] = []
+    var doubled: [Int] = []
+    var both: [(Int, Int)] = []
+    var hash = 7
+    var firstBig: Int? = nil
+    for i in 0..<count {
+        let item = items[i]
+        if item % 2 == 0 { halves = halves.appending(item / 2) }
+        if item != 2 { doubled = doubled.appending(item).appending(-item) }
+        if i < 3 { both = both.appending((item, [10, 20, 30][i])) }
+        hash = hash * 3 + item
+        if firstBig == nil && item >= 4 { firstBig = .some(item) }
+    }
+    return Answers(
+        lists: [
+            at(items) { i in i < n }, at(items) { i in i >= n }, at(items) { i in i < lead }, at(items) { i in i >= lead }, at(items) { i in n > 0 && i % n == 0 }, halves,
+            items.map { item in item * 2 }, at(items) { i in items[i] < 4 }, items.appending(contentsOf: [8, 9]), doubled, items.sorted(),
+        ],
+        nested: [groups(items, starts: { i in i % n == 0 }, size: n, short: true), groups(items, starts: { _ in true }, size: n, short: false)],
+        pairs: [numbered(items, from: n), numbered(items, from: 0), both],
+        first: firstBig, flags: [items.contains(5), lead == count], sums: [hash, count], text: items.map { item in f"{item}" }.join("-"))
+}
+
+func ofView(_ v: View<Int>, _ n: Int) -> Answers {
+    Answers(
+        lists: [
+            v.take(n)
+                .toArray(), v.drop(n)
+                .toArray(), v.takeWhile(small)
+                .toArray(), v.dropWhile(small)
+                .toArray(), v.stepBy(n).toArray(), v.compactMap(half).toArray(),
+            v.map { i in i * 2 }.toArray(), v.filter(small)
+                .toArray(), v.chain([8, 9]).toArray(), v.flatMap(twice).toArray(), v.sorted(),
+        ],
+        nested: [v.chunked(size: n).toArray(), v.windows(size: n).toArray()],
+        pairs: [v.enumerated(start: n).toArray(), v.enumerated().toArray(), v.zip([10, 20, 30]).toArray()],
+        first: v.first { i in !small(i) }, flags: [v.contains(5), v.all(small)], sums: [v.reduce(7) { a, b in a * 3 + b }, v.count()], text: v.map { i in f"{i}" }.join("-"))
+}
+
+func ofReversible(_ v: ReversibleView<Int>, _ n: Int) -> Answers {
+    Answers(
+        lists: [
+            v.take(n)
+                .toArray(), v.drop(n)
+                .toArray(), v.takeWhile(small)
+                .toArray(), v.dropWhile(small)
+                .toArray(), v.stepBy(n).toArray(), v.compactMap(half).toArray(),
+            v.map { i in i * 2 }.toArray(), v.filter(small)
+                .toArray(), v.chain([8, 9]).toArray(), v.flatMap(twice).toArray(), v.sorted(),
+        ],
+        nested: [v.chunked(size: n).toArray(), v.windows(size: n).toArray()],
+        pairs: [v.enumerated(start: n).toArray(), v.enumerated().toArray(), v.zip([10, 20, 30]).toArray()],
+        first: v.first { i in !small(i) }, flags: [v.contains(5), v.all(small)], sums: [v.reduce(7) { a, b in a * 3 + b }, v.count()], text: v.map { i in f"{i}" }.join("-"))
+}
+
+func ofStream(_ v: Stream<Int>, _ n: Int) -> Answers {
+    Answers(
+        lists: [
+            v.take(n)
+                .toArray(), v.drop(n)
+                .toArray(), v.takeWhile(small)
+                .toArray(), v.dropWhile(small)
+                .toArray(), v.stepBy(n).toArray(), v.compactMap(half).toArray(),
+            v.map { i in i * 2 }.toArray(), v.filter(small)
+                .toArray(), v.chain([8, 9]).toArray(), v.flatMap(twice).toArray(), v.sorted(),
+        ],
+        nested: [v.chunked(size: n).toArray(), v.windows(size: n).toArray()],
+        pairs: [v.enumerated(start: n).toArray(), v.enumerated().toArray(), v.zip([10, 20, 30]).toArray()],
+        first: v.first { i in !small(i) }, flags: [v.contains(5), v.all(small)], sums: [v.reduce(7) { a, b in a * 3 + b }, v.count()], text: v.map { i in f"{i}" }.join("-"))
+}
+
+@Test
+func everyKindAnswersLikeALoop() {
+    let all = [3, 1, 2, 6, 5, 2, 7]
+    for length in 0...all.count {
+        let items = all.prefix(length)
+        for n in -1...8 {
+            let want = expected(items, n)
+            #expect(ofView(view(items), n) == want)
+            #expect(ofReversible(items.view(), n) == want)
+            #expect(ofReversible(items.reversed().view().reversed(), n) == want)
+            #expect(ofStream(items.stream(), n) == want)
+        }
+    }
+}
+
+@Test
+func textsJoinInTheOrderOfTheView() {
+    let words = ["a", "b", "c"]
+    #expect(words.view().join("-") == "a-b-c" && words.view().reversed().join() == "cba")
+    #expect(!anyMatch([1, 2]) { n in n > 2 } && anyMatch([1, 2]) { n in n == 2 })
+}
+
+/// Two traversals of the same view or stream begin again, and leave the rest of a cursor.
+@Test
+func aViewOverACursorGoesOnWhereTheLastOneStopped() {
+    let items = [1, 2, 3, 4, 5, 6]
+    let again = view(items).windows(size: 2).flatMap { pair in pair }.take(3)
+    #expect(again.toArray() == [1, 2, 2] && again.toArray() == [1, 2, 2])
+    let cursor = items.iter()
+    let rest = view(cursor)
+    #expect(rest.takeWhile { n in n < 2 }.toArray() == [1])
+    // The item that ended the prefix is gone.
+    #expect(rest.take(1).toArray() == [3] && rest.toArray() == [4, 5, 6] && rest.toArray().isEmpty)
+}

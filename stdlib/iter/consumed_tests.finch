@@ -1,0 +1,51 @@
+// How far each adapter moves the cursor that it shares.
+
+// The results, then the next item of the source.
+func ran<U: Equatable>(_ adapted: (PullSource<Int>) -> PullSource<U>, take: Int) -> ([U], Int?) {
+    let source = pullFromArray([1, 2, 3, 4, 5, 6])
+    let results = takeNext(adapted(source), count: take)
+    return (results, source.next())
+}
+
+@Test
+func anAdapterReadsNoFurtherThanItSays() {
+    #expect(ran({ s in pullTakeWhile(s) { n in n != 3 } }, take: 9) == ([1, 2], .some(4)))
+    #expect(ran({ s in pullTakeWhile(s) { n in n != 3 } }, take: 2) == ([1, 2], .some(3)))
+    #expect(ran({ s in pullDropWhile(s) { n in n < 3 } }, take: 1) == ([3], .some(4)))
+    #expect(ran({ s in pullDropWhile(s) { n in n % 2 == 1 } }, take: 3) == ([2, 3, 4], .some(5)))
+    #expect(ran({ s in pullStepBy(s, 3) }, take: 2) == ([1, 4], .some(5)))
+    #expect(ran({ s in pullStepBy(s, 0) }, take: 2) == ([], .some(1)))
+    #expect(ran({ s in pullWindows(s, size: 3) }, take: 2) == ([[1, 2, 3], [2, 3, 4]], .some(5)))
+    #expect(ran({ s in pullWindows(s, size: 7) }, take: 1) == ([], nil))
+    #expect(ran({ s in pullCompactMap(s) { n in if n % 2 == 0 { .some(n * 10) } else { nil } } }, take: 2) == ([20, 40], .some(5)))
+    #expect(ran({ s in pullFlatMap(s) { n in [n, n].prefix(n % 3) } }, take: 4) == ([1, 2, 2, 4], .some(5)))
+    #expect(ran({ s in pullZip(s, pullFromArray([7])) }, take: 9) == ([(1, 7)], .some(3)))
+    #expect(ran({ s in pullZip(pullFromArray([7]), s) }, take: 9) == ([(7, 1)], .some(2)))
+}
+
+class Opened { var times: Int = 0 }
+
+@Test
+func aSecondSourceOpensOnlyAfterTheFirst() {
+    let opened = Opened()
+    let both = pullChain(pullFromArray([1, 2])) { opened.times += 1; return pullFromArray([3]) }
+    #expect(takeNext(both, count: 2) == [1, 2] && opened.times == 0)
+    #expect(both.next() == .some(3) && both.next() == nil && both.next() == nil && opened.times == 1)
+    let list = lazyIterable { opened.times += 1; return pullFromArray([5, 6]) }
+    let one = pullSequence(list)
+    #expect(opened.times == 1 && one.next() == .some(5) && one.next() == .some(6) && one.next() == nil && opened.times == 2)
+}
+
+@Test
+func aWindowKeepsItsItemsWhenTheNextOneMoves() {
+    let windows = pullWindows(pullFromArray([1, 2, 3, 4, 5]), size: 2)
+    let first = windows.next()
+    let second = windows.next()
+    #expect(takeNext(windows, count: 9) == [[3, 4], [4, 5]] && first == .some([1, 2]) && second == .some([2, 3]))
+}
+
+@Test
+func aSideSaysWhichInputHadTheItem() {
+    #expect(f"{zipLongest([1, 2], ["a"])!r} {zipLongest([1], ["a", "b"])!r}" ==
+        "[PairOrSide.both(1, \"a\"), PairOrSide.leftOnly(2)] [PairOrSide.both(1, \"a\"), PairOrSide.rightOnly(\"b\")]")
+}
