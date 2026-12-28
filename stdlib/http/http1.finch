@@ -195,7 +195,7 @@ class HttpBodyState {
 impl HttpBodyState {
     func advanceChunk() -> Result<Void, HttpError> {
         if self.needsSeparator {
-            if !(self.reader.readLine(limit: 2)?).isEmpty {
+            if self.reader.readExact(2)? != [13, 10] {
                 return .err(.protocolError("missing CRLF after HTTP chunk payload"))
             }
             self.needsSeparator = false
@@ -205,6 +205,8 @@ impl HttpBodyState {
             case let .some(index) => httpTrimmed(line.slice(utf8: 0..<index) ?? "")
             case nil => httpTrimmed(line)
         }
+        // Blanks may follow the size, but not come before it.
+        if !line.hasPrefix(hex) { return .err(.protocolError("invalid HTTP chunk size")) }
         guard let count = httpParseHexInt(hex) else {
             return .err(.protocolError("invalid HTTP chunk size"))
         }

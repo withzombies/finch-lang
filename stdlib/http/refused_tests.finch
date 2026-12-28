@@ -48,3 +48,28 @@ func anOldRequestHasNoChunks() {
 func aHostIsAName(_ host: String, _ isGood: Bool) {
     #expect(requestBody(f"GET / HTTP/1.1\r\nHost: {host}\r\n\r\n") == if isGood { .ok("") } else { .err(400) })
 }
+
+/// Each chunk has its size as a hexadecimal number, its bytes and a line end.
+// https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1
+@Test(arguments: [
+    ("3\r\nabc\r\n0\r\n\r\n", .ok("abc")), ("a\r\n0123456789\r\nA\r\n0123456789\r\n00\r\n\r\n", .ok("01234567890123456789")), ("0\r\n\r\n", .ok("")),
+    ("003\r\nabc\r\n0\r\n\r\n", .ok("abc")), ("3;a\r\nabc\r\n0;b=\"c d\"\r\n\r\n", .ok("abc")), ("3 ; a=b\r\nabc\r\n0\r\n\r\n", .ok("abc")),
+    // Headers after the last chunk are read and dropped.
+    ("1\r\na\r\n0\r\nX: b\r\nContent-Length: 9\r\n\r\n", .ok("a")),
+    ("1\r\na\r\n0\r\nX b\r\n\r\n", .err(400)), ("1\r\na\r\n0\r\n X: b\r\n\r\n", .err(400)),
+    ("\r\nabc\r\n0\r\n\r\n", .err(400)), ("0x3\r\nabc\r\n0\r\n\r\n", .err(400)), ("+3\r\nabc\r\n0\r\n\r\n", .err(400)), ("-3\r\nabc\r\n0\r\n\r\n", .err(400)),
+    ("3 3\r\nabc\r\n0\r\n\r\n", .err(400)), ("3_0\r\nabc\r\n0\r\n\r\n", .err(400)), ("g\r\nabc\r\n0\r\n\r\n", .err(400)), (";a\r\nabc\r\n0\r\n\r\n", .err(400)),
+    (" 3\r\nabc\r\n0\r\n\r\n", .err(400)), ("3,3\r\nabc\r\n0\r\n\r\n", .err(400)),
+    // 2^64 + 3 and 2^63 are not 3 and not negative.
+    ("10000000000000003\r\nabc\r\n0\r\n\r\n", .err(400)), ("8000000000000000\r\nabc\r\n0\r\n\r\n", .err(400)),
+    // The size and the bytes do not agree.
+    ("2\r\nabc\r\n0\r\n\r\n", .err(400)), ("4\r\nabc\r\n0\r\n\r\n", .err(400)), ("3\r\nabc0\r\n\r\n", .err(400)), ("3\r\nabc\n0\r\n\r\n", .err(400)),
+    ("3\nabc\r\n0\r\n\r\n", .err(400)), ("3\r\nabc\r\n0\n\n", .err(400)), ("3\rabc\r\n0\r\n\r\n", .err(400)),
+])
+func aChunkSaysItsSize(_ chunks: String, _ want: Result<String, Int>) {
+    let headers = "Transfer-Encoding: chunked\r\n\r\n"
+    for size in [1, 2, 16384] {
+        #expect(requestBody(f"POST / HTTP/1.1\r\nHost: a\r\n{headers}{chunks}", size: size) == want)
+        #expect(responseBody(f"HTTP/1.1 200 OK\r\n{headers}{chunks}", size: size).mapError(httpRefusalStatus) == want)
+    }
+}
