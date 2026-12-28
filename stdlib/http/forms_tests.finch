@@ -212,3 +212,21 @@ func aFormPartCannotWriteHeaders() {
     #expect(fileHeaders("f", "é.txt", "text/plain; charset=utf-8") ==
         .ok("Content-Disposition: form-data; name=\"f\"; filename=\"é.txt\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"))
 }
+
+/// The most exact path wins, whatever the order, and a parameter is never empty.
+@Test
+func theMostExactRouteAnswers() {
+    let say: ((String) -> ((RoutedRequest) -> Response) & Send) = { name in { _ in Response.ok(name) } }
+    let paths = ["/a/{x1}", "/{_x}/b", "/a/b", "/{x}/{y}", "/a"]
+    for order in [paths, paths.reversed()] {
+        var builder = Router.builder()
+        for path in order { builder = builder.get(path, handler: say(path)) }
+        let router = #require(builder.post("/a/b", handler: say("post")).build())
+        for (target, want) in [("/a/b", "/a/b"), ("/a/c", "/a/{x1}"), ("/c/b", "/{_x}/b"), ("/c/d", "/{x}/{y}"), ("/a", "/a")] {
+            #expect(router.handle(Request.get(target)).text() == .ok(want))
+        }
+        for target in ["/c", "/a/", "//b", "//", "/a/b/", "/a/b/c"] { #expect(router.handle(Request.get(target)).status == 404) }
+        let refused = router.handle(Request.put("/a/b"))
+        #expect((refused.status, refused.headers.items("allow").count) == (405, 2))
+    }
+}
