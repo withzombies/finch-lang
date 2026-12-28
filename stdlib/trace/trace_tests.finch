@@ -423,3 +423,14 @@ func aSpanThatIsNotSampledKeepsNothing() {
     let two = #require(output.findByName("two"))
     #expect(output.spansForTrace(two.context.traceId).map { span in span.name } == ["three", "two"] && output.count() == 3)
 }
+
+@Test
+func halfOfATraceIdCanBeZero() {
+    for hex in ["00000000000000000000000000000001", "00000000000000010000000000000000"] {
+        let id = #require(TraceId.parseHex(hex))
+        #expect(id.isValid() && id.toHex() == hex)
+    }
+    let span = CompletedSpan(
+        name: "a", context: SpanContext(traceId: TraceId(high: 0, low: 1), spanId: SpanId(value: 1), sampled: true), parentSpanId: nil, kind: .internal, startMicros: 0, durationMicros: 2999, status: .ok, attrs: [], events: [])
+    #expect(span.duration() == time.Duration.milliseconds(2) && formatSpanJsonLine(span).contains("\"status\":{\"code\":\"OK\"}"))
+}

@@ -243,3 +243,20 @@ func aSplitErrorShowsThePlace(_ line: String, _ text: String) { #expect(split(li
 
 @Test
 func anEmptyCommandNeedsAProgram() { #expect(SplitReason.missingProgram.description() == "expected a nonempty executable name") }
+
+/// From Python's `shlex.split`, except for `\\`` in double quotes, where POSIX (XCU 2.2.3) takes
+/// the backslash away.
+@Test(arguments: [
+    ("\"it's\"", ["it's"]), ("'say \"hi\"'", ["say \"hi\""]), ("\"a\\`b\\'c\\a\"", ["a`b\\'c\\a"]), ("'a\\'b", ["a\\b"]), ("a\"b c\"'d e'f", ["ab cd ef"]), ("\\'\\\"", ["'\""]),
+    ("'' \"\" a''", ["", "", "a"]), ("a\\\\b", ["a\\b"]), ("\t'\t'\t", ["\t"]), ("\"\\\\\\\"\"", ["\\\""]), ("'$(x) `y` | ;'", ["$(x) `y` | ;"]), ("\"a;b|c&d<e>f(g)\"", ["a;b|c&d<e>f(g)"]),
+    ("x='1 2'", ["x=1 2"]), ("\\ ", [" "]), ("a\\\tb", ["a\tb"]), ("\"$HOME\" $", ["$HOME", "$"]), ("\"é\"'🚀'\\é", ["é🚀é"]),
+])
+func quotesAndBackslashesMeanWhatAShellSays(_ line: String, _ words: [String]) {
+    #expect(split(line) == .ok(words) && split(join(words).unwrapOr("")) == .ok(words))
+}
+
+/// The offset is that of the byte itself, wherever it is.
+@Test
+func quoteNamesThePlaceOfABadByte() {
+    #expect(quote("aé\0") == .err(SplitError(offset: 3, reason: .nul)) && join(["a", "b\n"]) == .err(SplitError(offset: 1, reason: .shellSyntax)))
+}

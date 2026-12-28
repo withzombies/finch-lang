@@ -120,6 +120,32 @@ func whoeverLeavesDoesNotWaitForAServerThatHangs() {
     }
 }
 
+// The channels close while the connection opens.
+struct LateServer { let server: FeedServer; let channels: Channels }
+
+impl ChannelServer for LateServer {
+    func openForMessages() -> Result<connections.WireStream, PubSubError> {
+        let stream = self.server.openForMessages()
+        self.channels.close()
+        return stream
+    }
+
+    func problem(withChannel channel: String) -> PubSubError? { nil }
+    func listenRequest(_ channel: String) -> [UInt8] { self.server.listenRequest(channel) }
+    func stopRequest(_ channel: String) -> [UInt8] { self.server.stopRequest(channel) }
+    func signRequest() -> [UInt8] { self.server.signRequest() }
+    func messageParser() -> ([UInt8], Int) -> Arrived { self.server.messageParser() }
+}
+
+/// `withFeed` checks that the server has no connection left.
+@Test
+func aConnectionThatOpensTooLateIsClosed() {
+    withFeed { feed, channels in
+        let result = channels.listen(to: "birds", LateServer(server: FeedServer(feed: feed), channels: channels), within: time.Duration.seconds(30), mapError: { e in e }) { _ in .ok(1) }
+        #expect(result == .err(PubSubError.closed) && testing.eventually { feed.opened.read() == 1 })
+    }
+}
+
 /// The connection is given up, and what came whole before the mistake still counts.
 @Test
 func bytesThatAreNotTheProtocolLeadToANewConnection() {
@@ -171,6 +197,8 @@ func onlyWholeMessagesAreTakenFromTheBytes() {
     }
     let (size, found, problem) = allArrived("ok\nbad\nok\n".utf8.toArray(), 0, parse)
     #expect(size == 3 && found == [.answer(nil, 3)] && problem == .some("bad"))
+    let (size, found, problem) = allArrived("xxok\nbad\n".utf8.toArray(), 2, parse)
+    #expect(size == 3 && found == [.answer(nil, 5)] && problem == .some("bad"))
 }
 
 @Test

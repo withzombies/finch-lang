@@ -429,3 +429,12 @@ func aRedactingSinkFollowsItsKeys() {
     sink.copy(sensitiveKeys: []).emit(record)
     #expect(memory.records().map { record in record.attrs.map { attr in attr.value == .redacted } } == [[true, false], [false, true], [false, false]])
 }
+
+@Test
+func aLevelIsReadFromEachName() {
+    for (text, level) in [("trace", Level.trace), ("DEBUG", .debug), ("Info", .info), ("warn", .warn), ("warning", .warn), ("error", .error), (" err\n", .error)] { #expect(Level.parse(text) == .some(level)) }
+    #expect(Level.parse("warnings") == nil && Level.parse("") == nil && Level.warn.isAtLeast(.warn) && !Level.warn.isAtLeast(.error))
+    let record = LogRecord(level: .info, target: "t", message: "m", attrs: [], sequence: 1, elapsedMicros: 2999)
+    #expect(record.elapsed() == time.Duration.milliseconds(2))
+    #expect(f"{AttrValue.int(-3)} {AttrValue.float(1.5)} {AttrValue.flag(false)} {AttrValue.redacted}" == "-3 1.5 false [REDACTED]")
+}

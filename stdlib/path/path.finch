@@ -231,3 +231,10 @@ func testRelative() {
         }
     }
 }
+
+/// From Python's `posixpath.normpath`, which keeps two slashes at the start and is the same for these.
+@Test(arguments: [
+    ("../../a", "../../a"), ("../..", "../.."), ("a/../..", ".."), ("/../..", "/"), ("./..", ".."), ("a/./b//c/..", "a/b"), ("..a/..", "."), ("a/..b", "a/..b"), ("...", "..."), ("/a/../../b", "/b"),
+    ("a/b/../../..", ".."), (".//", "."), ("/.", "/"), ("/a//", "/a"), ("é/..", "."), ("../a/../..", "../.."),
+])
+func testNormalizeKeepsLeadingParents(_ value: String, _ normal: String) { #expect(normalize(value) == normal) }

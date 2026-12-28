@@ -80,9 +80,10 @@ func anEmptyOrWideLineKeepsItsText() {
     #expect(line.truncated(to: 5).plain() == "ab鳥…" && line.truncated(to: 4).plain() == "ab…" && line.truncated(to: 3).render(mode: .always) == "\u{1B}[1mab\u{1B}[0m…")
     #expect(padVisibleRight("abc", width: 3) == "abc" && padVisibleLeft("abc", width: 2) == "abc" && padVisibleLeft("a", width: 3) == "  a")
     #expect(rule(0) == "" && rule(-1) == "" && bar(startCol: 0, spanCols: 1, width: 0) == "" && progressBar(completed: 9, total: 3, width: 3, useUnicode: false) == "###")
+    #expect(badge("a", color: .red, bold: false) == "\u{1B}[31m[a]\u{1B}[0m")
     #expect(badgeSpan("a", color: .red, bold: false) == Span.text("[a]", style: Style.new().fg(.red)))
 }
 
 /// A sequence that the text ends in the middle of has nothing to show.
-@Test(arguments: [("a\u{1B}[31", "a"), ("\u{1B}[", ""), ("a\u{1B}", "a\u{1B}"), ("\u{1B}]b", "\u{1B}]b"), ("\u{1B}[2Ka\u{1B}[1;2Hb", "ab"), ("\u{1B}[@é", "é"), ("", "")])
+@Test(arguments: [("a\u{1B}[31", "a"), ("\u{1B}[", ""), ("a\u{1B}", "a\u{1B}"), ("\u{1B}]b", "\u{1B}]b"), ("\u{1B}[2Ka\u{1B}[1;2Hb", "ab"), ("\u{1B}[@é", "é"), ("\u{1B}[3~a", "a"), ("", "")])
 func onlyWholeSequencesAreTakenOut(_ text: String, _ plain: String) { #expect(stripAnsi(text) == plain) }

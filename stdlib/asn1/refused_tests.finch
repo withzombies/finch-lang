@@ -65,6 +65,7 @@ func bytesAreAValueOrAnError(_ hex: String, _ der: String, _ ber: String) {
     ("3108050040008000c000", true), ("310805004000c0008000", false), ("31048000a100", true), ("3104a0008100", true), ("31048100a000", true), ("31048000a000", true), ("3104a0008000", false),
     // Tags of several bytes.
     ("31099e009f1f009f810000", true), ("31099e009f8100009f1f00", false), ("3106bf1f009f2000", true), ("31069f2000bf1f00", true), ("31069f1f009f1f00", true), ("3106bf1f009f1f00", false),
+    ("31089f8100009f810100", true), ("31089f8101009f810000", false), ("3108bf8100009f810100", true), ("31089f810100bf810000", true), ("3108bf8101009f810000", false), ("31089f8100009f810000", true), ("31043000a000", true), ("3104a0003000", false),
     // Inside other values, and a set of sets.
     ("30083106020106020105", false), ("a0083106020106020105", false), ("310a31030201063103020105", false), ("310a31030201053103020106", true), ("3006020106020105", true), ("a006020106020105", true),
 ])
@@ -181,4 +182,16 @@ func eachErrorOfAsn1HasItsText() {
     for (error, text) in errors { #expect(error.description() == text) }
     let encode: [EncodeError] = [.failed("x"), .ambiguousNull, .unsupportedName("a")]
     #expect(encode.map(mapEncodeError) == [.failed("x"), .ambiguousNull, .unsupportedName("a")])
+}
+
+/// The characters of X.680 section 41.4, and no other one below 128.
+@Test
+func aPrintableStringHasOnlyItsCharacters() {
+    let allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 '()+,-./:=?".utf8.toArray()
+    for byte in 0..<128 {
+        let one = UInt8(byte)
+        let text = String.fromUtf8([one]) ?? ""
+        #expect(encodeDer(.printableString(text)).isOk == allowed.contains(one) && parseDer([19, 1, one]).isOk == allowed.contains(one))
+        #expect(encodeDer(.ia5String(text)) == .ok([22, 1, one]) && parseDer([22, 1, one]) == .ok(.ia5String(text)))
+    }
 }

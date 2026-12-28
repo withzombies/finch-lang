@@ -68,3 +68,9 @@ func aRequestThatCannotBeMetIsAnError() {
     (.invalidByteCount(-1), "byte count -1 is outside 0...67108864"), (.entropy(.invalidParameter("a")), "OS seed unavailable: invalid cryptographic parameter: a"),
 ])
 func aRandomErrorSaysWhatIsWrong(_ error: RandomError, _ text: String) { #expect(error.description() == text) }
+
+@Test
+func aCoinIsTheHighestBit() {
+    let words = ScriptedWords(words: [1, UInt64(1) << 63, (UInt64(1) << 63) - 1])
+    #expect(!words.coin() && words.coin() && !words.coin())
+}

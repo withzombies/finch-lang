@@ -48,7 +48,7 @@ func anEndpointKeepsItsZoneAndRefusesTheRest() {
     for zone in ["", "a]:1", "a%b", "a/b", "a b", "a\n", "a\0", "[a"] { #expect(SocketAddress.of(six, port: 1, zone: zone) == .err(.invalidZone(zone))) }
     #expect(SocketAddress.of(addressOf("1.2.3.4"), port: 1, zone: "en0") == .err(.invalidZone("en0")))
     for port in [-1, 65536, Int.max] { #expect(SocketAddress.of(six, port: port) == .err(.invalidPort(port)) && SocketAddress.of(six, port: port, zone: "en0") == .err(.invalidPort(port))) }
-    #expect(SocketAddress.of(addressOf("1.2.3.4"), port: 80).map { at in f"{at}" } == .ok("1.2.3.4:80"))
+    #expect(SocketAddress.of(addressOf("1.2.3.4"), port: 65535).map { at in f"{at}" } == .ok("1.2.3.4:65535"))
 }
 
 @Test(arguments: [
