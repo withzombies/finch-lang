@@ -128,10 +128,7 @@ impl PostgresWire {
                 }
             } else if tag == 67 {
                 // 'C' CommandComplete
-                let tagStr = match readNullTermString(payload, at: 0) {
-                    case let .ok(p) => p.0
-                    case .err(_) => String.fromUtf8Lossy(payload)
-                }
+                let (tagStr, _) = readNullTermString(payload, at: 0)?
                 rowsAffected = parseCommandCompleteRows(tagStr)
                 finished = true
                 if self.isListen(tagStr) { listens = true } else { isMixed = true }

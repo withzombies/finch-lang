@@ -198,6 +198,17 @@ func pgReadyForQueryHasAState() {
     }
 }
 
+/// The count of the rows is in this text. A cut one would be a wrong count and no error.
+@Test
+func pgCommandCompleteHasItsEnd() {
+    let error = sql.SqlError.protocolError("unterminated C-string in postgres frame")
+    let reply = writeFramed(67, "UPDATE 12".utf8.toArray()).appending(contentsOf: writeFramed(90, [73]))
+    #expect(pgHangsUpAfter(reply, simple: true) { db in db.execute("UPDATE t").map { _ in () } } == (.err(sql.mayBeStored(after: error)), true))
+    #expect(pgHangsUpAfter(reply) { db in db.executeEach("UPDATE t", batch: [[]]) } == (.err(sql.mayBeStored(after: error)), true))
+    let rows = pgRecorded { s in pgHead(s, begins: false) }.appending(contentsOf: reply)
+    #expect(pgHangsUpAfter(rows) { db in db.withRows("SELECT n", params: [], pgNumbers) } == (.err(error), true))
+}
+
 // Reads what refuses a COPY, and answers as the server does.
 func pgEndCopy(_ s: connections.WireStream, extended: Bool) -> Bool {
     guard case let .ok((tag, _)) = readBackendMessage(s) else { return false }

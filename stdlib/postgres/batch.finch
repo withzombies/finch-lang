@@ -100,7 +100,7 @@ impl PostgresWire {
                 match tag {
                     case 67 => {
                         // 'C' CommandComplete
-                        let text = readNullTermString(payload, at: 0).map { pair in pair.0 }.unwrapOr("")
+                        let text = (readNullTermString(payload, at: 0)?).0
                         total += parseCommandCompleteRows(text)
                         if self.isListen(text) { listens = true }
                         answered = true
