@@ -93,6 +93,7 @@ func aStringEndsWhereItBegan(_ value: String, _ column: Int, _ why: String) {
     ("+", "sign without digits"),
     ("-", "sign without digits"),
     ("+01", "leading zeros are not allowed in TOML integers"),
+    ("+0x1", "leading zeros are not allowed in TOML integers"),
     ("-0x1", "leading zeros are not allowed in TOML integers"),
     ("0x", "expected digits after base prefix"),
     ("0o8", "digit out of range for integer radix"),
@@ -158,6 +159,7 @@ func aDateOrTimeIsComplete(_ value: String, _ why: String) {
     ("[a.b]\n[a]\nb = 1", "a.b"),
     ("[[a.b]]\n[a]\nb.c = 1", "a.b"),
     ("[[a.b]]\n[a]\nb = 1", "a.b"),
+    ("[[a]]\nb = 1\nb.c = 2", "a.b"),
     ("a = { b.c = 1, b = 2 }", "b"),
     ("a = { b = { c = 1 }, b.d = 2 }", "b"),
 ])

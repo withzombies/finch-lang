@@ -428,3 +428,12 @@ func anOrderedDictKeepsTheOrderOfTheTables() {
     let wrong: Result<collections.OrderedDict<String, Int>, CodecError> = decode("a = 1\nb = true")
     #expect(wrong == .err(.invalidValue("Int")))
 }
+
+@Test
+func twoArraysOfTablesAreWrittenWhole() {
+    let one: TomlValue = .table([("n", .integer(1))])
+    let two: TomlValue = .table([("n", .integer(2))])
+    let doc: TomlValue = .table([("a", .array([one, two])), ("b", .array([two, one]))])
+    #expect(stringify(doc) == .ok("[[a]]\nn = 1\n\n[[a]]\nn = 2\n\n[[b]]\nn = 2\n\n[[b]]\nn = 1\n"))
+    #expect(parse(#require(stringify(doc))) == .ok(doc))
+}
