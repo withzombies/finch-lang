@@ -102,6 +102,19 @@ func pgScramStepsComeInTheirOrder() {
     for (serve, want) in servers { #expect(pgLoginWith(serve) == .err(want)) }
 }
 
+/// The process and a key of at least 4 bytes. Protocol 3.2 allows a longer key.
+@Test
+func pgTheKeyOfASessionHasEightBytesOrMore() {
+    for size in [0, 3, 4, 7, 8, 12, 260] {
+        let answer = pgLoginWith { s in
+            pgSendAuthInt(s, 0, extra: [])
+            _ = s.writeAll(writeFramed(75, "k".repeating(size).utf8.toArray()))
+            pgSendReady(s, status: pgIdle)
+        }
+        #expect(answer == if size < 8 { .err(.protocolError("truncated BackendKeyData")) } else { .ok(()) })
+    }
+}
+
 @Test
 func pgLoginPassesOverANoticeAndSendsNoNul() {
     let ok = { (s: connections.WireStream) in

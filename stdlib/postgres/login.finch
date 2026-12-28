@@ -85,8 +85,11 @@ impl PostgresConn {
                 if name == "client_encoding" { needUtf8(value)? }
                 paramsMap[name] = value
             } else if tag == 75 {
-                // 'K' BackendKeyData, the process and a key
-                process = Int(bytes.ByteReader.fromBytes(payload).readI32BE().unwrapOr(0))
+                // 'K' BackendKeyData, the process and a key of 4 bytes or more
+                guard payload.count >= 8, let number = bytes.ByteReader.fromBytes(payload).readI32BE().ok() else {
+                    return .err(.protocolError("truncated BackendKeyData"))
+                }
+                process = Int(number)
             } else if tag == 78 {
                 // 'N' NoticeResponse
             } else if tag == 90 {
