@@ -1,0 +1,88 @@
+// Every style and color, read back by a small terminal.
+
+/// ECMA-48 has 30 to 37 and 40 to 47, and aixterm the bright ones from 90 and 100.
+@Test(arguments: [
+    (Color.black, 30), (.red, 31), (.green, 32), (.yellow, 33), (.blue, 34), (.magenta, 35), (.cyan, 36), (.white, 37), (.brightBlack, 90), (.brightRed, 91), (.brightGreen, 92), (.brightYellow, 93),
+    (.brightBlue, 94), (.brightMagenta, 95), (.brightCyan, 96), (.brightWhite, 97),
+])
+func aColorHasItsStandardNumber(_ color: Color, _ number: Int) {
+    #expect(Style.new().fg(color).paint("x") == f"\u{1B}[{number}mx\u{1B}[0m" && Style.new().bg(color).paint("x") == f"\u{1B}[{number + 10}mx\u{1B}[0m")
+    // The palette begins with the same sixteen colors in the same order.
+    let index = if number < 90 { number - 30 } else { number - 82 }
+    let line = Line.from([Span.text("x", style: Style.new().fg(.ansi256(index)))])
+    #expect(line.render(capabilities: .basic) == f"\u{1B}[{number}mx\u{1B}[0m")
+}
+
+@Test
+func aShortcutPaintsInItsColor() {
+    for (painted, number) in [
+        (dim("a"), 2), (underline("a"), 4), (yellow("a"), 33), (blue("a"), 34), (magenta("a"), 35), (cyan("a"), 36), (Style.new().italic().paint("a"), 3), (Style.new().inverse().paint("a"), 7),
+    ] { #expect(painted == f"\u{1B}[{number}ma\u{1B}[0m") }
+    for plain in [dim("a", enabled: false), underline("a", enabled: false), yellow("a", enabled: false), blue("a", enabled: false), magenta("a", enabled: false), cyan("a", enabled: false)] { #expect(plain == "a") }
+}
+
+// Style number `n`: a bit for each attribute, then for a foreground and a background color.
+func style(_ n: Int) -> Style {
+    var out = Style.new()
+    if n & 1 != 0 { out = out.bold() }
+    if n & 2 != 0 { out = out.dim() }
+    if n & 4 != 0 { out = out.italic() }
+    if n & 8 != 0 { out = out.underline() }
+    if n & 16 != 0 { out = out.inverse() }
+    if n & 32 != 0 { out = out.fg(.red) }
+    if n & 64 != 0 { out = out.bg(.blue) }
+    return out
+}
+
+// What a terminal shows: each character with the number of its style, and the number at the end.
+func shown(_ text: String) -> ([(String, Int)], Int) {
+    var out: [(String, Int)] = []
+    var now = 0
+    var code = ""
+    var inCode = false
+    for ch in text {
+        if ch == "\u{1B}" { inCode = true; code = "" } else if inCode && ch == "m" {
+            inCode = false
+            for part in code.split(separator: ";") {
+                now = match part {
+                    case "0" => 0
+                    case "1" => now | 1
+                    case "2" => now | 2
+                    case "3" => now | 4
+                    case "4" => now | 8
+                    case "7" => now | 16
+                    case "31" => now | 32
+                    case "44" => now | 64
+                    case _ => -1
+                }
+            }
+        } else if inCode { if ch != "[" { code = code + ch } } else { out = out.appending((ch, now)) }
+    }
+    return (out, now)
+}
+
+@Test
+func aTerminalShowsEveryChangeOfStyle() {
+    for a in 0..<128 {
+        for b in 0..<128 {
+            let line = Line.from([Span.text("a", style: style(a)), Span.text("b", style: style(b))])
+            #expect(shown(line.render(mode: .always)) == ([("a", a), ("b", b)], 0))
+        }
+    }
+}
+
+@Test
+func anEmptyOrWideLineKeepsItsText() {
+    let none = Line.from([Span.text(""), Span.text("", style: Style.new().bold())])
+    #expect(none == Line.from([]) && none.columns() == 0 && none.render(mode: .always) == "")
+    let line = Line.from([Span.text("ab", style: Style.new().bold()), Span.text("鳥cd")])
+    #expect(line.paddedRight(to: 6) == line && line.paddedLeft(to: 5) == line && line.truncated(to: 6) == line)
+    #expect(line.truncated(to: 5).plain() == "ab鳥…" && line.truncated(to: 4).plain() == "ab…" && line.truncated(to: 3).render(mode: .always) == "\u{1B}[1mab\u{1B}[0m…")
+    #expect(padVisibleRight("abc", width: 3) == "abc" && padVisibleLeft("abc", width: 2) == "abc" && padVisibleLeft("a", width: 3) == "  a")
+    #expect(rule(0) == "" && rule(-1) == "" && bar(startCol: 0, spanCols: 1, width: 0) == "" && progressBar(completed: 9, total: 3, width: 3, useUnicode: false) == "###")
+    #expect(badgeSpan("a", color: .red, bold: false) == Span.text("[a]", style: Style.new().fg(.red)))
+}
+
+/// A sequence that the text ends in the middle of has nothing to show.
+@Test(arguments: [("a\u{1B}[31", "a"), ("\u{1B}[", ""), ("a\u{1B}", "a\u{1B}"), ("\u{1B}]b", "\u{1B}]b"), ("\u{1B}[2Ka\u{1B}[1;2Hb", "ab"), ("\u{1B}[@é", "é"), ("", "")])
+func onlyWholeSequencesAreTakenOut(_ text: String, _ plain: String) { #expect(stripAnsi(text) == plain) }
