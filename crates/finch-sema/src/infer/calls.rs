@@ -192,6 +192,11 @@ impl FnChecker<'_> {
                     .filter(|builtin| base_args.is_none() || builtin.is_container());
                 if let Some(builtin) = builtin {
                     let recv_targs = self.resolve_types(base_args.map_or(&[], Vec::as_slice));
+                    let arity = builtin.params().len();
+                    let (name, given) = (&ty_ident.name, recv_targs.len());
+                    if !self.check_explicit_type_arg_arity(name, arity, given, span) {
+                        return HirExpr::error(span);
+                    }
                     if let Some(res) = self.try_builtin_type_static_call(builtin, &recv_targs, call)
                     {
                         return res;
@@ -208,6 +213,13 @@ impl FnChecker<'_> {
                         self.try_builtin_type_trait_call(builtin, &recv_targs, call)
                     {
                         return found;
+                    }
+                    if builtin.is_container() {
+                        let is_open = recv_targs.is_empty();
+                        let args = builtin.params().iter().map(|_| Ty::Error);
+                        let open = is_open.then(|| builtin.instantiate(args, None));
+                        self.report_no_static_member(&ty_ident.name, open, None, call);
+                        return HirExpr::error(span);
                     }
                 }
             }
@@ -291,7 +303,7 @@ impl FnChecker<'_> {
                 &ident.name,
                 false,
                 &explicit_type_args,
-                args,
+                (&arg_labels, args),
                 expected,
                 span,
             ) {
@@ -352,9 +364,14 @@ impl FnChecker<'_> {
                 );
             }
             if let ExprKind::Ident(ident) = &target.kind {
-                if let Some(built) =
-                    self.builtin_construction(&ident.name, true, &targs, args, expected, span)
-                {
+                if let Some(built) = self.builtin_construction(
+                    &ident.name,
+                    true,
+                    &targs,
+                    (&arg_labels, args),
+                    expected,
+                    span,
+                ) {
                     return built;
                 }
                 if let Some(tdef) = self.lookup_type_def_unqualified(ident) {
@@ -375,7 +392,7 @@ impl FnChecker<'_> {
         self.check_indirect_call(fn_expr, explicit_type_args.len(), args, &arg_labels, span)
     }
 
-    /// A call of the name of a built-in type: `Int(x)`, `Set(items)`.
+    /// A call of the name of a built-in type: `Int(x)`, `Set<Int>()`.
     /// `applied` is set for a callee that is itself `Name<...>`, which is no
     /// conversion. No result means the name is tried as a declared type.
     fn builtin_construction(
@@ -383,13 +400,15 @@ impl FnChecker<'_> {
         name: &str,
         applied: bool,
         targs: &[Ty],
-        args: &[CallArg],
+        (labels, args): (&[Option<String>], &[CallArg]),
         expected: Option<&Ty>,
         span: Span,
     ) -> Option<HirExpr> {
         let builtin = BuiltinType::from_name(name)?;
         Some(match builtin {
-            BuiltinType::Set => self.check_set_ctor(targs, args, expected, span),
+            _ if builtin.is_container() => {
+                self.construct_container(name, builtin, targs, (labels, args), expected, span)
+            }
             BuiltinType::Int(_) | BuiltinType::Float64 if !applied => {
                 self.check_numeric_conversion(builtin.instantiate([], None), args, span)
             }
@@ -400,25 +419,6 @@ impl FnChecker<'_> {
                         .with_primary_label(span, "`Never()` is invalid"),
                 );
                 HirExpr::error(span)
-            }
-            // Only an applied callee builds the empty literal. The parser
-            // gives `Array<Int>()` to the caller as a plain name with type
-            // arguments, and there the name is looked up as a declared type:
-            // `Map` finds the prelude alias. No module can declare `Array` or
-            // `Dictionary`, so those are reported with E0233.
-            BuiltinType::Array | BuiltinType::Dictionary
-                if applied && args.is_empty() && !targs.is_empty() =>
-            {
-                let expected = builtin.params().len();
-                if !crate::collect::check_type_arity(name, expected, targs.len(), span, self.bag) {
-                    return Some(HirExpr::error(span));
-                }
-                let kind = match builtin {
-                    BuiltinType::Array => HirExprKind::ArrayLit(vec![]),
-                    _ => HirExprKind::DictLit(vec![]),
-                };
-                let ty = builtin.instantiate(targs.iter().cloned(), None);
-                HirExpr { kind, ty, span }
             }
             _ => return None,
         })

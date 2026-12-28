@@ -6,7 +6,39 @@ use crate::scanner::{Item, ItemKind, PunctKind};
 
 use super::{AngleRole, ClassifiedItem, QuestionQuestionRole, SignRole, is_value_ending};
 
+/// The braces of `#{1, 2}` get the kinds of square brackets, so every later rule
+/// treats a set literal like an array literal. The text of an item stays.
+fn with_set_brackets<'src>(items: &[Item<'src>]) -> Vec<Item<'src>> {
+    let mut items = items.to_vec();
+    // The kind that closes each open brace.
+    let mut closing = Vec::new();
+    let mut previous = None;
+    for item in items.iter_mut().filter(|item| item.is_code()) {
+        let kind = item.kind;
+        match kind {
+            ItemKind::Punct(PunctKind::LBrace) => {
+                let is_set = previous == Some(ItemKind::Punct(PunctKind::Hash));
+                closing.push(if is_set {
+                    PunctKind::RBracket
+                } else {
+                    PunctKind::RBrace
+                });
+                if is_set {
+                    item.kind = ItemKind::Punct(PunctKind::LBracket);
+                }
+            }
+            ItemKind::Punct(PunctKind::RBrace) => {
+                item.kind = ItemKind::Punct(closing.pop().unwrap_or(PunctKind::RBrace));
+            }
+            _ => {}
+        }
+        previous = Some(kind);
+    }
+    items
+}
+
 pub(super) fn classify_items<'src>(items: &[Item<'src>]) -> Vec<ClassifiedItem<'src>> {
+    let items = &with_set_brackets(items);
     let mut classified: Vec<ClassifiedItem<'src>> = items
         .iter()
         .copied()

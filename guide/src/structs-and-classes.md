@@ -160,8 +160,9 @@ A constant runs no code of your program. So building a struct never waits or fai
 of a field that you left out. The value is built for each new struct, as if you had written it
 there. Prefer a function that returns the struct if a default would have hundreds of parts.
 
-A `Set` is no constant, not even an empty one, so `let tags: Set<String> = []` is `E0301` in a
-struct. Leave the default out and give the type a function that builds the empty value:
+The empty set `#{}` is a constant, so `let tags: Set<String> = #{}` works. A set with items is
+none and gives `E0301` in a struct, because putting the items in runs their `hash`. Leave the
+default out and give the type a function that builds the value:
 
 ```finch
 struct Bird {
@@ -170,19 +171,18 @@ struct Bird {
 }
 
 impl Bird {
-    static func named(_ name: String) -> Bird { Bird(name: name, tags: []) }
+    static func named(_ name: String) -> Bird { Bird(name: name, tags: #{"new"}) }
 }
 
 func main() {
     let bird = Bird.named("wren")
-    precondition(bird.tags.isEmpty)
-    precondition(bird.copy(tags: ["small"]).tags.count == 1)
+    precondition(bird.tags.contains("new"))
+    precondition(bird.copy(tags: #{}).tags.isEmpty)
 }
 ```
 
-If the struct needs the default itself, use `collections.OrderedSet<String>`, which takes `= []`.
-The field of a class or actor takes `= []` for a `Set` too, because its default runs for each
-object. A parameter needs a second function, or the caller passes `[]`.
+The field of a class or actor takes a set with items, because its default runs for each object.
+A parameter needs a second function, or the caller passes the set.
 
 **Reject** a default that needs an object. Copies of a struct share the objects in it, so
 the code that builds the struct should pass the object. Finch reports `E0301` at the part

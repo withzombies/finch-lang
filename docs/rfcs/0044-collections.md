@@ -345,6 +345,7 @@ The traits:
 | `Indexed` | `item(at:) -> Item`, `replacing(at:with:)` | `x[i]`, `x[i] = v`, `x[i] += v` | `get(_:)`, `first`, `last` |
 | `KeyedLiteral` | `static from(entries:)` | `["a": 1]` and `[:]` where this type is expected | |
 | `ListLiteral` | `static from(items:)` | `[1, 2]` and `[]` where this type is expected | |
+| `SetLiteral` | `static from(members:)` | `#{1, 2}` and `#{}` where this type is expected. Added on 27 December 2026 by [answer 199](questions.md), and `[1, 2]` still makes a set too | |
 | `Addable` | `adding(_: Self)` | `a + b`, `a += b` | |
 
 Rules:

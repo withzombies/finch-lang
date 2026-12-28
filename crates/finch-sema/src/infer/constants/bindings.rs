@@ -73,6 +73,7 @@ impl<'ast> Visitor<'ast> for References<'_> {
             | ExprKind::Tuple(_)
             | ExprKind::ArrayLit(_)
             | ExprKind::DictLit(_)
+            | ExprKind::SetLit(_)
             | ExprKind::Unary { .. }
             | ExprKind::Binary { .. }
             | ExprKind::FieldAccess { .. }

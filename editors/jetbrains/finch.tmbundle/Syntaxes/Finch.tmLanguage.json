@@ -561,7 +561,7 @@
       "patterns": [
         {
           "name": "punctuation.section.braces.begin.finch",
-          "match": "\\{"
+          "match": "#?\\{"
         },
         {
           "name": "punctuation.section.braces.end.finch",

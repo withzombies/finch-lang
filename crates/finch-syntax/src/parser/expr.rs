@@ -928,9 +928,44 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// Parses `#expect(expr)` or `#require(expr)` with the source text of `expr`.
+    /// Parses `{}` or `{a, b, c}` after the `#` of a set literal.
+    fn parse_set_expr(&mut self, start: Span, bag: &mut DiagnosticBag) -> Expr {
+        self.bump(); // '{'
+        let mut colon = None;
+        let (items, end) = self.finish_list(&TokenKind::RBrace, bag, |this, bag| {
+            // `#{:}` has no item before its colon.
+            let is_lone_colon = this.at(&TokenKind::Colon);
+            let item = (!is_lone_colon).then(|| this.parse_expr(bag));
+            if this.at(&TokenKind::Colon) {
+                colon.get_or_insert(this.bump().span);
+                if !is_lone_colon {
+                    this.parse_expr(bag);
+                }
+            }
+            item
+        });
+        let span = start.merge_or_self(end);
+        if let Some(colon) = colon {
+            bag.emit(
+                Diagnostic::error("a set holds items and no entries")
+                    .with_code(codes::E0100)
+                    .with_primary_label(colon, "unexpected `:`")
+                    .with_help("a dictionary has square brackets, as in `[\"a\": 1]` or `[:]`"),
+            );
+            return self.expr(ExprKind::Error, span);
+        }
+        self.expr(
+            ExprKind::SetLit(items.into_iter().flatten().collect()),
+            span,
+        )
+    }
+
+    /// Parses `#{...}`, or `#expect(expr)` and `#require(expr)` with the source text of `expr`.
     fn parse_hash_expr(&mut self, bag: &mut DiagnosticBag) -> Expr {
         let start = self.bump().span; // '#'
+        if self.at(&TokenKind::LBrace) {
+            return self.parse_set_expr(start, bag);
+        }
         let kind = match self.cur_kind() {
             TokenKind::Ident(name) if name == "expect" => Some(CheckKind::Expect),
             TokenKind::Ident(name) if name == "require" => Some(CheckKind::Require),
@@ -956,7 +991,7 @@ impl<'src> Parser<'src> {
             None => {
                 let span = self.cur_span();
                 bag.emit(
-                    Diagnostic::error("expected `#expect(...)` or `#require(...)`")
+                    Diagnostic::error("expected `#{...}`, `#expect(...)` or `#require(...)`")
                         .with_code(codes::E0106)
                         .with_primary_label(start.merge_or_self(span), "unknown `#` expression"),
                 );

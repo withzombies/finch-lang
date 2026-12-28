@@ -216,6 +216,8 @@ pub(super) fn primitives(
 /// Constructors the checker handles itself: module, type and call. The
 /// text of each is the row `Type.init`.
 pub(super) const INITIALIZERS: &[(&str, &str, &str)] = &[
+    ("prelude", "Array", "Array<Element>()"),
+    ("prelude", "Dictionary", "Dictionary<K, V>()"),
     ("prelude", "Set", "Set<Element>()"),
     ("prelude", "Atomic", "Atomic(_ initial: Int)"),
     ("prelude", "Mutex", "Mutex(_ initial: T)"),

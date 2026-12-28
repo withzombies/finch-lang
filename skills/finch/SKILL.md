@@ -116,7 +116,7 @@ the program can read these files, so keep secrets out of the folder. The build l
 | `text[0]`, `text.count` as bytes | No integer indexing. `text.utf8.count` for bytes |
 | `{ $0 + 1 }` | `{ n in n + 1 }` |
 | `Double`, `let x: Double = 3` | `Float64`, `let x: Float64 = 3.0`. Convert with `Float64(n)` |
-| `let ids: Set<Int> = [1, 2]` | `Set.from([1, 2])` |
+| `let ids: Set<Int> = [1, 2]`, `Set([1, 2])` | `let ids = #{1, 2}`. Empty: `#{}` with a known type, or `Set<Int>()`. Of an array: `Set.from(items)` |
 | A field or method without `self` | Always `self.field` and `self.method()` |
 | `case 0...5:` | `case let n if (0...5).contains(n) =>` |
 | `case .moved(to: let n)` | `case let .moved(n) =>`, without labels |
@@ -207,8 +207,8 @@ Details that commonly cost a compile:
   missing method or wrong labels.
 - No own type, trait, alias, free function, generic parameter or imported module can
   have the name of a built-in type, such as `Map`, `Set`, `Result` or `Int` (E0209).
-- `Set<T> = []` is no constant (E0301). In a struct leave the default out and add a
-  `static func`, or use `OrderedSet`. Fields of classes and actors take it.
+- A set with items is no constant (E0301), only `#{}` is one. In a struct leave the
+  default out and add a `static func`. Fields of classes and actors take it.
 - Arithmetic traps on overflow. Use `&+`, `&-` and `&*` to wrap. Convert
   number types explicitly with `Int(x)`.
 - A struct gets `+`, `-`, `*`, `/`, `%` from `Addable`, `Additive`,

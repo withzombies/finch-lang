@@ -1,0 +1,29 @@
+// `«T| 1, 2»` is a literal of a `T`, or the call of its trait. `<<k -> v>>` is an entry.
+class Key { let name: Int; let tag: String }
+impl Key {
+    init(_ name: Int, _ tag: String) { self.name = name; self.tag = tag; print(f"  make {name}{tag}") }
+}
+impl Equatable for Key { func equals(_ other: Key) -> Bool { self.name == other.name } }
+// A table can hash a key again when it grows, so only the first time counts.
+let hashes = Atomic(0)
+impl Hashable for Key {
+    func hash(into hasher: Hasher) {
+        if hashes.fetchAdd(1) == 0 { print("  hash") }
+        hasher.combine(self.name)
+    }
+}
+func key(_ name: Int) -> Result<Key, String> { if name == 0 { .err("no key") } else { .ok(Key(name, "k")) } }
+func fails() -> Result<Int, String> {
+    let set: Few<Key> = «Few<Key>| key(1)?, key(0)?, key(2)?»
+    return .ok(set.count)
+}
+func main() {
+    let set: Few<Key> = «Few<Key>| Key(1, "a"), Key(2, "b"), Key(1, "c")»
+    print(set.count)
+    for key in set { if key.name == 1 { print(key.tag) } }
+    print(f"{fails()!r}")
+    let none: Few<Int> = «Few<Int>| »
+    print(none.count)
+    let lists: Few<[Int]> = «Few<[Int]>| [1], [], [1]»
+    print(lists.count)
+}

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use finch_diagnostics::{Diagnostic, Span, codes};
 use finch_syntax::ast::CallArg;
 
+use super::literals::set_of;
 use super::results::{self, CallContext};
 use super::{FnChecker, ResolvedCall};
 use crate::hints;
@@ -13,7 +14,15 @@ use crate::ids::{CallableKey, DefId, WellKnown};
 use crate::resolve::{
     LabelForm, LabelSlot, emit_label_form_mismatch, emit_label_mismatch, match_arguments,
 };
-use crate::ty::Ty;
+use crate::ty::{BuiltinType, Ty};
+
+fn uninferred_argument(parameter: &str, owner: &str, span: Span) -> Diagnostic {
+    hints::cannot_infer(
+        &format!("type argument `{parameter}` for `{owner}`"),
+        span,
+        "supply the type argument or annotate the result",
+    )
+}
 
 impl FnChecker<'_> {
     /// Constructor and static lookups use the declared owner, but keep
@@ -23,7 +32,9 @@ impl FnChecker<'_> {
         let alias = self.ctx.type_aliases.get(&id)?;
         let name = alias.name.clone();
         let params = alias.generics.clone();
-        if args.is_empty() && !params.is_empty() && alias.target.nominal_def().is_some() {
+        let is_constructed = alias.target.nominal_def().is_some()
+            || BuiltinType::of_container(&alias.target).is_some();
+        if args.is_empty() && !params.is_empty() && is_constructed {
             self.bag.emit(hints::cannot_infer(
                 &format!("type arguments for alias `{name}`"),
                 span,
@@ -71,12 +82,10 @@ impl FnChecker<'_> {
             if expanded.is_error() {
                 return HirExpr::error(span);
             }
-            if matches!(expanded, Ty::Dict(_, _)) && args.is_empty() {
-                return HirExpr {
-                    kind: HirExprKind::DictLit(vec![]),
-                    ty: expanded,
-                    span,
-                };
+            if let Some((container, types)) = BuiltinType::of_container(&expanded) {
+                let name = self.ctx.def_name(tdef);
+                let input = (arg_labels, args);
+                return self.construct_container(&name, container, &types, input, None, span);
             }
             if let Some(owner) = expanded.nominal() {
                 (tdef, targs) = owner;
@@ -291,6 +300,57 @@ impl FnChecker<'_> {
         HirExpr::error(span)
     }
 
+    /// `Set<Int>()` and `Set()`, and the same for an array and a dictionary. The
+    /// rule is that of a struct with these parameters and without fields.
+    /// `name` can be that of an alias.
+    pub(super) fn construct_container(
+        &mut self,
+        name: &str,
+        container: BuiltinType,
+        type_args: &[Ty],
+        (arg_labels, args): (&[Option<String>], &[CallArg]),
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> HirExpr {
+        if !args.is_empty() {
+            let form = LabelForm {
+                key: CallableKey::new("init", vec![]),
+                slots: vec![],
+                span: Span::DUMMY,
+            };
+            let hint = Some(hints::filled_container(container));
+            emit_label_form_mismatch(name, arg_labels, span, args, &[form], hint, self.bag);
+            return HirExpr::error(span);
+        }
+        let mut types = type_args.to_vec();
+        if types.is_empty()
+            && let Some(hint) = self.concrete_hint(expected)
+            && let Some((wanted, known)) = BuiltinType::of_container(hint)
+            && wanted == container
+            && !known.iter().any(Ty::contains_infer)
+        {
+            types = known;
+        }
+        let params = container.params();
+        if !self.check_explicit_type_arg_arity(name, params.len(), types.len(), span) {
+            return HirExpr::error(span);
+        }
+        if types.is_empty() {
+            self.bag.emit(uninferred_argument(params[0], name, span));
+            return HirExpr::error(span);
+        }
+        let ty = container.instantiate(types, None);
+        let kind = match container {
+            BuiltinType::Dictionary => HirExprKind::DictLit(vec![]),
+            _ => HirExprKind::ArrayLit(vec![]),
+        };
+        if let Ty::Set(item) = ty {
+            let ty = Ty::Array(item);
+            return set_of(HirExpr { kind, ty, span });
+        }
+        HirExpr { kind, ty, span }
+    }
+
     /// Match a call of a generated initializer against the fields that its
     /// caller can see, in order, and check the values. Returns the type
     /// arguments, the values and the index of the field that each one sets.
@@ -380,11 +440,7 @@ impl FnChecker<'_> {
         let mut types = Vec::with_capacity(generics.len());
         for param in generics {
             let Some(ty) = subst.get(&param.id).filter(|ty| !ty.contains_infer()) else {
-                self.bag.emit(hints::cannot_infer(
-                    &format!("type argument `{}` for `{name}`", param.name),
-                    span,
-                    "supply the type argument or annotate the result",
-                ));
+                self.bag.emit(uninferred_argument(&param.name, name, span));
                 return None;
             };
             types.push(ty.clone());

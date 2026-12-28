@@ -2,6 +2,9 @@
 //! round. The traits of `collections` decide what fits. No type is known by
 //! its name.
 
+use finch_diagnostics::TextEdit;
+
+use super::literals::{set_of, written_form};
 use super::*;
 use crate::language_forms::Form;
 use crate::ty::TypeNames;
@@ -91,9 +94,13 @@ impl TypeNames for NamesIn<'_> {
     }
 }
 
-/// `[]` or `[:]` as the program writes it.
+/// `[]`, `[:]` or `#{}` as the program writes it.
 const fn empty(form: Form) -> &'static str {
-    if form.is_list() { "[]" } else { "[:]" }
+    match form {
+        Form::Entries => "[:]",
+        Form::Members => "#{}",
+        _ => "[]",
+    }
 }
 
 impl FnChecker<'_> {
@@ -141,7 +148,7 @@ impl FnChecker<'_> {
     /// set. Every other `Container` of the same items stands there as well and
     /// is copied first. A value that fits already stays as it is.
     pub(super) fn native_argument(
-        &self,
+        &mut self,
         sig: &FuncSig,
         parameter: &Ty,
         value: HirExpr,
@@ -153,10 +160,8 @@ impl FnChecker<'_> {
             self.where_env.normalize(self.ctx, &ty)
         };
         let wanted = known(subst);
-        let form = match wanted {
-            Ty::Array(_) | Ty::Set(_) => Form::List,
-            Ty::Dict(..) => Form::Entries,
-            _ => return value,
+        let Some(form) = Form::native(&wanted) else {
+            return value;
         };
         let ty = self.where_env.normalize(self.ctx, &value.ty);
         if ty.contains_error()
@@ -199,13 +204,14 @@ impl FnChecker<'_> {
             ty: items.ret,
             span,
         };
-        if matches!(wanted, Ty::Array(_)) {
-            return array;
+        match form {
+            Form::List => array,
+            Form::Members => set_of(array),
+            _ => self.make_from_literal(form, &wanted, array),
         }
-        self.make_from_literal(form, &wanted, array)
     }
 
-    /// `[]` or `[:]` that does not say what it holds.
+    /// `[]`, `[:]` or `#{}` that does not say what it holds.
     pub(super) fn empty_literal(
         &mut self,
         form: Form,
@@ -218,10 +224,10 @@ impl FnChecker<'_> {
             return HirExpr::error(span);
         }
         let Some(wanted) = expected.filter(|ty| !ty.contains_infer()) else {
-            let (what, example) = if form.is_list() {
-                ("element type of empty array", "[Int]")
-            } else {
-                ("key and value types of empty dictionary", "[String: Int]")
+            let (what, example) = match form {
+                Form::Entries => ("key and value types of empty dictionary", "[String: Int]"),
+                Form::Members => ("element type of empty set", "Set<Int>"),
+                _ => ("element type of empty array", "[Int]"),
             };
             self.bag.emit(
                 Diagnostic::error(format!("cannot infer {what} literal `{}`", empty(form)))
@@ -238,23 +244,44 @@ impl FnChecker<'_> {
         let error = Diagnostic::error(format!("type mismatch in empty literal: {detail}"))
             .with_code(codes::E0371)
             .with_primary_label(span, detail);
+        let forms = [Form::Members, Form::List, Form::Entries];
+        let fitting = |ty: &Ty| forms.into_iter().find(|&form| self.takes_literal(form, ty));
         let error = match &wanted {
-            Ty::Array(_) => error.with_help("an empty array is `[]`"),
-            Ty::Dict(..) => error.with_help("an empty dictionary is `[:]`"),
             Ty::Optional(payload) if self.takes_literal(form, payload) => {
                 error.with_suggestion(Suggestion::safe_fix(
                     format!("{}. `finch lint --fix` can do it", hints::WRAP),
                     wrapping::around(span, wrapping::INLINE).to_vec(),
                 ))
             }
-            _ => error.with_hint(self.without_literal(form, &wanted).as_deref()),
+            Ty::Optional(payload) if fitting(payload).is_some() => error.with_hint(
+                fitting(payload)
+                    .map(|form| format!("write `.some({})`", empty(form)))
+                    .as_deref(),
+            ),
+            _ => match fitting(&wanted) {
+                Some(form) => {
+                    let shown = match form {
+                        _ if Form::native(&wanted).is_none() => {
+                            format!("an empty `{}`", self.ctx.display_ty(&wanted))
+                        }
+                        Form::Entries => "an empty dictionary".to_string(),
+                        Form::Members => "an empty set".to_string(),
+                        _ => "an empty array".to_string(),
+                    };
+                    let text = empty(form);
+                    error.with_suggestion(Suggestion::safe_fix(
+                        format!("{shown} is `{text}`. `finch lint --fix` can do it"),
+                        vec![TextEdit {
+                            span,
+                            text: text.to_string(),
+                        }],
+                    ))
+                }
+                None => error.with_hint(self.without_literal(form, &wanted).as_deref()),
+            },
         };
         self.bag.emit(error);
         HirExpr::error(span)
-    }
-
-    fn takes_literal(&self, form: Form, wanted: &Ty) -> bool {
-        self.form_method(form, wanted).is_some()
     }
 
     /// Say how to make a type that no literal makes.
@@ -282,51 +309,51 @@ impl FnChecker<'_> {
         ))
     }
 
-    /// What turns an array or a dictionary into the type that is `expected`.
+    /// What turns an array, a dictionary or a set into the type that is `expected`.
     pub(super) fn made_from(&self, expected: &Ty, value: &HirExpr) -> Option<Suggestion> {
         let wanted = self.where_env.normalize(self.ctx, expected);
         let found = self.where_env.normalize(self.ctx, &value.ty);
+        if let Some(brackets) = self.rebracketed(&wanted, value) {
+            return Some(brackets);
+        }
         if !matches!(wanted, Ty::Struct { .. } | Ty::Class { .. }) || wanted.contains_error() {
             return None;
         }
-        let pairs = match &found {
-            Ty::Dict(key, value) => {
-                Some(Ty::array(Ty::tuple([(**key).clone(), (**value).clone()])))
-            }
-            Ty::Array(_) => None,
-            _ => return None,
+        let written = Form::native(&found)?;
+        // Another collection than an array first gives its items.
+        let (input, is_array) = match &found {
+            Ty::Dict(key, value) => (
+                Ty::array(Ty::tuple([(**key).clone(), (**value).clone()])),
+                false,
+            ),
+            Ty::Set(item) => (Ty::array((**item).clone()), false),
+            _ => (found.clone(), true),
         };
-        let input = pairs.as_ref().unwrap_or(&found);
-        let fits = |form: Form| {
-            let method = self.form_method(form, &wanted)?;
-            let takes = method.params.first()?;
-            self.where_env
-                .are_equal(self.ctx, takes, input)
-                .then_some(form)
+        let fits = |form: &Form| {
+            let method = self.form_method(*form, &wanted);
+            let takes = method.as_ref().and_then(|method| method.params.first());
+            takes.is_some_and(|takes| self.where_env.are_equal(self.ctx, takes, &input))
         };
-        let list = if pairs.is_none() {
-            fits(Form::List)
-        } else {
-            None
+        let forms: &[Form] = match written {
+            Form::Entries => &[Form::Entries],
+            Form::Members => &[Form::Members, Form::List],
+            _ => &[Form::List, Form::Members, Form::Entries],
         };
-        let Some(form) = list.or_else(|| fits(Form::Entries)) else {
-            let form = match value.kind {
-                HirExprKind::ArrayLit(_) => Form::List,
-                HirExprKind::DictLit(_) => Form::Entries,
-                _ => return None,
-            };
+        let label = forms.iter().copied().find(fits).and_then(Form::from_label);
+        let Some(label) = label else {
+            let form = written_form(value)?;
             return self.without_literal(form, &wanted).map(Suggestion::help);
         };
-        let label = if form.is_list() { "items" } else { "entries" };
         let path = path_in(self.ctx, self.module_id, &wanted);
         let shown = path.clone().unwrap_or_else(|| self.ctx.display_ty(&wanted));
-        let (given, ending) = match pairs {
-            Some(_) => ("value.toArray()", ".toArray())"),
-            None => ("...", ")"),
+        let (given, ending) = if is_array {
+            ("...", ")")
+        } else {
+            ("value.toArray()", ".toArray())")
         };
         let help = format!("write `{shown}.from({label}: {given})`");
         // `.toArray()` would bind to the last operand of `a + b`.
-        let is_primary = pairs.is_none()
+        let is_primary = is_array
             || matches!(
                 value.kind,
                 HirExprKind::Local(_) | HirExprKind::ModuleLet(_) | HirExprKind::FieldAccess { .. }

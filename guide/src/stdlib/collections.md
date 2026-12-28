@@ -220,7 +220,7 @@ such values assign each entry in a loop, as in
 
 Unordered copy-on-write hash set of unique `Hashable` elements.
 
-- **Construction**: `Set<Int>()` (empty) or `Set.from([1, 2, 2, 3])`. Passing arguments directly to `Set(...)` is a compile-time error; always use `Set.from(_:)`. `[]` works where the type is known, but not as [the default of a struct field](../structs-and-classes.md#defaults-of-struct-fields).
+- **Construction**: `#{1, 2, 2, 3}`, and `#{}` where the type is known or `Set<Int>()` for an empty one. `Set.from(_:)` makes a set of an existing array. `Set(...)` with arguments is `E0236`. `[1, 2]` and `[]` work too where a set is expected. An empty set can be [the default of a struct field](../structs-and-classes.md#defaults-of-struct-fields).
 - **`Send`**: `Send` when `T: Send`.
 - **Traits**: `Sequence` and `Iterable` (yields `T` unordered), conditionally `Equatable`, `Hashable`, `Debug` when `T` conforms.
 
@@ -472,7 +472,7 @@ func main() {
         json.decode(#"{"wren":5,"owl":1}"#)
     precondition(read == .ok(fields))
 
-    let seen: OrderedSet<String> = ["owl", "wren", "owl"]
+    let seen: OrderedSet<String> = #{"owl", "wren", "owl"}
     precondition(seen.toArray() == ["owl", "wren"])
 }
 ```

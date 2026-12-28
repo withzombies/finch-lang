@@ -113,11 +113,12 @@ impl<T: Hashable> Container for OrderedSet<T> {}
 
 /// The items in the order of the literal. One that stands there twice has its first place.
 impl<T: Hashable> ListLiteral for OrderedSet<T> {
-    static func from(items: [T]) -> OrderedSet<T> {
-        var all = OrderedSet<T>()
-        for item in items { all = all.inserting(item) }
-        return all
-    }
+    static func from(items: [T]) -> OrderedSet<T> { OrderedSet<T>().union(items) }
+}
+
+/// The same as for the list.
+impl<T: Hashable> SetLiteral for OrderedSet<T> {
+    static func from(members: [T]) -> OrderedSet<T> { OrderedSet<T>().union(members) }
 }
 
 /// Two are equal if they have the same items in the same order.
@@ -148,7 +149,7 @@ impl<T: Hashable & Encode> Encode for OrderedSet<T> {
 impl<T: Hashable & Decode> Decode for OrderedSet<T> {
     static func decode<D: Decoder>(from decoder: D) -> Result<OrderedSet<T>, DecodeError> {
         let items: [T] = Array<T>.decode(from: decoder)?
-        let set = OrderedSet<T>.from(items: items)
+        let set = OrderedSet<T>.from(items)
         if set.count < items.count { return .err(.invalidValue("a set with each item once")) }
         return .ok(set)
     }

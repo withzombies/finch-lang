@@ -147,6 +147,54 @@ func doublesAnInteger() {
 }
 
 #[test]
+fn parse_set_literals() {
+    let ast = parse_ok("func f() { #{1, 2}; #{}; #{\n1,\n2,\n}; #{#{1}, [2]}; #{1}.count }");
+    let DeclKind::Func(f) = &ast.decls[0].kind else {
+        panic!("expected Func");
+    };
+    let counts: Vec<Option<usize>> = f.body.as_ref().unwrap().stmts[..4]
+        .iter()
+        .map(|stmt| match &stmt.kind {
+            StmtKind::Expr { expr, .. } => match &expr.kind {
+                ExprKind::SetLit(items) => Some(items.len()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(counts, [Some(2), Some(0), Some(2), Some(2)]);
+}
+
+/// One error at the place, and the declaration after it is still read.
+#[test]
+fn a_wrong_set_literal_gives_one_error() {
+    for (body, at, message) in [
+        (
+            "#{\"a\": 1, \"b\": 2}",
+            ": 1",
+            "a set holds items and no entries",
+        ),
+        ("#{:}", ":}", "a set holds items and no entries"),
+        (
+            "#foo",
+            "#foo",
+            "expected `#{...}`, `#expect(...)` or `#require(...)`",
+        ),
+    ] {
+        let source = format!("func f() {{ {body} }}\nfunc g() {{}}");
+        let mut bag = DiagnosticBag::new();
+        let ast = parse_source(FileId::new(0), &source, &mut bag);
+        let [error] = bag.diagnostics() else {
+            panic!("{body}: {:#?}", bag.diagnostics());
+        };
+        assert_eq!(error.message, message, "{body}");
+        let start = error.labels[0].span.start.to_usize();
+        assert_eq!(start, source.find(at).unwrap(), "{body}");
+        assert_eq!(ast.decls.len(), 2, "{body}");
+    }
+}
+
+#[test]
 fn parse_contextual_keyword_labels_for_and_in() {
     let ast = parse_ok(
         r#"

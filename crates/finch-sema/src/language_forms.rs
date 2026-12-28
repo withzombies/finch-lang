@@ -9,6 +9,7 @@
 
 use crate::collect::SemaContext;
 use crate::ids::{CallableKey, DefId, ModuleId};
+use crate::ty::Ty;
 
 /// A trait of `collections` that the compiler looks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,17 +24,20 @@ pub enum FormTrait {
     ListLiteral,
     /// `[a: b]`
     KeyedLiteral,
+    /// `#{a, b}`
+    SetLiteral,
     /// Its values can stand where a native method takes an array.
     Container,
 }
 
 impl FormTrait {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Lookup,
         Self::Keyed,
         Self::Indexed,
         Self::ListLiteral,
         Self::KeyedLiteral,
+        Self::SetLiteral,
         Self::Container,
     ];
 
@@ -44,12 +48,16 @@ impl FormTrait {
             Self::Indexed => "Indexed",
             Self::ListLiteral => "ListLiteral",
             Self::KeyedLiteral => "KeyedLiteral",
+            Self::SetLiteral => "SetLiteral",
             Self::Container => "Container",
         }
     }
 
     pub const fn is_literal(self) -> bool {
-        matches!(self, Self::ListLiteral | Self::KeyedLiteral)
+        matches!(
+            self,
+            Self::ListLiteral | Self::KeyedLiteral | Self::SetLiteral
+        )
     }
 
     /// Whether an assignment replaces the value that has this trait. A class
@@ -68,6 +76,7 @@ pub enum Form {
     ChangeIndex,
     List,
     Entries,
+    Members,
     /// All items as an array.
     Items,
 }
@@ -80,16 +89,33 @@ impl Form {
             Self::ReadIndex | Self::ChangeIndex => FormTrait::Indexed,
             Self::List => FormTrait::ListLiteral,
             Self::Entries => FormTrait::KeyedLiteral,
+            Self::Members => FormTrait::SetLiteral,
             Self::Items => FormTrait::Container,
         }
     }
 
     pub const fn is_static(self) -> bool {
-        matches!(self, Self::List | Self::Entries)
+        matches!(self, Self::List | Self::Entries | Self::Members)
     }
 
-    pub const fn is_list(self) -> bool {
-        matches!(self, Self::List)
+    /// The form of the literal that makes the native collection `ty`.
+    pub const fn native(ty: &Ty) -> Option<Self> {
+        match ty {
+            Ty::Array(_) => Some(Self::List),
+            Ty::Dict(..) => Some(Self::Entries),
+            Ty::Set(_) => Some(Self::Members),
+            _ => None,
+        }
+    }
+
+    /// The label of `from(...)` in the trait of a literal.
+    pub const fn from_label(self) -> Option<&'static str> {
+        match self {
+            Self::List => Some("items"),
+            Self::Entries => Some("entries"),
+            Self::Members => Some("members"),
+            _ => None,
+        }
     }
 
     pub fn method(self) -> CallableKey {
@@ -98,8 +124,7 @@ impl Form {
             Self::ReadIndex => ("item", &[Some("at")]),
             Self::ChangeKey => ("updating", &[None, None]),
             Self::ChangeIndex => ("updating", &[Some("at"), None]),
-            Self::List => ("from", &[Some("items")]),
-            Self::Entries => ("from", &[Some("entries")]),
+            Self::List | Self::Entries | Self::Members => ("from", &[self.from_label()]),
             Self::Items => ("toArray", &[]),
         };
         let labels = labels.iter().map(|label| label.map(str::to_string));

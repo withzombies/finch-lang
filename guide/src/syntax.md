@@ -74,6 +74,7 @@ parameters and fields need types. Finch infers most local bindings.
 | Optional | `Seat?` | A seat or `nil` |
 | Array | `[Int]` | A sequence of integer values |
 | Dictionary | `[String: Int]` | A mapping from strings to integers |
+| Set | `Set<Int>` | Each integer at most once |
 | [Tuple](basics.md#tuples) | `(String, Int)` | Bind both values with `let (name, count) = pair` |
 | Function | `(String, Int) -> Bool` | A callable value with two inputs |
 | Unit | `Void`, written `()` as a value | No information to return |
@@ -87,6 +88,7 @@ func main() {
     let available: [String: [Int]] = ["C": [7, 8]]
     let seats = available[row] ?? []
     precondition(seats.contains(number))
+    precondition(#{7, 8, 7}.count == 2)
 
     let label = f"{row}{number:02d}"
     precondition(label == "C07")
@@ -96,7 +98,8 @@ func main() {
 ```
 
 A dictionary lookup returns an optional. Here `?? []` supplies an empty
-array if the row is missing. Use `[:]` for an empty dictionary.
+array if the row is missing. Use `[:]` for an empty dictionary. `#{7, 8, 7}`
+is a set, and `#{}` an empty one.
 In [formatted strings](strings-and-collections.md#formatting-with-f-strings),
 `02d` pads a decimal integer to two digits. Without the `f`,
 braces are ordinary characters. The raw string `#"row\seat"#` keeps the backslash.

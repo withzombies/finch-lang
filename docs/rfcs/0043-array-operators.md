@@ -195,7 +195,7 @@ Both forms work on values that the task holds. They share nothing, wait for noth
 
 **Operators for sets and dictionaries,** `a | b` or `a + b`. Turned down by Ryan on 26 December 2026, who prefers the explicit names. For a dictionary the sign does not say which side wins, and a value is lost without a word. Both would be rare: the standard library and `finch-wisps` call `union` twice, `intersection` once and `merging` five times.
 
-**A set written as a literal,** `let s: Set<Int> = [1, 2]`. Turned down with them. `Set.from([1, 2])` says what it makes.
+**A set written as a literal,** `let s: Set<Int> = [1, 2]`. Turned down with them, and replaced on 27 December 2026 by [answer 199](questions.md): `#{1, 2}` is a set without an annotation.
 
 ## Prior art
 

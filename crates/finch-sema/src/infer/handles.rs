@@ -142,46 +142,4 @@ impl FnChecker<'_> {
             ),
         }
     }
-
-    pub(super) fn check_set_ctor(
-        &mut self,
-        type_args: &[Ty],
-        args: &[CallArg],
-        expected: Option<&Ty>,
-        span: Span,
-    ) -> HirExpr {
-        if !args.is_empty() {
-            self.bag.emit(
-                Diagnostic::error(
-                    "`Set()` takes no arguments; use `Set.from([...])` to build from an array",
-                )
-                .with_code(codes::E0236)
-                .with_primary_label(span, "expected 0 arguments"),
-            );
-        }
-        let elem_ty = type_args
-            .first()
-            .cloned()
-            .or_else(|| match self.concrete_hint(expected) {
-                Some(Ty::Set(inner)) => Some((**inner).clone()),
-                _ => None,
-            })
-            .unwrap_or_else(|| {
-                self.bag.emit(
-                    Diagnostic::error("cannot infer element type of empty `Set()`")
-                        .with_code(codes::E0367)
-                        .with_primary_label(
-                            span,
-                            "add a type annotation such as `Set<Int>` or write `Set<Int>()`",
-                        ),
-                );
-                Ty::Error
-            });
-        HirExpr::call(
-            CallTarget::direct(WellKnown::SetCtor.def_id(), vec![elem_ty.clone()]),
-            vec![],
-            Ty::set(elem_ty),
-            span,
-        )
-    }
 }

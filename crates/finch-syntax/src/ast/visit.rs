@@ -374,7 +374,7 @@ pub fn walk_expr<'ast, V: Visitor<'ast>>(v: &mut V, expr: &'ast Expr) {
                 v.visit_expr(&elem.value);
             }
         }
-        ExprKind::ArrayLit(elems) => {
+        ExprKind::ArrayLit(elems) | ExprKind::SetLit(elems) => {
             for elem in elems {
                 v.visit_expr(elem);
             }

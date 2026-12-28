@@ -1,0 +1,10 @@
+  make 1a
+  make 2b
+  make 1c
+  hash
+2
+a
+  make 1k
+err("no key")
+0
+2

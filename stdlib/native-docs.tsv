@@ -20,6 +20,7 @@ Array.forEach	Calls the body once per element in index order on the current task
 Array.get	Returns the element at a zero-based index, or `nil` for an out-of-bounds index.
 Array.hasPrefix	Checks whether the array starts with the given sequence of elements.
 Array.hasSuffix	Checks whether the array ends with the given sequence of elements.
+Array.init	Creates an empty array.
 Array.inserting	Returns an array with a value inserted before the given index. Use `count` to append.
 Array.join	Combines strings with the separator between neighbors. An empty array gives `""`.
 Array.last	Returns the last element satisfying the predicate, or `nil` if none qualifies.
@@ -96,6 +97,7 @@ Dict.merging	Combines both dictionaries. For a key in both, the closure combines
 Dict.removing	Returns a dictionary without this key. An absent key leaves the contents unchanged.
 Dict.values	Collects the values in an array with no guaranteed order. Repeated values are preserved.
 Dictionary	An unordered collection of key and value pairs. Use `[K: V]` for the short spelling.
+Dictionary.init	Creates an empty dictionary.
 Display	Supplies the human-readable text used by `print` and f-string fields.
 Display.description	Returns the text to show when displaying this value.
 Divisible	Gives a struct `/` and `/=`. Both sides have the same type.
@@ -264,7 +266,7 @@ ServiceError	Reports an unavailable or closed service, or a request whose outcom
 ServiceError.case.closed	The service shut down before dispatching this request.
 ServiceError.case.outcomeUnknown	The request started but the caller did not receive a reply. Retrying could repeat a change.
 ServiceError.case.unavailable	The service has no running owner to handle this request.
-Set	An unordered collection that keeps each value once.
+Set	An unordered collection that keeps each value once. A literal is `#{1, 2}`.
 Set.contains	Tests membership using the element's hash and equality.
 Set.filter	Keeps the members that satisfy the predicate.
 Set.from	Collects unique elements from an array or another `Container`.

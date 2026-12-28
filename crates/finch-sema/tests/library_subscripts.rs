@@ -308,7 +308,11 @@ fn an_empty_literal_says_what_the_type_needs() {
     accepted(
         "func test() -> [Int]? { let y: DefaultDict<String, [Int]> = DefaultDict(fallback: []); return y[\"a\"] }\n",
     );
-    for (literal, name) in [("[:]", "KeyedLiteral"), ("[]", "ListLiteral")] {
+    for (literal, name) in [
+        ("[:]", "KeyedLiteral"),
+        ("[]", "ListLiteral"),
+        ("#{}", "SetLiteral"),
+    ] {
         refused(
             &format!("let y: DefaultDict<String, [Int]> = {literal}; _ = y"),
             literal,

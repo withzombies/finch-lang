@@ -7,6 +7,7 @@ use finch_syntax::ast::{Expr, ExprKind, StringPart, UnaryOp};
 use finch_syntax::lexer::float_literal_value;
 
 use super::enum_cases::CaseForm;
+use super::literals::Items;
 use super::{FnChecker, ignore_block, ignore_value, needs_context, results};
 use crate::exhaustiveness::check_match_exhaustiveness;
 use crate::hints::{self, WithHint};
@@ -160,13 +161,6 @@ impl FnChecker<'_> {
         let span = expr.span;
         let literal = self.literal_hint(expr, expected);
         let expected = literal.as_ref().or(expected);
-        // A guard with `if let` would read better, but the Miri that CI pins
-        // does not compile one.
-        if matches!(expr.kind, ExprKind::ArrayLit(_) | ExprKind::DictLit(_))
-            && let Some(value) = self.library_literal(expr, expected)
-        {
-            return value;
-        }
         match &expr.kind {
             ExprKind::Grouped(inner) => self.check_expr(inner, expected),
             ExprKind::IntLit { value, .. } => {
@@ -395,76 +389,14 @@ impl FnChecker<'_> {
                     span,
                 }
             }
-            ExprKind::ArrayLit(elems) => {
-                let exp_elem = match expected {
-                    Some(Ty::Array(inner)) => Some(inner.as_ref()),
-                    _ => None,
-                };
-                if elems.is_empty() {
-                    let Some(item) = exp_elem else {
-                        return self.empty_literal(Form::List, expected, span);
-                    };
-                    return HirExpr {
-                        kind: HirExprKind::ArrayLit(vec![]),
-                        ty: Ty::array(item.clone()),
-                        span,
-                    };
-                }
-                let mut h_elems = Vec::with_capacity(elems.len());
-                let mut elem_ty = exp_elem.cloned();
-                for e in elems {
-                    let he = self.check_literal_item(
-                        e,
-                        &mut elem_ty,
-                        h_elems.iter_mut(),
-                        "array element",
-                    );
-                    h_elems.push(he);
-                }
-                HirExpr {
-                    kind: HirExprKind::ArrayLit(h_elems),
-                    ty: Ty::array(elem_ty.unwrap_or(Ty::Error)),
-                    span,
-                }
+            ExprKind::ArrayLit(items) => {
+                self.check_literal(expr, Form::List, Items::Each(items), expected)
             }
-            ExprKind::DictLit(pairs) => {
-                let (exp_k, exp_v) = match expected {
-                    Some(Ty::Dict(k, v)) => (Some(k.as_ref()), Some(v.as_ref())),
-                    _ => (None, None),
-                };
-                if pairs.is_empty() {
-                    if let (Some(k), Some(v)) = (exp_k, exp_v) {
-                        return HirExpr {
-                            kind: HirExprKind::DictLit(vec![]),
-                            ty: Ty::dict(k.clone(), v.clone()),
-                            span,
-                        };
-                    }
-                    return self.empty_literal(Form::Entries, expected, span);
-                }
-                let mut h_pairs = Vec::with_capacity(pairs.len());
-                let mut k_ty = exp_k.cloned();
-                let mut v_ty = exp_v.cloned();
-                for (k, v) in pairs {
-                    let hk = self.check_literal_item(
-                        k,
-                        &mut k_ty,
-                        h_pairs.iter_mut().map(|(k, _)| k),
-                        "dictionary key",
-                    );
-                    let hv = self.check_literal_item(
-                        v,
-                        &mut v_ty,
-                        h_pairs.iter_mut().map(|(_, v)| v),
-                        "dictionary value",
-                    );
-                    h_pairs.push((hk, hv));
-                }
-                HirExpr {
-                    kind: HirExprKind::DictLit(h_pairs),
-                    ty: Ty::dict(k_ty.unwrap_or(Ty::Error), v_ty.unwrap_or(Ty::Error)),
-                    span,
-                }
+            ExprKind::SetLit(items) => {
+                self.check_literal(expr, Form::Members, Items::Each(items), expected)
+            }
+            ExprKind::DictLit(entries) => {
+                self.check_literal(expr, Form::Entries, Items::Entries(entries), expected)
             }
             ExprKind::Unary { op, operand } => {
                 // Check a negative literal as a single signed value. Its

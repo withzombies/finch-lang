@@ -1162,6 +1162,7 @@ and a literal each call one method of a trait from the module `collections`:
 | `x[index] = v` | `Indexed: Container` | `updating(at:_:)` |
 | `[a, b]` | `ListLiteral` | `static func from(items:)` |
 | `[a: b]` | `KeyedLiteral` | `static func from(entries:)` |
+| `#{a, b}` | `SetLiteral` | `static func from(members:)` |
 
 The rest comes with the trait. `Lookup` also gives `containsKey(_:)` and
 `get(_:default:)`, `Keyed` gives `inserting(_:forKey:)` and `merging`, and
@@ -1230,15 +1231,52 @@ value has to survive, so it is read with `get` and copied if it changes.
 Brackets nest: in `grid[1][0] += 1` the inner update is the change of the outer
 one. `x.get(k)` and `x.get(k, default: d)` count as reads of the entry too.
 
+A literal acts like the call of its trait. `[a, b]` for a type `T` does what
+`T.from(items: [a, b])` does, `[a: b]` what `T.from(entries: [(a, b)])` does and
+`#{a, b}` what `T.from(members: [a, b])` does. The parts are evaluated from left to
+right, each key before its value, and then the value is made. If a `?` leaves
+the statement in between, nothing is made. Arrays, dictionaries and sets have
+these traits too. The compiler makes them without the call, which only saves
+time:
+
+```finch
+import collections
+
+func main() {
+    let seats = ["Ada": 1, "Lin": 2, "Ada": 3]
+    assert(seats == Dictionary<String, Int>.from(entries: [("Ada", 1), ("Lin", 2), ("Ada", 3)]))
+    assert(seats["Ada"] == .some(3))   // the last value counts
+}
+```
+
 A literal takes a library type only where the program writes one: for a
-variable, a parameter, a field or a result. `let list = [1, 2]` is an array.
+variable, a parameter, a field or a result. `let list = [1, 2]` is an array and
+`let set = #{1, 2}` a `Set`. A type can have `ListLiteral` and `SetLiteral`, as `Set`
+and `OrderedSet` do:
+
+```finch
+import collections
+
+struct Badges { let names: [String] }
+
+impl SetLiteral for Badges {
+    static func from(members: [String]) -> Badges { Badges(names: Set.from(members).toArray().sorted()) }
+}
+
+func main() {
+    let badges: Badges = #{"swim", "climb", "swim"}
+    let order: collections.OrderedSet<String> = #{"swim", "climb", "swim"}
+    print(f"{badges.names!r} {order.toArray()!r}")   // ["climb", "swim"] ["swim", "climb"]
+}
+```
+
 Nothing is converted, so a variable that holds an array does not become your
 type. The error names the function that makes one. For a parameter that takes any sequence with known items, such as
 `merging(_:)`, a literal is an array or a dictionary with those items. So
 `rooms.merging(["attic": []])` needs no annotation.
 
-An empty literal can also be a default or a module constant. There `[]` and
-`[:]` are the value `T()`, and `from` does not run:
+An empty literal can also be a default or a module constant. There `[]`,
+`[:]` and `#{}` are the value `T()`, and `from` does not run:
 
 ```finch
 import collections

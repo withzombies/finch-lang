@@ -1,5 +1,9 @@
-// The traits behind `[1, 2]` and `["a": 1]` for a type of a library. The literal makes
+// The traits behind `[1, 2]`, `["a": 1]` and `#{1, 2}` for a type of a library. The literal makes
 // such a type only where the program names it. Everywhere else it stays native.
+//
+// A literal acts like the call `T.from(items:)`, `T.from(entries:)` or `T.from(members:)`, with
+// its parts evaluated from left to right before the call. The compiler makes an array and a
+// dictionary directly, which saves the call and changes nothing else.
 //
 // ```finch
 // import collections
@@ -10,6 +14,8 @@
 //     let walk: Trail = ["lake", "hut"]
 //     precondition(walk == Trail(stops: ["lake", "hut"]))
 //     precondition(length([]) == 0)
+//     let huts: collections.OrderedSet<String> = #{"lake", "hut", "lake"}
+//     precondition(huts.toArray() == ["lake", "hut"])
 // }
 // ```
 
@@ -37,12 +43,27 @@ pub trait KeyedLiteral {
     static func from(entries: [(Self.LiteralKey, Self.LiteralValue)]) -> Self
 }
 
+/// A type that `#{1, 2}` and `#{}` can make where the program names it.
+///
+/// For a type that keeps each item once. It can be a `ListLiteral` too, as `Set` is.
+pub trait SetLiteral {
+    /// The type of each item in the literal.
+    associatedtype LiteralMember
+    /// The value with these items, in the order of the program. An item can stand there
+    /// twice.
+    static func from(members: [Self.LiteralMember]) -> Self
+}
+
 impl<T> ListLiteral for [T] {
     static func from(items: [T]) -> [T] { items }
 }
 
 impl<T: Hashable> ListLiteral for Set<T> {
     static func from(items: [T]) -> Set<T> { Set.from(items) }
+}
+
+impl<T: Hashable> SetLiteral for Set<T> {
+    static func from(members: [T]) -> Set<T> { Set.from(members) }
 }
 
 impl<K: Hashable, V> KeyedLiteral for [K: V] {

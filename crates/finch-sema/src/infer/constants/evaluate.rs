@@ -4,6 +4,7 @@
 
 use finch_diagnostics::Span;
 
+use super::super::literals::written_form;
 use super::super::making::is_made_empty;
 use super::{equality, is_missing, saturation};
 use crate::collect::SemaContext;
@@ -297,6 +298,9 @@ impl Evaluator<'_> {
                 refuse(span, "this conversion is not possible in a constant")
             }
             CallTarget::ClassInit { class_def, .. } => self.object(*class_def, span),
+            CallTarget::Direct { def_id, .. } if *def_id == WellKnown::SetCtor.def_id() => {
+                Ok(ConstValue::EmptySet)
+            }
             CallTarget::Direct { def_id, .. } => {
                 if let (Some(receiver), Some(op)) = (receiver, WellKnown::from_def_id(*def_id))
                     && saturation::folds(op)
@@ -373,21 +377,22 @@ impl Evaluator<'_> {
 
     /// Say which code the call would run.
     fn function(&self, id: DefId, call: &HirExpr) -> Evaluated {
-        if let HirExprKind::Call {
-            target: CallTarget::TraitConformance { trait_def, .. },
-            ..
-        } = &call.kind
-            && self
-                .ctx
-                .form_trait(*trait_def)
-                .is_some_and(FormTrait::is_literal)
-        {
+        let of_trait = match &call.kind {
+            HirExprKind::Call {
+                target: CallTarget::TraitConformance { trait_def, .. },
+                ..
+            } => self.ctx.form_trait(*trait_def),
+            _ => None,
+        };
+        if of_trait.is_some_and(FormTrait::is_literal) || written_form(call).is_some() {
             let (ty, from) = (self.ctx.display_ty(&call.ty), self.ctx.def_name(id));
             // An empty literal would not be a call here.
-            let has_items = call.ty.nominal_def().is_some_and(|def| {
+            let made_empty = |def| {
                 let home = self.ctx.def_module(def);
                 home.is_some_and(|home| is_made_empty(self.ctx, home, def))
-            });
+            };
+            let has_items =
+                matches!(call.ty, Ty::Set(_)) || call.ty.nominal_def().is_some_and(made_empty);
             return refuse(
                 call.span,
                 if has_items {

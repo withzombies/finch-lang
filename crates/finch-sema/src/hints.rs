@@ -14,7 +14,7 @@ use crate::assoc::WhereEnv;
 use crate::collect::{FuncSig, SemaContext};
 use crate::ids::{DefId, ModuleId, PackageId, WellKnown};
 use crate::traits::satisfies_trait;
-use crate::ty::Ty;
+use crate::ty::{BuiltinType, Ty};
 
 pub(crate) trait WithHint {
     fn with_hint(self, hint: Option<&str>) -> Self;
@@ -48,12 +48,21 @@ pub(crate) fn value(name: &str) -> Option<&'static str> {
     })
 }
 
+/// How to make a container with items. Its call takes no arguments.
+pub(crate) const fn filled_container(container: BuiltinType) -> &'static str {
+    match container {
+        BuiltinType::Set => {
+            "write a literal such as `#{1, 2}`, or `Set.from(items)` for the items of another collection"
+        }
+        BuiltinType::Dictionary => "write a literal such as `[\"a\": 1]`",
+        _ => {
+            "write a literal such as `[1, 2]`, or `items.toArray()` for the items of another collection. To repeat a value, use `(0..<count).stream().map { _ in value }.toArray()`"
+        }
+    }
+}
+
 pub(crate) fn function(name: &str) -> Option<&'static str> {
     Some(match name {
-        "Array" => {
-            "write a literal such as `[1, 2]`. To repeat a value, use `(0..<count).stream().map { _ in value }.toArray()`"
-        }
-        "Dictionary" => "write a literal such as `[\"a\": 1]`, or `[:]` with a type annotation",
         "stride" => "use a `while` loop with a `var` counter",
         "Double" | "Float" => "use `Float64(value)`",
         "len" => "use `value.count`",

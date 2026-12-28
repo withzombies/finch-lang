@@ -1231,24 +1231,27 @@ fn a_call_of_a_built_in_type_name_is_decided_by_the_name() {
         ("E0363".to_string(), "Never()".to_string())
     );
 
-    // `Map` is the prelude alias and `Set` has a constructor. `Array` and
-    // `Dictionary` are no declared types, so calling the name finds nothing.
+    // `Map` is the prelude alias. All of them follow the rule for a declared type.
     let sema = assert_ok(
         "func main() { let m = Map<String, Int>(); let s = Set<Int>(); let t: Set<Int> = Set() }",
     );
     let main = &sema.package.modules[&sema.package.root_module].functions[0];
     let types: Vec<String> = main.locals.iter().map(|l| l.ty.to_string()).collect();
     assert_eq!(types, ["[String: Int]", "Set<Int>", "Set<Int>"]);
+    let sema = assert_ok(
+        "func main() { let a = Array<Int>(); let b = Dictionary<String, Int>(); let c: [Int] = Array() }",
+    );
+    let main = &sema.package.modules[&sema.package.root_module].functions[0];
+    let types: Vec<String> = main.locals.iter().map(|l| l.ty.to_string()).collect();
+    assert_eq!(types, ["[Int]", "[String: Int]", "[Int]"]);
     for call in [
         "Array()",
         "Dictionary()",
-        "Array<Int>()",
-        "Dictionary<String, Int>()",
         "Dictionary<Int>()",
         "Array<Int, Int>()",
     ] {
         let source = format!("func main() {{ let x = {call} }}");
-        assert_eq!(only_error(&source), ("E0233".to_string(), call.to_string()));
+        assert_eq!(only_error(&source).0, "E0367", "{call}");
     }
 
     // The module cannot declare a type with one of these names either.

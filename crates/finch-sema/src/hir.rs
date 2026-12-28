@@ -74,6 +74,8 @@ pub enum ConstValue {
     },
     /// Keep every layer, including the distinction between .some(nil) and nil.
     OptionalSome(Box<ConstValue>),
+    /// The only constant set. The use supplies the element type.
+    EmptySet,
 }
 
 /// The values in a struct or an enum case. The declared types let any module
@@ -1682,11 +1684,22 @@ impl HirExpr {
                         .collect(),
                 )
             }
+            ConstValue::EmptySet => {
+                let Ty::Set(item) = ty else {
+                    return Self::error(span);
+                };
+                return Self::empty_set(*item, span);
+            }
             ConstValue::ModuleService { .. } | ConstValue::ModuleAtomic { .. } => {
                 return Self::error(span);
             }
         };
         Self { kind, ty, span }
+    }
+
+    pub(crate) fn empty_set(item: Ty, span: Span) -> Self {
+        let make = CallTarget::direct(crate::ids::WellKnown::SetCtor.def_id(), vec![item.clone()]);
+        Self::call(make, vec![], Ty::set(item), span)
     }
 
     /// Preserve the failing expression's location while suppressing follow-on

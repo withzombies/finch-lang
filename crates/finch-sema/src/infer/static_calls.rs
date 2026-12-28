@@ -407,17 +407,44 @@ impl FnChecker<'_> {
         let help = self
             .constant_help(tdef, &call.member.name)
             .map(|help| format!("{help} without parentheses"));
+        let count = self.ctx.nominal_generics(tdef).len();
+        let open = (recv_targs.is_empty() && count > 0).then(|| {
+            let args = vec![Ty::Error; count];
+            crate::collect::instantiate_nominal(self.ctx, tdef, args, call.span, self.bag)
+        });
+        self.report_no_static_member(&self.ctx.def_name(tdef), open, help, call);
+        HirExpr::error(call.span)
+    }
+
+    /// `open` is the type if the call leaves out its type arguments, with
+    /// `Ty::Error` for each, which has every trait that a bound asks for. The
+    /// method of a trait needs them: it can be another one for each type.
+    pub(super) fn report_no_static_member(
+        &mut self,
+        owner: &str,
+        open: Option<Ty>,
+        help: Option<String>,
+        call: MemberCall<'_>,
+    ) {
+        let member = &call.member.name;
+        let accept = |sig: &FuncSig| match_call_arguments(sig, call.labels, call.args);
+        let of_trait = open.is_some_and(|open| {
+            let env = &self.where_env;
+            !lookup_trait_method_on_ty(self.ctx, &open, member, accept, env, true).is_empty()
+        });
+        let help = help.or_else(|| {
+            of_trait.then(|| {
+                format!("write the type arguments, as in `{owner}<...>.{member}`. The method comes from a trait, and its call does not infer them")
+            })
+        });
         self.bag.emit(
             Diagnostic::error(format!(
-                "type `{}` has no static method or case `{}`",
-                self.ctx.def_name(tdef),
-                call.member.name
+                "type `{owner}` has no static method or case `{member}`"
             ))
             .with_code(codes::E0358)
             .with_primary_label(call.member.span, "not found on type")
             .with_hint(help.as_deref()),
         );
-        HirExpr::error(call.span)
     }
 
     /// Apply the same visibility, ambiguity and conformance rules to calls

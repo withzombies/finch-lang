@@ -169,6 +169,50 @@ func demo(_ text: String, table: [String: Int?]) -> String?? {
 }
 
 #[test]
+fn formats_a_set_like_an_array() {
+    let src = "\
+func demo() {
+let a = # {1,2 , 3 , }
+let b : Set<Int> = #{ }
+let c = #{ [ 1 ],[ ] }
+let d = f\"#{ a } {#{ 1 }.count}\"
+let e = #{
+1,
+2
+}
+if #{1}.contains(1) { print(#{ \"x\" }) }
+}
+";
+    let brackets = |text: &str| {
+        let text = text.replace("# {1,2 , 3 , }", "[1,2 , 3 , ]");
+        let text = text
+            .replace("#{ }", "[ ]")
+            .replace("#{\n1,\n2\n}", "[\n1,\n2\n]");
+        text.replace("#{ [ 1 ],[ ] }", "[ [ 1 ],[ ] ]")
+    };
+    let formatted = fmt_default(src);
+    assert_eq!(fmt_default(&formatted), formatted);
+    for line in [
+        "    let b: Set<Int> = #{}",
+        "    let c = #{[1], []}",
+        "    if #{1}.contains(1) { print(#{\"x\"}) }",
+    ] {
+        assert!(
+            formatted.lines().any(|found| found == line),
+            "{line}\n{formatted}"
+        );
+    }
+    // The lines break where those of an array do.
+    let array = fmt_default(&brackets(src));
+    let lines = |text: &str| -> Vec<String> {
+        text.lines()
+            .map(|line| line.replace("#{", "[").replace('}', "]"))
+            .collect()
+    };
+    assert_eq!(lines(&formatted), lines(&array));
+}
+
+#[test]
 fn formats_par_let_scoped_on_exit_and_control_flow() {
     let src = "\
 func run( _ x : Int ) -> Result< Int , Error > {

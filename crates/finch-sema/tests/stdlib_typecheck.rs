@@ -696,7 +696,7 @@ func check(_ xs: [Int], _ m: Map<String, Int>) {
     let _ = xs.first
     let _ = xs.first(where: { x in x > 0 })
     let _ = m.get("a", default: 0)
-    let s = Set.from([1, 2, 3])
+    let s = #{1, 2, 3}
     let _ = s.isSubset(of: s)
     let _ = s.isSuperset(of: s)
     let _ = s.isDisjoint(with: s)
@@ -711,7 +711,7 @@ func bad() {
     let s = Set()
 }
 "#,
-        "cannot infer element type of empty `Set()`",
+        "cannot infer type argument `T` for `Set`",
     );
 
     // Reject `Set.from` with non-array

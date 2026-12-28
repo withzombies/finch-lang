@@ -464,6 +464,27 @@ pub(super) fn complete_expr(ctx: &SemaContext, expr: &mut HirExpr, ty: &Ty) {
                 complete_argument(ctx, item, element);
             }
         }
+        // An empty set, or one that is made from the array of its items.
+        (
+            HirExprKind::Call {
+                target:
+                    CallTarget::Direct {
+                        def_id, type_args, ..
+                    },
+                args,
+                ..
+            },
+            Ty::Set(element),
+        ) if [WellKnown::SetCtor, WellKnown::SetFromMethod]
+            .map(WellKnown::def_id)
+            .contains(def_id) =>
+        {
+            *type_args = vec![(**element).clone()];
+            let array = Ty::array((**element).clone());
+            for arg in args {
+                complete_argument(ctx, arg, &array);
+            }
+        }
         (HirExprKind::DictLit(pairs), Ty::Dict(key, value)) => {
             for (k, v) in pairs {
                 complete_argument(ctx, k, key);

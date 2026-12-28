@@ -709,7 +709,7 @@ Other value-returning array methods include `appending(contentsOf:)`, `inserting
 ## Dictionaries (`Dictionary<K, V>` / `Map<K, V>` / `[K: V]`)
 
 **Reject** a key that is not `Hashable`, such as a struct `Seat` that does
-not derive it, in `Set.from([Seat(row: 1)])` or a field of type
+not derive it, in `#{Seat(row: 1)}` or a field of type
 `[[Seat: String]]`. The requirement on keys and set members applies inside
 another collection or a generic type too. A `Float64` can be a key: all
 [NaNs](stdlib/prelude.md#nan) are one key, and so are the two zeros.
@@ -785,8 +785,8 @@ Notice that assigning `nil` updates the stored optional value rather than silent
 `Set<T>` stores unique `Hashable` elements with value-returning set algebra operations:
 
 ```finch
-let left = Set.from([1, 2, 3])
-let right = Set.from([3, 4, 5])
+let left = #{1, 2, 3}
+let right = #{3, 4, 5}
 
 let combined = left.union(right)                // {1, 2, 3, 4, 5}
 let common = left.intersection(right)           // {3}
@@ -795,6 +795,51 @@ let exclusive = left.symmetricDifference(right) // {1, 2, 4, 5}
 
 assert(common.isSubset(of: left))
 assert(left.contains(2))
+```
+
+`#{1, 2, 3}` is a set, as `[1, 2, 3]` is an array and `["a": 1]` a dictionary. An item that
+stands there twice counts once. `#{}` is the empty set where the type is known. Without a known
+type, name it: `Set<Int>()`, and in the same way `Array<Int>()` and
+`Dictionary<String, Int>()`. `Set.from(_:)` makes a set of an array that you already have:
+
+```finch
+let birds = ["owl", "wren", "owl"]
+assert(Set.from(birds) == #{"wren", "owl"})
+
+var seen: Set<String> = #{}
+var rows = Array<Int>()
+seen = seen.inserting("owl")
+rows += [seen.count]
+assert(rows == [1])
+```
+
+Where a set is expected, `[1, 2]` and `[]` make one too.
+
+**Reject** an entry with a key in a set. The error `E0100` is at the colon and shows the
+brackets of a dictionary:
+
+```finch,compile_fail
+func main() {
+    print(#{"owl": 1}.count) // a dictionary is `["owl": 1]`
+}
+```
+
+**Reject** an empty set without a type. The error `E0353` is at the literal:
+
+```finch,compile_fail
+func main() {
+    let seen = #{} // write `let seen: Set<Int> = #{}` or `Set<Int>()`
+}
+```
+
+**Reject** a set where an array is expected. The error `E0371` is at the literal, and
+`finch lint --fix` writes the brackets:
+
+```finch,compile_fail
+func main() {
+    let rows: [Int] = #{1, 2} // an array is `[1, 2]`
+    print(rows.count)
+}
 ```
 
 ## Make ordering explicit

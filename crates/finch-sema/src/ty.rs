@@ -136,6 +136,16 @@ impl BuiltinType {
         matches!(self, Self::Array | Self::Set | Self::Dictionary)
     }
 
+    /// The container behind `ty`, and the types of its items.
+    pub fn of_container(ty: &Ty) -> Option<(Self, Vec<Ty>)> {
+        Some(match ty {
+            Ty::Array(item) => (Self::Array, vec![(**item).clone()]),
+            Ty::Set(item) => (Self::Set, vec![(**item).clone()]),
+            Ty::Dict(key, value) => (Self::Dictionary, vec![(**key).clone(), (**value).clone()]),
+            _ => return None,
+        })
+    }
+
     /// The type of an annotation. `args` holds one type for each of
     /// [`params`](Self::params); a missing one becomes an error type.
     pub fn instantiate(self, args: impl IntoIterator<Item = Ty>, self_ty: Option<&Ty>) -> Ty {

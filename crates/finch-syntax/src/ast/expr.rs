@@ -370,6 +370,8 @@ pub enum ExprKind {
     ArrayLit(Vec<Expr>),
     /// Dictionary literal `["a": 1]` or `[:]`.
     DictLit(Vec<(Expr, Expr)>),
+    /// Set literal `#{1, 2, 3}` or `#{}`.
+    SetLit(Vec<Expr>),
     /// Prefix unary expression (`-x`, `!flag`, `~mask`).
     Unary {
         op: UnaryOp,

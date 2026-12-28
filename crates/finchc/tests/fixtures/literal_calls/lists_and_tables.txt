@@ -1,0 +1,39 @@
+order
+  say 1
+  say 2
+  say 1
+3
+  say 1
+  say 2
+  say 3
+  say 4
+2
+[1, 2, 2, 3]
+some(4) some(5)
+twice
+  make 1a
+  make 2b
+  make 1c
+  hash
+2
+a last
+fails
+  load 1
+  load 2
+err("no load")
+  dropped 21
+  say 1
+  load 1
+  say 2
+  load 2
+  say 3
+err("no load")
+  dropped 21
+ends
+  load 4
+  load 5
+1
+  dropped 45
+traits
+owl 2, wren low
+wren low

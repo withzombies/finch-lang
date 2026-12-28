@@ -311,3 +311,115 @@ func main() {{
     let printed = "2 some(12) some(10) false\nowl 55\nibis 30\nauk 1\n80 1\n";
     check_both("wrapping", &source, printed);
 }
+
+// A literal acts like the call of its trait: `[a, b]` like `T.from(items:)`, `[a: b]` like
+// `T.from(entries:)` and `#{a, b}` like `T.from(members:)`. The native collections are made
+// without that call, which nothing may show
+// (`guide/src/traits-and-generics.md#brackets-and-literals`).
+
+const LITERAL_TYPES: &str = include_str!("fixtures/literal_calls/types.finch");
+
+/// Order of the parts, a key that stands there twice, `?` between the parts,
+/// values of a trait type, and what is released after a failure.
+const LISTS_AND_TABLES: &str = include_str!("fixtures/literal_calls/lists_and_tables.finch");
+const LISTS_AND_TABLES_PRINT: &str = include_str!("fixtures/literal_calls/lists_and_tables.txt");
+const SETS: &str = include_str!("fixtures/literal_calls/sets.finch");
+const SETS_PRINT: &str = include_str!("fixtures/literal_calls/sets.txt");
+
+/// Every `«T| 1, 2»` of the fixture as `write` spells it.
+fn write_literals(source: &str, write: impl Fn(&str, &str) -> String) -> String {
+    let mut parts = source.split('«');
+    let mut text = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let (inside, rest) = part.split_once('»').unwrap_or((part, ""));
+        let (ty, items) = inside.split_once("| ").unwrap_or((inside, ""));
+        text.push_str(&write(ty, items));
+        text.push_str(rest);
+    }
+    text
+}
+
+fn literals(source: &str, [open, close]: [&str; 2]) -> String {
+    write_literals(source, |_, items| {
+        let items = items.replace("<<", "").replace(" ->", ":");
+        format!("{open}{}{close}", items.replace(">>", ""))
+    })
+}
+
+fn calls(source: &str, label: &str) -> String {
+    write_literals(source, |ty, items| {
+        let label = if ty.starts_with("Table") {
+            "entries"
+        } else {
+            label
+        };
+        let items = items.replace("<<", "(").replace(" ->", ",");
+        format!("{ty}.from({label}: [{}])", items.replace(">>", ")"))
+    })
+}
+
+fn literal_program(aliases: &str, body: &str) -> String {
+    let rest = body.split_once('\n').map_or("", |(_, rest)| rest);
+    format!("import collections\nimport iter\n{LITERAL_TYPES}{aliases}{rest}")
+}
+
+#[test]
+fn a_list_or_a_table_acts_like_its_call() {
+    for (name, table, list) in [
+        ("native", "[K: V]", "[T]"),
+        ("own", "OwnTable<K, V>", "OwnList<T>"),
+        ("standard", "OrderedDict<K, V>", "Deque<T>"),
+    ] {
+        let aliases =
+            format!("typealias Table<K: Hashable, V> = {table}\ntypealias List<T> = {list}\n");
+        let literal = literal_program(&aliases, &literals(LISTS_AND_TABLES, ["[", "]"]));
+        check_all(name, &literal, LISTS_AND_TABLES_PRINT);
+        let call = literal_program(&aliases, &calls(LISTS_AND_TABLES, "items"));
+        check_both(name, &call, LISTS_AND_TABLES_PRINT);
+    }
+}
+
+#[test]
+fn a_set_acts_like_its_call() {
+    for (name, set, is_list) in [
+        ("native", "Set<T>", true),
+        ("own", "OwnSet<T>", false),
+        ("standard", "OrderedSet<T>", true),
+    ] {
+        let aliases = format!("typealias Few<T: Hashable> = {set}\n");
+        let check = |body: String| check_both(name, &literal_program(&aliases, &body), SETS_PRINT);
+        let literal = literal_program(&aliases, &literals(SETS, ["#{", "}"]));
+        // The interpreter has no `containsKey`, which an `OrderedSet` needs.
+        let run = if name == "standard" {
+            check_both
+        } else {
+            check_all
+        };
+        run(name, &literal, SETS_PRINT);
+        check(calls(SETS, "members"));
+        if is_list {
+            check(literals(SETS, ["[", "]"]));
+            check(calls(SETS, "items"));
+        }
+    }
+}
+
+/// `#` before a field of an f-string stays text, and a field can hold a set.
+#[test]
+fn a_set_literal_stands_beside_the_other_forms_with_a_number_sign() {
+    let source = "func main() {
+    let n = 3
+    print(f\"#{n} ##{n} {#{n, n}.count} {#{f\"#{n}\"}!r}\")
+    print(#\"#{n}\"#)
+    let birds = #{
+        \"owl\",
+        \"wren\",
+        \"owl\",
+    }
+    print(birds == #{\"wren\", \"owl\"} && birds == Set.from([\"owl\", \"wren\"]))
+    let none: Set<String> = #{}
+    print(none.isEmpty && none == Set<String>())
+}
+";
+    check_all("signs", source, "#3 ##3 1 [\"#3\"]\n#{n}\ntrue\ntrue\n");
+}

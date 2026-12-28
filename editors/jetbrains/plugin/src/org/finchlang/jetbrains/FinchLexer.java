@@ -120,7 +120,8 @@ public final class FinchLexer extends LexerBase {
                 return QUOTE_OPEN;
             }
         }
-        if (c == '@' || c == '#') {
+        // In `#{1, 2}` the brace opens the set, so `#` stands alone.
+        if (c == '@' || (c == '#' && at(end + 1) != '{')) {
             ++end;
             if (c == '#') while (take('#')) { /* unfinished raw delimiter */ }
             consumeName();

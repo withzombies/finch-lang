@@ -1,0 +1,12 @@
+struct OwnList<T> { let items: [T]; var count: Int { self.items.count } }
+impl<T> OwnList<T> { func toArray() -> [T] { self.items } }
+impl<T> ListLiteral for OwnList<T> { static func from(items: [T]) -> OwnList<T> { OwnList(items: items) } }
+struct OwnTable<K: Hashable, V> { let table: [K: V]; var count: Int { self.table.count } }
+impl<K: Hashable, V> KeyedLiteral for OwnTable<K, V> {
+    static func from(entries: [(K, V)]) -> OwnTable<K, V> { OwnTable(table: Dictionary<K, V>.from(entries: entries)) }
+}
+impl<K: Hashable, V> Lookup for OwnTable<K, V> { func get(_ key: K) -> V? { self.table[key] } }
+impl<K: Hashable, V> Sequence for OwnTable<K, V> { func iter() -> iter.PullSource<(K, V)> { iter.pullFromArray(self.table.toArray()) } }
+struct OwnSet<T: Hashable> { let items: Set<T>; var count: Int { self.items.count } }
+impl<T: Hashable> SetLiteral for OwnSet<T> { static func from(members: [T]) -> OwnSet<T> { OwnSet(items: Set.from(members)) } }
+impl<T: Hashable> Sequence for OwnSet<T> { func iter() -> iter.PullSource<T> { iter.pullFromArray(self.items.toArray()) } }

@@ -36,11 +36,12 @@ fn an_initializer_row_without_its_type_is_an_error() {
     let mut modules = BTreeMap::from([("prelude".to_owned(), Module::default())]);
     assert_eq!(
         native::initializers(&native::docs().unwrap(), &mut modules).unwrap_err(),
-        "missing type prelude.Set for its initializer"
+        "missing type prelude.Array for its initializer"
     );
     let modules = collect::load(SupportedTarget::MacOsArm64).unwrap();
     for (module, owner, sig) in [
         ("prelude", "Set", "Set<Element>()"),
+        ("prelude", "Array", "Array<Element>()"),
         ("tasks", "Pool", "tasks.Pool(limit: Int)"),
     ] {
         let found = modules[module].items[owner]

@@ -50,6 +50,7 @@ mod enum_cases;
 mod expr;
 mod function_values;
 mod handles;
+mod literals;
 mod making;
 mod members;
 mod methods;

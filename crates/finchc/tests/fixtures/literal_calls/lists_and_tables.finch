@@ -1,0 +1,80 @@
+// `«T| 1, 2»` is a literal of a `T`, or the call of its trait. `<<k -> v>>` is an entry.
+class Key { let name: Int; let tag: String }
+impl Key {
+    init(_ name: Int, _ tag: String) { self.name = name; self.tag = tag; print(f"  make {name}{tag}") }
+}
+impl Equatable for Key { func equals(_ other: Key) -> Bool { self.name == other.name } }
+// A table can hash a key again when it grows, so only the first time counts.
+let hashes = Atomic(0)
+impl Hashable for Key {
+    func hash(into hasher: Hasher) {
+        if hashes.fetchAdd(1) == 0 { print("  hash") }
+        hasher.combine(self.name)
+    }
+}
+// `drop` cannot print, so it adds a digit.
+let dropped = Atomic(0)
+class Load { let digit: Int }
+impl Load { init(_ digit: Int) { self.digit = digit; print(f"  load {digit}") } }
+impl Drop for Load { func drop() { dropped.add(dropped.read() * 9 + self.digit) } }
+trait Named { func name() -> String }
+struct Owl { let age: Int }
+struct Wren { let nest: String }
+impl Named for Owl { func name() -> String { f"owl {self.age}" } }
+impl Named for Wren { func name() -> String { f"wren {self.nest}" } }
+func say(_ n: Int) -> Int { print(f"  say {n}"); return n }
+func load(_ digit: Int) -> Result<Load, String> { if digit == 0 { .err("no load") } else { .ok(Load(digit)) } }
+
+func report() { print(f"  dropped {dropped.read()}"); dropped.add(-dropped.read()) }
+
+func order() {
+    print("order")
+    let list: List<Int> = «List<Int>| say(1), say(2), say(1)»
+    print(list.count)
+    let table: Table<Int, Int> = «Table<Int, Int>| <<say(1) -> say(2)>>, <<say(3) -> say(4)>>»
+    print(table.count)
+    var n = 1
+    let next = { () -> Int in n += 1; return n }
+    let seen: List<Int> = «List<Int>| n, next(), n, next()»
+    print(f"{seen.toArray()!r}")
+    let pairs: Table<Int, Int> = «Table<Int, Int>| <<n -> next()>>, <<n -> next()>>»
+    print(f"{pairs[3]!r} {pairs[4]!r}")
+}
+func twice() {
+    print("twice")
+    let table: Table<Key, String> = «Table<Key, String>| <<Key(1, "a") -> "first">>, <<Key(2, "b") -> "other">>, <<Key(1, "c") -> "last">>»
+    print(table.count)
+    for (key, value) in table { if key.name == 1 { print(f"{key.tag} {value}") } }
+}
+func fails() -> Result<Int, String> {
+    let list: List<Load> = «List<Load>| load(1)?, load(2)?, load(0)?, load(3)?»
+    return .ok(list.count)
+}
+func failsLate() -> Result<Int, String> {
+    let table: Table<Int, Load> = «Table<Int, Load>| <<say(1) -> load(1)?>>, <<say(2) -> load(2)?>>, <<say(3) -> load(0)?>>»
+    return .ok(table.count)
+}
+func ends() {
+    print("ends")
+    let table: Table<Int, Load> = «Table<Int, Load>| <<1 -> Load(4)>>, <<1 -> Load(5)>>»
+    print(table.count)
+}
+func traits() {
+    print("traits")
+    let list: List<any Named> = «List<any Named>| Owl(age: 2), Wren(nest: "low")»
+    print(list.toArray().map { bird in bird.name() }.join(", "))
+    let table: Table<Int, any Named> = «Table<Int, any Named>| <<1 -> Owl(age: 2)>>, <<2 -> Wren(nest: "low")>>»
+    if let bird = table[2] { print(bird.name()) }
+}
+func main() {
+    order()
+    twice()
+    print("fails")
+    print(f"{fails()!r}")
+    report()
+    print(f"{failsLate()!r}")
+    report()
+    ends()
+    report()
+    traits()
+}
