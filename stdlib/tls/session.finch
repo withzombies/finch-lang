@@ -46,7 +46,7 @@ impl TlsSession {
             return .err(.invalidConfig("serverName must not be empty"))
         }
         let wire = rt_tls_client_new(serverName, config.encodeWire())
-        let payload = tlsCheckWireOk(wire)?
+        let payload = tlsCheckSetup(wire)?
         let (sessionId, helloStart) = tlsReadI64BE(payload, 0)?
         let clientHello = payload.slice(helloStart..<payload.count)
         return .ok((TlsSession(sessionId: sessionId), clientHello))
@@ -58,7 +58,7 @@ impl TlsSession {
             return .err(.invalidConfig("server certPem and keyPem must not be empty"))
         }
         let wire = rt_tls_server_new(config.certPem, config.keyPem, config.encodeAlpnWire())
-        let payload = tlsCheckWireOk(wire)?
+        let payload = tlsCheckSetup(wire)?
         let (sessionId, _) = tlsReadI64BE(payload, 0)?
         return .ok(TlsSession(sessionId: sessionId))
     }

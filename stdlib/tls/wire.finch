@@ -69,13 +69,21 @@ func tlsReadLenU16Bytes(_ data: [UInt8], _ offset: Int) -> Result<([UInt8], Int)
     return .ok((data.slice(start..<(start + len)), start + len))
 }
 
+// For the start of a session and a new certificate. No peer has said anything yet, so every
+// error comes from the configuration.
+func tlsCheckSetup(_ wire: [UInt8]) -> Result<[UInt8], TlsError> {
+    tlsCheckWireOk(wire).mapError { error in
+        match error {
+            case let .certificateError(message) | .handshakeFailed(message) => .invalidConfig(message)
+            case _ => error
+        }
+    }
+}
+
 func tlsClassifyError(_ msg: String) -> TlsError {
     let low = msg.lowercased()
     if low.contains("cert") || low.contains("unknownissuer") || low.contains("notvalidforname") || low.contains("invalidcertificate") {
         return .certificateError(msg)
-    }
-    if low.contains("invalid") && (low.contains("pem") || low.contains("key") || low.contains("server name") || low.contains("dns")) {
-        return .invalidConfig(msg)
     }
     return .handshakeFailed(msg)
 }

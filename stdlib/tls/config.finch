@@ -158,7 +158,7 @@ impl SelfSignedIdentity {
             return .err(.invalidConfig("hostnamesCsv must not be empty"))
         }
         let wire = rt_tls_self_signed_cert(trimmed)
-        let payload = tlsCheckWireOk(wire)?
+        let payload = tlsCheckSetup(wire)?
         let (certBytes, keyOffset) = tlsReadLenU32Bytes(payload, 0)?
         let (keyBytes, _) = tlsReadLenU32Bytes(payload, keyOffset)?
         guard let certPem = String.fromUtf8(certBytes) else {

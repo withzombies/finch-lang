@@ -17,6 +17,39 @@ func inMemory() -> Result<Ends, TlsError> {
     return .ok(Ends(client: client, server: server?, near: near, far: far))
 }
 
+func setupError<T>(_ result: Result<T, TlsError>) -> String {
+    match result {
+        case .ok(_) => "none"
+        case let .err(.invalidConfig(message)) => message
+        case let .err(other) => f"{other!r}"
+    }
+}
+
+/// Nobody else has said anything yet, so every error at the start is one of the configuration.
+@Test
+func aSessionNeedsAValidConfiguration() {
+    let (mine, other) = (#require(SelfSignedIdentity.generate(["localhost"])), #require(SelfSignedIdentity.generate(["localhost"])))
+    let web = TlsClientConfig.defaultWebpki()
+    let broken = "-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n"
+    let client: (String, TlsClientConfig) -> String = { name, config in setupError(TlsSession.client(serverName: name, config: config)) }
+    let server: (String, String) -> String = { cert, key in setupError(TlsSession.server(config: TlsServerConfig.fromPem(certPem: cert, keyPem: key))) }
+
+    #expect(client("localhost", web) == "none" && server(mine.certPem, mine.keyPem) == "none")
+    #expect(client("", web) == "serverName must not be empty")
+    #expect(client("a b", web) == "invalid TLS server name")
+    #expect(client("localhost", web.withRootCaPem("x")) == "no valid CA certificates in PEM")
+    #expect(client("localhost", web.withRootCaPem(broken)).hasPrefix("failed to parse PEM certificate: "))
+    #expect(client("localhost", web.withClientIdentity(certPem: mine.certPem, keyPem: "")) == "no private key found in PEM")
+    #expect(client("localhost", web.withClientIdentity(certPem: "", keyPem: mine.keyPem)) == "empty client certificate PEM")
+    #expect(client("localhost", web.withClientIdentity(certPem: mine.certPem, keyPem: other.keyPem)).hasPrefix("invalid client auth: "))
+    for (cert, key) in [("", mine.keyPem), (mine.certPem, "")] { #expect(server(cert, key) == "server certPem and keyPem must not be empty") }
+    #expect(server("x", mine.keyPem) == "empty server certificate PEM" && server(mine.certPem, "x") == "no private key found in PEM")
+    #expect(server(mine.certPem, other.keyPem).hasPrefix("invalid server cert/key: "))
+    #expect(setupError(SelfSignedIdentity.generate([])) == "at least one hostname or IP SAN is required")
+    #expect(setupError(SelfSignedIdentity.generateCsv(" \n")) == "hostnamesCsv must not be empty")
+    #expect(setupError(SelfSignedIdentity.generate(["é"])).hasPrefix("self-signed cert generation failed: "))
+}
+
 /// Whatever comes after the end is ignored, also if one read brings all of it.
 // https://www.rfc-editor.org/rfc/rfc8446#section-6.1
 @Test
@@ -28,4 +61,14 @@ func nothingFollowsTheEnd() {
     while let part = ends.client.read(16384)
         .ok(), !part.isEmpty { got = got.appending(contentsOf: part) }
     #expect(got == data && ends.client.read(1) == .ok([]) && !ends.client.wasCutOff())
+}
+
+/// Only what the certificate of the peer says is a certificate error. The peer cannot cause an
+/// error of the configuration.
+@Test(arguments: [
+    ("invalid peer certificate: UnknownIssuer", true), ("invalid peer certificate: Expired", true), ("received fatal alert: CertificateRequired", true),
+    ("received fatal alert: HandshakeFailure", false), ("peer misbehaved: InvalidKeyShare", false), ("received corrupt message of type InvalidServerName", false),
+])
+func anErrorOfTheHandshakeHasAKind(_ message: String, _ isCertificate: Bool) {
+    #expect(tlsClassifyError(message) == if isCertificate { .certificateError(message) } else { .handshakeFailed(message) })
 }
