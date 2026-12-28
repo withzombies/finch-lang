@@ -89,6 +89,13 @@ func sqlRewriteDollarPlaceholdersWithRepeats() {
 }
 
 @Test
+func mysqlGetsEachValueInTheOrderOfTheText() {
+    let values: [SqlValue] = [.int(1), .int(2)]
+    #expect(bindPlaceholders("SELECT $2, $1", params: values, for: .mysql) == .ok(("SELECT ?, ?", [.int(2), .int(1)])))
+    #expect(bindPlaceholders("SELECT $1, $2", params: values, for: .mysql) == .ok(("SELECT ?, ?", values)))
+}
+
+@Test
 func tooManyParametersAreAnErrorInEveryDialect() {
     for target in [SqlDialect.postgres, .mysql, .sqlite] {
         for text in ["UPDATE people SET name = ?", "UPDATE people SET name = $1"] {
