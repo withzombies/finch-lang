@@ -35,12 +35,13 @@ func main() {
     print(sum)
 }
 "#;
-    // Put identical checks on opposite sides of the 16-bit line boundary.
+    // Put identical checks near the last line that a file can have, so that
+    // their numbers need more than one byte.
     let first = program
         .lines()
         .position(|line| line.contains("precondition"))
         .expect("first trap");
-    let source = "\n".repeat(65_534 - first) + program;
+    let source = "\n".repeat(1_459 - first) + program;
     for release in [false, true] {
         let (dir, binary) = common::build_finch_profile("雪", &source, release);
         let run = |arg: &str| {
@@ -52,7 +53,7 @@ func main() {
         let normal = run("--ok");
         assert!(normal.status.success(), "{normal:?}");
         assert_eq!(normal.stdout, b"8390656\n");
-        for (arg, line) in [("--even", 65_535), ("--odd", 65_537)] {
+        for (arg, line) in [("--even", 1_460), ("--odd", 1_462)] {
             let out = run(arg);
             let error = String::from_utf8(out.stderr).expect("UTF-8 trap");
             assert_eq!(out.status.signal(), Some(nix::libc::SIGABRT), "{error}");

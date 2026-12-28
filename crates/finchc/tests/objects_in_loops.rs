@@ -136,7 +136,7 @@ fn program(interpreted: bool) -> (String, String) {
         }
     }
     write!(source, "func main() {{\n{main}}}\n").expect("string");
-    (source, expected)
+    (common::folded(&source), expected)
 }
 
 fn compare(run: std::process::Output, expected: &str, mode: &str) {

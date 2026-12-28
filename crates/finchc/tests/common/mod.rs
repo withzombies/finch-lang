@@ -238,3 +238,24 @@ pub fn check_all(name: &str, source: &str, expected: &str) {
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{name}");
 }
+
+/// Put each indented line of generated code behind the line before it, because
+/// a file has at most 1,500 lines. The code must not hold a comment or a text
+/// of several lines.
+pub fn folded(code: &str) -> String {
+    let mut out = String::new();
+    for line in code.lines().filter(|line| !line.trim().is_empty()) {
+        let text = line.trim();
+        let inside = line.starts_with([' ', '}']) && !out.is_empty();
+        if !inside {
+            out.push('\n');
+        } else if text.starts_with('}') || out.ends_with('{') || out.ends_with(" in") {
+            out.push(' ');
+        } else {
+            out.push_str("; ");
+        }
+        out.push_str(text);
+    }
+    out.push('\n');
+    out
+}

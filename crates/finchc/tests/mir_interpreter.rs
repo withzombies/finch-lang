@@ -968,7 +968,7 @@ fn a_later_operand_reads_the_value_from_before_the_update() {
          func pushed(_ xs: [Int], _ x: Int) -> [Int] {{ xs.appending(x) }}\n\
          {functions}func main() {{\n{calls}    print({count})\n}}\n"
     );
-    both_backends("later_reads", &source, "360\n");
+    both_backends("later_reads", &common::folded(&source), "360\n");
 }
 
 /// The interpreter reports a claim that is lost or released twice, whether

@@ -384,6 +384,7 @@ func run{name}() {{"#
     }
     main.push_str("}\n");
     source.push_str(&main);
+    let source = common::folded(&source);
 
     for release in [false, true] {
         let (dir, bin) = common::build_finch_profile("integer_pairs", &source, release);
@@ -705,6 +706,7 @@ fn arithmetic_that_cannot_trap_matches_exact_integers() {
     }
     source.push_str(&main);
     source.push_str("}\n");
+    let source = common::folded(&source);
     for release in [false, true] {
         let (dir, bin) = common::build_finch_profile("exact_integers", &source, release);
         let output = common::run_bounded(
