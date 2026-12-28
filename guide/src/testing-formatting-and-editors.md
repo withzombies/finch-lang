@@ -666,7 +666,8 @@ func aDequeIsLikeAnArray(_ draw: testing.Draw) {
 }
 ```
 
-If this fails, Finch leaves out each round that does not matter.
+If this fails, Finch leaves out each round that does not matter. A system with
+several members and a state that it loads again has [a section below](#check-a-system-in-many-steps).
 
 - **The values are the same every time**, so a build never fails by chance. `finch test
   --seed 7` gives others, and `--tries 100000` makes more tries. No file is written: the
@@ -702,6 +703,136 @@ func sorts(_ draw: testing.Draw, _ size: Int) {
 
 The compiler answers with `E0237`, at `size`: draw that number as well, or give the test
 its rows with `@Test(arguments: [...])` and no `Draw`.
+
+### Check a system in many steps
+
+A cluster, a cache or a store with a log goes wrong after some order of steps that nobody
+thought of. Let Finch draw the steps. Here three stations count birds. Each one keeps the
+highest count in memory and in a log, hears from the others, and can stop and start again:
+
+```finch
+import testing
+
+struct Sighting: Equatable, Debug { let bird: String; let count: Int }
+
+// Keeps the highest count of each bird, in memory and in a log.
+class Station {
+    var isRunning: Bool = true
+    var highest: [String: Int] = [:]
+    var log: [Sighting] = []
+}
+
+impl Station {
+    func note(_ new: Sighting) {
+        if new.count <= self.highest[new.bird] ?? 0 { return }
+        self.highest[new.bird] = new.count
+        self.log = self.log.appending(new)
+    }
+
+    func hear(from other: Station) {
+        for (bird, count) in other.highest { self.note(Sighting(bird: bird, count: count)) }
+    }
+
+    func stop() { self.isRunning = false; self.highest = [:] }
+
+    func start() { self.isRunning = true; self.highest = loaded(self.log) }
+}
+
+func loaded(_ log: [Sighting]) -> [String: Int] {
+    var highest: [String: Int] = [:]
+    for old in log { highest[old.bird] = old.count.max(highest[old.bird] ?? 0) }
+    return highest
+}
+
+enum Step: Debug {
+    case note(Int, Sighting)
+    case hear(Int, from: Int)
+    case stop(Int)
+    case start(Int)
+}
+
+func someStep(_ draw: testing.Draw) -> Step {
+    let station = draw.int(in: 0...2)
+    return match draw.int(in: 0...3) {
+        case 0 => .note(station, Sighting(bird: draw.pick(["wren", "robin"]), count: draw.int(in: 1...9)))
+        case 1 => .hear(station, from: draw.int(in: 0...2))
+        case 2 => .stop(station)
+        case _ => .start(station)
+    }
+}
+
+@Test
+func stationsAgree(_ draw: testing.Draw) {
+    let stations = [Station(), Station(), Station()]
+    var model: [String: Int] = [:]
+    for _ in draw.steps(upTo: 40) {
+        match someStep(draw) {
+            case let .note(at, new) => {
+                if !stations[at].isRunning { continue }
+                stations[at].note(new)
+                model[new.bird] = new.count.max(model[new.bird] ?? 0)
+            }
+            case let .hear(at, other) => {
+                if at == other || !stations[at].isRunning || !stations[other].isRunning { continue }
+                stations[at].hear(from: stations[other])
+            }
+            case let .stop(at) => stations[at].stop()
+            case let .start(at) => stations[at].start()
+        }
+        for station in stations {
+            if station.isRunning { #require(station.highest == loaded(station.log)) }
+        }
+    }
+
+    for station in stations { station.start() }
+    for station in stations {
+        for other in stations { station.hear(from: other) }
+        #expect(station.highest == model)
+    }
+}
+```
+
+The test asks two questions:
+
+- **After each step: is what is in memory the same as what a fresh start would load?** You
+  need no model for this, and it notices most mistakes in code that keeps something twice.
+  With real files, open a second store on the same folder and compare the two.
+- **At the end, when all have heard from all: do they agree with a simple model?** In the
+  middle they may differ, so there it would be wrong to ask.
+
+Let `hear` forget the log, with `self.highest[bird] = ...` in place of `self.note(...)`.
+Finch then finds a failure and leaves out every step that it does not need:
+
+```text
+test stationsAgree ... FAILED at try 2 of 1000, made smaller in 51 tries
+  stations_tests.finch:70: #require(station.highest == loaded(station.log))
+    station.highest was ["wren": 1]
+    expected []
+  drawn:
+    stations_tests.finch:56: Step.note(1, Sighting(bird: "wren", count: 1))
+    stations_tests.finch:56: Step.hear(0, 1)
+```
+
+**A step has to mean the same when an earlier one is gone.** Finch leaves out a step and runs
+the test again with the numbers of the others. So:
+
+- **Draw the target from all members, and do nothing if it cannot take the step**, as with
+  `continue` above. Do not write `draw.pick(running)`. Without an earlier `stop`, the same number is
+  another station there, and the failure can go away. In this test, such a version kept a
+  `stop` in its report that had nothing to do with the fault.
+- **Draw everything for a step before you look at the state.** `someStep` gets only the `Draw`.
+- Name a thing that a step made by a small number too, such as "the third order", and skip the
+  step if there are not so many yet.
+- Take all chance from the `Draw`, also the seed of a generator that you have already. A
+  test that fails only sometimes cannot be made smaller. Hold the time as a number that a
+  step moves on, and do not sleep.
+
+**The 60 seconds are for all tries together**, and one try hangs after a sixth of them. A
+simulation is often slower than a parser, so say how many tries belong to the limit:
+`@Test(tries: 200, limit: .minutes(2))`. With more tries on the command line the limit grows
+in proportion: `--tries 20000` gives this test 200 minutes. Have few tries in each
+build and many at night. Keep the choice of names small, as with the two birds here, so
+that the steps meet at the same thing.
 
 ### Unit tests vs. integration tests
 

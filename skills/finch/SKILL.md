@@ -570,6 +570,10 @@ func clampsPorts(_ given: Int, _ expected: Int) {
   `for _ in draw.steps(upTo: 60)`. For own types write a function that takes the `Draw`.
   `@Test(tries: 20)` is for a slow test. `finch test --seed 7 --tries 100000` tries other
   values. `testing.skip` after a draw leaves out one try, so draw values that fit instead.
+- To test a system with state, draw a step in each round of `draw.steps`, from all members
+  and before you look at the state, and `continue` if the step does not fit. Then a failure
+  gets small. After each step check that what is in memory equals the same thing loaded
+  afresh. For a slow one use `@Test(tries: 200, limit: .minutes(2))`.
 - A test returns nothing or `Result<Void, E>`. With a `Result`, use `?` in the
   body and end with `return .ok(())`. A returned `.err` fails the test.
 - A failed `#expect` shows its parts and the test goes on. Write one check for
