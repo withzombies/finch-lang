@@ -53,6 +53,16 @@ pub struct FileCoverage {
     pub tests: Vec<u32>,
 }
 
+impl FileCoverage {
+    /// The function whose source holds `place`.
+    fn function_of<'a>(&'a self, mut place: &'a Place) -> Option<&'a Place> {
+        while place.kind != PlaceKind::Function {
+            place = self.places.get(place.around? as usize)?;
+        }
+        Some(place)
+    }
+}
+
 /// What the list says of a place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -231,6 +241,7 @@ fn named(place: &Place) -> String {
         | PlaceKind::Loop
         | PlaceKind::Chain
         | PlaceKind::PastChain
+        | PlaceKind::MapError
         | PlaceKind::Error => format!("`{text}`"),
     }
 }

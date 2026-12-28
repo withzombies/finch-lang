@@ -52,7 +52,8 @@ struct Walker<'a> {
     places: Vec<Place>,
     /// The lines with code of each place.
     lines: Vec<BTreeSet<u32>>,
-    /// The place of the right side of each operator that may skip it.
+    /// The place of the right side of each operator that may skip it, and of the
+    /// closure of each `mapError`.
     rights: HashMap<Span, u32>,
     anchors: Vec<(Anchor, u32)>,
     /// How many there are so far.
@@ -194,7 +195,7 @@ impl Walker<'_> {
             around: parent,
             decision: decision.number,
             decided: match kind {
-                PlaceKind::Closure | PlaceKind::Rest => (start, start),
+                PlaceKind::Closure | PlaceKind::MapError | PlaceKind::Rest => (start, start),
                 _ => (first, last),
             },
             first,

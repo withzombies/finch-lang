@@ -103,6 +103,11 @@ impl Walker<'_> {
                 let args: Vec<_> = args.iter().map(|arg| &arg.value).collect();
                 if let ExprKind::OptionalChain { receiver, .. } = &callee.kind {
                     self.chain(expr.span, receiver, callee, &args);
+                } else if let Some((receiver, closure, body)) = map_error(callee, &args) {
+                    self.expression(callee);
+                    let decision = self.decision_of(receiver.span, closure.span);
+                    let place = self.closure(PlaceKind::MapError, decision, body);
+                    self.rights.insert(expr.span, place);
                 } else {
                     self.expression(callee);
                     self.expressions(args);
@@ -120,17 +125,19 @@ impl Walker<'_> {
             ExprKind::Propagate(inner) => {
                 self.expression(inner);
                 let at = anchor(Point::Error, expr.span);
-                let decision = self.decision(expr.span);
+                let mut decision = self.decision(expr.span);
+                // The closure of `mapError` sees the error first.
+                let call = inner.without_parentheses();
+                if matches!(call.kind, ExprKind::Call { .. }) {
+                    decision.after = self.rights.get(&call.span).copied();
+                }
                 self.way(PlaceKind::Error, decision, at, |_| {});
                 self.leaves.function = true;
                 self.here.end = End::Open;
             }
             ExprKind::Closure { body, .. } => {
-                let leaves = std::mem::take(&mut self.leaves);
-                let at = anchor(Point::Body, body.span);
                 let decision = self.decision(expr.span);
-                self.way(PlaceKind::Closure, decision, at, |this| this.block(body));
-                self.leaves = leaves;
+                self.closure(PlaceKind::Closure, decision, body);
             }
             ExprKind::Block(block) => self.block(block),
             ExprKind::If {
@@ -151,6 +158,14 @@ impl Walker<'_> {
                 }
             }
         }
+    }
+
+    fn closure(&mut self, kind: PlaceKind, decision: Decision, body: &Block) -> u32 {
+        let (here, leaves) = (self.here, std::mem::take(&mut self.leaves));
+        let place = self.enter(kind, decision, anchor(Point::Body, body.span));
+        self.block(body);
+        (self.here, self.leaves) = (here, leaves);
+        place
     }
 
     pub(super) fn binary(&mut self, span: Span, op: BinaryOp, lhs: &Expr, rhs: &Expr) {
@@ -266,5 +281,18 @@ impl Walker<'_> {
             );
         }
         self.here = join(start, &ways);
+    }
+}
+
+/// The parts of `receiver.mapError { ... }`: the receiver, the closure and its body.
+fn map_error<'e>(callee: &'e Expr, args: &[&'e Expr]) -> Option<(&'e Expr, &'e Expr, &'e Block)> {
+    let (ExprKind::FieldAccess { receiver, field }, [closure]) = (&callee.kind, args) else {
+        return None;
+    };
+    match &closure.kind {
+        ExprKind::Closure { body, .. } if field.name == "mapError" => {
+            Some((receiver, closure, body))
+        }
+        _ => None,
     }
 }

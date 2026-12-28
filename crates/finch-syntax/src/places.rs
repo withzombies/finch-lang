@@ -25,6 +25,8 @@ pub enum PlaceKind {
     /// The start of a function, method, `init` or computed property.
     Function,
     Closure,
+    /// The closure of `result.mapError { ... }`, which runs for an error only.
+    MapError,
     /// The first branch of an `if`.
     Then,
     /// A written `else`, also the one of a `guard`.
@@ -60,13 +62,16 @@ impl PlaceKind {
             Self::AfterOr => "the left side is always true",
             Self::AfterNil | Self::PastChain => "always has a value",
             Self::Chain => "is always `nil`",
-            Self::Error => "never fails",
+            Self::MapError | Self::Error => "never fails",
         }
     }
 
     /// Whether the place is one of the ways that its [`Place::decision`] has.
     pub const fn is_branch(self) -> bool {
-        !matches!(self, Self::Function | Self::Closure | Self::Rest)
+        !matches!(
+            self,
+            Self::Function | Self::Closure | Self::MapError | Self::Rest
+        )
     }
 }
 

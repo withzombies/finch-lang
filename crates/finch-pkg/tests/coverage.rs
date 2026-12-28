@@ -302,17 +302,75 @@ fn every_form_with_places_is_listed_until_a_test_reaches_them() {
     for with_rest in [false, true] {
         let (code, tests, expected) = forms(with_rest);
         let app = package(&[("src/lib.finch", &code), ("tests/forms.finch", &tests)]);
-        for profile in [&["--coverage"][..], &["--coverage", "--release"]] {
+        for profile in [
+            &["--coverage", "-v"][..],
+            &["--coverage", "-v", "--release"],
+        ] {
             let ran = finch(app.path(), profile);
             assert_eq!(ran.code, Some(0), "{}{}", ran.out, ran.err);
             if with_rest {
-                let all = list(&ran).strip_prefix("app: tests reach all of ");
-                assert!(all.is_some(), "{profile:?}\n{}", list(&ran));
+                let all = list(&ran).contains("\napp: tests reach all of ");
+                assert!(all, "{profile:?}\n{}", list(&ran));
             } else {
                 assert_eq!(squeezed(list(&ran)), expected, "{profile:?}");
             }
         }
     }
+}
+
+/// Many places that one test could reach together are one line.
+#[test]
+fn the_calls_of_a_function_and_neighbours_of_a_match_share_a_line() {
+    let code = "pub enum Kind { case a; case b; case c; case d; case e(Int); case f }
+pub func name(_ kind: Kind) -> String {
+    match kind {
+        case .a => \"a\"
+        case .b => \"b\"
+        case .c => \"c\"
+        // finch-coverage: allow(untested)
+        case .d => \"d\"
+        case .e(let n) if n > 1 => \"e\"
+        case .e(_) => \"few\"
+        case .f => \"f\"
+    }
+}
+func small(_ a: Int) -> Result<Int, String> {
+    if a < 9 { .ok(a) } else { .err(\"large\") }
+}
+pub func several(_ a: Int) -> Result<Int, String> {
+    let first = small(a)?
+    let second = small(a).mapError { e in \"second: \" + e }?
+    let more = [a].map { a in small(a).mapError { e in \"third: \" + e } }
+    return .ok(first + second + more.count)
+}
+pub func one(_ a: Int) -> Result<Int, String> { small(a).mapError { e in e + \"!\" } }
+";
+    let tests = "import app
+@Test func runs() { _ = app.name(.a); _ = app.name(.e(2)); _ = app.several(1); _ = app.one(1) }
+";
+    let app = package(&[("src/lib.finch", code), ("tests/all.finch", tests)]);
+    let ran = finch(app.path(), &["--coverage"]);
+    let lines = [
+        "5-6 `case .b` to `case .c` 2 cases never run",
+        "10-11 `case .e(_)` to `case .f` 2 cases never run",
+        "15 else of `if a < 9` never runs",
+        "18-20 func several 3 calls never fail",
+        "23 `small(a)` never fails",
+    ];
+    assert_eq!(squeezed(list(&ran)), lines.join("\n"), "{}", ran.err);
+    let each = finch(app.path(), &["--coverage", "-v"]);
+    let lines = [
+        "5 `case .b` never runs",
+        "6 `case .c` never runs",
+        "10 `case .e(_)` never runs",
+        "11 `case .f` never runs",
+        "15 else of `if a < 9` never runs",
+        "18 `small(a)?` never fails",
+        "19 `small(a)` never fails",
+        "20 `small(a)` never fails",
+        "23 `small(a)` never fails",
+    ];
+    assert_eq!(squeezed(list(&each)), lines.join("\n"));
 }
 
 const PORTS: &str = "import codec

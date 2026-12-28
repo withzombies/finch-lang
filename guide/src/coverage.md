@@ -63,11 +63,21 @@ func parses() {
 | `the condition is always true`, for an `if` without `else` | Add a test in which it does not hold |
 | `always has a value`, for `a ?? b` and `a?.b` | Add a test with `nil` |
 | ``is always `nil` ``, for `a?.b` | Add a test with a value |
-| `never fails`, for `call()?` | Add a test in which the call returns an error |
+| `never fails`, for `call()?` and `call().mapError { ... }` | Add a test in which the call returns an error |
 
 A function that no test calls is one entry. What is inside is not listed again,
-and the same holds for each other place. `-v` also shows each file with its
-share, such as `src/lib.finch: 3 of 7`.
+and the same holds for each other place.
+
+Two kinds of entries share a line, because one test often reaches many of them:
+
+```text
+  12-34    `case .css` to `case .png`  23 cases never run
+  105-131  func JobQueue.push          9 calls never fail
+```
+
+A test with a closed database can make all nine calls fail. The total still counts each
+place. `-v` gives each one a line of its own, and shows the share of each file, such as
+`src/lib.finch: 3 of 7`.
 
 If a test fails, the list says so at its end. The test may have stopped early,
 and then the list has entries that will go away.
