@@ -9,17 +9,19 @@ use finch_sema::ty::Ty;
 use super::LowerCtx;
 use crate::builder::MirBuilder;
 use crate::ir::module::DeclaredFunctions;
-use crate::ir::{BinaryOp, BlockId, FuncId, LocalId, MirCallee, MirType, Operand, Rvalue};
+use crate::ir::{BinaryOp, FuncId, LocalId, MirCallee, MirType, Operand, Place, Rvalue};
 
-/// The blocks that a case can continue in.
+/// What the function of a case tells the entry. It leaves on the path of any
+/// other cancellation if something outside of the case cancelled the program.
 #[derive(Clone, Copy)]
-struct Exits {
-    /// The case passed.
-    passed: BlockId,
+enum Ended {
+    Passed,
     /// It said why it could not run.
-    skipped: BlockId,
-    /// It failed. The process ends, so that a later case starts in a new one.
-    failed: BlockId,
+    Skipped,
+    /// The process ends, so that a later case starts in a new one.
+    Failed,
+    /// It did not run, because the runner cannot follow the program any more.
+    Lost,
 }
 
 impl LowerCtx<'_> {
@@ -47,6 +49,11 @@ impl LowerCtx<'_> {
     ///
     /// Its runner selects one case, by its number from one on. A program that
     /// somebody starts directly runs all of them and says so itself.
+    ///
+    /// Each case has a function of its own. The passes and the verifier keep a
+    /// state for each local in each block of a function, so one function for
+    /// all cases would cost the square of their number. The entry has the same
+    /// few locals for any number of cases.
     pub(super) fn lower_test_harness(&mut self) {
         let span = Span::DUMMY;
         self.module.declared = self.declared_functions();
@@ -58,56 +65,65 @@ impl LowerCtx<'_> {
             MirBuilder::new_function(harness, "finch_main", Vec::new(), MirType::i64(), span);
         b.func_mut().is_cancellable = true;
 
-        let passed = b.new_local(MirType::i64(), true, Some("passed".into()), span);
-        b.set(passed, Operand::const_i64(0), span);
         let selected = b.runtime_value(
             symbols::RT_TEST_CASE_INDEX,
             vec![Operand::const_i64(count as i64)],
             MirType::i64(),
             span,
         );
-        let [done, failed, finished] = [b.new_block(), b.new_block(), b.new_block()];
-        let worked = b.new_block();
+        let [passed, current, ended] = ["passed", "current", "ended"]
+            .map(|name| b.new_local(MirType::i64(), true, Some(name.into()), span));
+        b.set(passed, Operand::const_i64(0), span);
+        b.set(current, Operand::copy_local(selected), span);
+        let [next, choose, judge, counted, finished] = [(); 5].map(|()| b.new_block());
+        let [returned, worked, done, failed] = [(); 4].map(|()| b.new_block());
+        let all = vec![(0, next)];
+        b.switch_int(Operand::copy_local(selected), all, choose, span);
+
+        b.switch_to_block(choose);
         let starts: Vec<_> = tests.iter().map(|_| b.new_block()).collect();
-        let selectors = starts.iter().enumerate();
-        let selectors = selectors.map(|(i, &start)| (i as i128 + 1, start));
+        let numbers = starts.iter().enumerate();
+        let numbers = numbers.map(|(index, &start)| (index as i128 + 1, start));
         b.switch_int(
-            Operand::copy_local(selected),
-            selectors.collect(),
-            starts.first().copied().unwrap_or(finished),
+            Operand::copy_local(current),
+            numbers.collect(),
+            finished,
             span,
         );
-
-        for (index, case) in tests.into_iter().enumerate() {
-            b.switch_to_block(starts[index]);
-            let span = case.span;
-            let test = self.request_function(case.def_id, None, Vec::new());
-            let [counted, ended] = [b.new_block(), b.new_block()];
-            let exits = Exits {
-                passed: counted,
-                skipped: ended,
-                failed,
-            };
-            run_case(&mut b, index, &case, test, selected, exits, done);
-
-            b.switch_to_block(counted);
-            let sum = Rvalue::binary(
-                BinaryOp::Add,
-                Operand::copy_local(passed),
-                Operand::const_i64(1),
-            );
-            let sum = b.compute(MirType::i64(), sum, span);
-            b.set(passed, Operand::move_local(sum), span);
-            b.goto(ended, span);
-            b.switch_to_block(ended);
-            // Only a worker that has this exact case is done now.
-            b.switch_int(
-                Operand::copy_local(selected),
-                vec![(index as i128 + 1, worked)],
-                starts.get(index + 1).copied().unwrap_or(finished),
-                span,
+        let cancelled = b.propagate_cancel_block(span);
+        for (index, (case, start)) in tests.iter().zip(starts).enumerate() {
+            let run = self.lower_case(index, case);
+            b.switch_to_block(start);
+            b.call(
+                MirCallee::Direct(run),
+                vec![Operand::copy_local(selected)],
+                Some(Place::local(ended)),
+                judge,
+                None,
+                Some(cancelled),
+                false,
+                case.span,
             );
         }
+
+        b.switch_to_block(judge);
+        let ways = [
+            (Ended::Passed, counted),
+            (Ended::Skipped, returned),
+            (Ended::Lost, done),
+        ];
+        let ways = ways.map(|(ended, block)| (ended as i128, block)).into();
+        b.switch_int(Operand::copy_local(ended), ways, failed, span);
+        b.switch_to_block(counted);
+        increment(&mut b, passed, span);
+        b.goto(returned, span);
+        // A worker that has this exact case is done now.
+        b.switch_to_block(returned);
+        let all = vec![(0, next)];
+        b.switch_int(Operand::copy_local(selected), all, worked, span);
+        b.switch_to_block(next);
+        increment(&mut b, current, span);
+        b.goto(choose, span);
 
         // The number of a worker's case is also one past that case.
         b.switch_to_block(worked);
@@ -134,21 +150,39 @@ impl LowerCtx<'_> {
         }
         self.module.functions[harness.index()] = b.finish();
     }
+
+    /// The function that runs one case. It gets the number of the selected
+    /// case, or zero, and returns how the case [`Ended`].
+    fn lower_case(&mut self, index: usize, case: &HirTestCase) -> FuncId {
+        let test = self.request_function(case.def_id, None, Vec::new());
+        // No source file has this function, so a report never shows it.
+        let span = Span::DUMMY;
+        let symbol = format!("finch_main$case{index}");
+        let params = vec![(Some("selected".into()), MirType::i64(), span)];
+        let run = self.reserve_func(symbol, params, MirType::i64(), span);
+        let mut b = self.take_builder(run);
+        b.func_mut().is_cancellable = true;
+        let selected = b.func().params[0];
+        run_case(&mut b, index, case, test, selected);
+        self.module.functions[run.index()] = b.finish();
+        run
+    }
 }
 
 /// Run one case in a boundary of its own. A cancelled case reaches the same
 /// end as one that returns, and the runtime knows whether it failed.
-fn run_case(
-    b: &mut MirBuilder,
-    index: usize,
-    case: &HirTestCase,
-    test: FuncId,
-    selected: LocalId,
-    exits: Exits,
-    lost: BlockId,
-) {
+fn run_case(b: &mut MirBuilder, index: usize, case: &HirTestCase, test: FuncId, selected: LocalId) {
     let span = case.span;
     let tries = case.options.tries.unwrap_or(0);
+    let start = b.current_block();
+    let ways = [Ended::Passed, Ended::Skipped, Ended::Failed, Ended::Lost];
+    let [passed, skipped, failed, lost] = ways.map(|ended| {
+        let block = b.new_block();
+        b.switch_to_block(block);
+        b.return_value(Operand::const_i64(ended as i64), span);
+        block
+    });
+    b.switch_to_block(start);
     // No case can run after losing the progress log. The parent sees a
     // successful exit without a final record and stops the suite.
     let begin = b.new_block();
@@ -204,15 +238,25 @@ fn run_case(
     b.switch_int(
         Operand::move_local(verdict),
         vec![
-            (Verdict::Passed as i128, exits.passed),
-            (Verdict::Skipped as i128, exits.skipped),
+            (Verdict::Passed as i128, passed),
+            (Verdict::Skipped as i128, skipped),
             (Verdict::Interrupted as i128, interrupted),
             // The next try of a test that draws values.
             (Verdict::Again as i128, ready),
         ],
-        exits.failed,
+        failed,
         span,
     );
+}
+
+fn increment(b: &mut MirBuilder, local: LocalId, span: Span) {
+    let next = Rvalue::binary(
+        BinaryOp::Add,
+        Operand::copy_local(local),
+        Operand::const_i64(1),
+    );
+    let next = b.compute(MirType::i64(), next, span);
+    b.set(local, Operand::move_local(next), span);
 }
 
 fn record_progress(b: &mut MirBuilder, index: Operand, span: Span) -> LocalId {

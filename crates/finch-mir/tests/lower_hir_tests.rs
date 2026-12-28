@@ -1955,6 +1955,30 @@ func testStrings() {
     );
 }
 
+#[test]
+fn the_entry_of_a_test_program_only_selects_a_case() {
+    let entry = |cases: usize| {
+        let tests = (0..cases).map(|n| format!("@Test func number{n}() {{ #expect({n} >= 0) }}\n"));
+        let (module, dump) = lower_with_opts(
+            &tests.collect::<String>(),
+            LowerOptions {
+                test_mode: true,
+                ..LowerOptions::default()
+            },
+        );
+        for n in 0..cases {
+            let case = format!("fn finch_main$case{n}(");
+            assert_eq!(dump.matches(&case).count(), 1, "{case}:\n{dump}");
+        }
+        let entry = &module.functions[module.entry_fn.unwrap().index()];
+        (entry.blocks.len(), entry.locals.len())
+    };
+    let ((blocks, locals), (more_blocks, same_locals)) = (entry(2), entry(12));
+    // The passes keep a state for each local in each block.
+    assert_eq!(same_locals, locals);
+    assert_eq!(more_blocks, blocks + 10);
+}
+
 // ---------------------------------------------------------------------------
 // 11. Module State (`Atomic`, `Service`), Strings, Collections, Sync, Tasks
 // ---------------------------------------------------------------------------
