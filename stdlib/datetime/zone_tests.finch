@@ -8,6 +8,11 @@ func timeZoneIanaNewYorkSpringForwardGapDisambiguation() {
     let nyRes = TimeZone.iana("America/New_York")
     let ny = #require(nyRes)
     let gapDt = #require(CivilDateTime.parseIso("2026-03-08T02:30:00"))
+    // The time before and after the gap exists once.
+    for (text, offset) in [("2026-03-08T01:59:59", "-05:00"), ("2026-03-08T03:00:00", "-04:00"), ("2026-06-15T12:00:00", "-04:00")] {
+        let local = #require(CivilDateTime.parseIso(text))
+        #expect(local.inZone(ny, disambiguation: .reject).map { z in z.toRfc3339() } == .ok(text + offset))
+    }
     // .reject returns .skippedLocalTime
     let rejected = match gapDt.inZone(ny, disambiguation: .reject) {
         case .err(.skippedLocalTime(_)) => true
@@ -74,9 +79,7 @@ func timeZoneIanaMultiRegionOffsetsAndUnknownRejection() {
     let london = #require(TimeZone.iana("Europe/London"))
     #expect(summer.inZone(london).toRfc9557() == "2026-07-15T13:00:00+01:00[Europe/London]")
     #expect(london.isDstAt(summer))
-    #expect(TimeZone.iana("Mars/Olympus_Mons").isErr)
-    #expect(TimeZone.iana("../etc/passwd").isErr)
-    #expect(TimeZone.iana("").isErr)
+    for name in ["Mars/Olympus_Mons", "../etc/passwd", ""] { #expect(TimeZone.iana(name).map { _ in () } == .err(.unknownTimeZone(name))) }
 }
 
 @Test

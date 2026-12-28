@@ -78,6 +78,7 @@ func aBrokenFileIsRefused() {
     let far = ZoneType(offset: 93_600, isDst: false, name: 0)
     let cases: [([UInt8], String)] = [
         ("NOPE".utf8.toArray(), "invalid TZif magic for 'z'"), ("TZi".utf8.toArray(), "truncated TZif header for 'z'"),
+        ("tZif2".utf8.toArray(), "invalid TZif magic for 'z'"), ("Tzif2".utf8.toArray(), "invalid TZif magic for 'z'"), ("TZIf2".utf8.toArray(), "invalid TZif magic for 'z'"), ("TZiF2".utf8.toArray(), "invalid TZif magic for 'z'"),
         (smallFile(version: "1"), "unsupported TZif version byte 49 for 'z'"), (smallFile(version: "5"), "unsupported TZif version byte 53 for 'z'"),
         (smallFile(times: [], types: [], kinds: []), "TZif file for 'z' has zero local time types"),
         (smallFile(types: [1, 2]), "out-of-range transition type index 2 for 'z'"),
@@ -85,7 +86,7 @@ func aBrokenFileIsRefused() {
         (smallFile(times: [200, 100]), "transitions out of order for 'z'"), (smallFile(times: [100, 100]), "transitions out of order for 'z'"),
         (smallFile(names: "A\0"), "out-of-range abbreviation index 2 for 'z'"),
         (smallFile(footer: "nonsense"), "invalid TZif footer 'nonsense' for 'z'"), (smallFile(footer: "A-26"), "invalid UTC offset in TZif footer for 'z'"),
-        (smallFile(footer: "A0B-26,J1,J2"), "invalid UTC offset in TZif footer for 'z'"),
+        (smallFile(footer: "A-26B-1,J1,J2"), "invalid UTC offset in TZif footer for 'z'"), (smallFile(footer: "A0B-26,J1,J2"), "invalid UTC offset in TZif footer for 'z'"),
     ]
     for (file, message) in cases { #expect(readZone(file).map { _ in () } == .err(.unknownTimeZone(message))) }
     for version in ["\0", "3"] {
@@ -139,10 +140,10 @@ func summerCanLastAllYear() {
 }
 
 @Test(arguments: [
-    "", "EST", "5", "<EST", "<>5", "<EST>", "EST+", "EST+-5", "EST5:", "EST5:5", "EST5:60", "EST5:00:60", "EST5:00:", "EST5 ", "EST5EDT", "EST5EDT4", "EST5EDT4x,J1,J2", "EST5,J1,J2",
-    "EST5EDT,", "EST5EDT,J1", "EST5EDT,J1,", "EST5EDT,J1,J2,", "EST5EDT,J1,J2x", "EST5EDT,J1/,J2", "EST5EDT,J1/2:5,J2", "EST5EDT,J1/168,J2", "EST5EDT,J1/-168,J2", "EST5EDT,J1/167:00:01,J2",
+    "", "EST", "5", "<EST", "<>5", "<EST>", "EST+", "EST+-5", "EST5:", "EST5:5", "EST5:60", "EST5:00:60", "EST5:00:", "EST5 ", "EST5EDT", "EST5EDT4", "EST5EDT4x,J1,J2", "EST5EDT4xJ1,J2", "EST5,J1,J2", "ES[5", "E{T5", "EST0005",
+    "EST5EDT,", "EST5EDT,J1", "EST5EDT,J1,", "EST5EDT,J1,J2,", "EST5EDT,J1,J2x", "EST5EDT,J1xJ2", "EST5EDT,,J2", "EST5EDT,J0001,J2", "EST5EDT,J1/,J2", "EST5EDT,J1/2:5,J2", "EST5EDT,J1/168,J2", "EST5EDT,J1/-168,J2", "EST5EDT,J1/167:00:01,J2",
     "EST5EDT,J,J2", "EST5EDT,J0,J2", "EST5EDT,J366,J2", "EST5EDT,366,J2", "EST5EDT,-1,J2", "EST5EDT,j1,J2",
-    "EST5EDT,M,J2", "EST5EDT,M3,J2", "EST5EDT,M3.2,J2", "EST5EDT,M3.2.,J2", "EST5EDT,M0.2.0,J2", "EST5EDT,M13.2.0,J2", "EST5EDT,M3.0.0,J2", "EST5EDT,M3.6.0,J2", "EST5EDT,M3.2.7,J2", "EST5EDT,M3-2.0,J2", "EST5EDT,M3.2-0,J2", "EST5EDT,J1,M3.2",
+    "EST5EDT,M,J2", "EST5EDT,M3,J2", "EST5EDT,M3.2,J2", "EST5EDT,M3.2.,J2", "EST5EDT,M0.2.0,J2", "EST5EDT,M13.2.0,J2", "EST5EDT,M3.0.0,J2", "EST5EDT,M3.6.0,J2", "EST5EDT,M3.2.7,J2", "EST5EDT,M3.2./,J2", "EST5EDT,M3-2.0,J2", "EST5EDT,M3.2-0,J2", "EST5EDT,J1,M3.2",
 ])
 func aRuleHasNoOtherForm(_ footer: String) {
     #expect(parsePosixTzFooter(footer).isNone)
@@ -151,7 +152,7 @@ func aRuleHasNoOtherForm(_ footer: String) {
 /// Every form is read up to its limits.
 @Test
 func aRuleReachesItsLimits() {
-    for footer in ["A0", "EST5EDT,J1/167,J365/-167", "EST5EDT,0,365", "EST5EDT,M1.1.0,M12.5.6", "EST+5:59:59EDT-0:00:01,J1,J2"] { #expect(parsePosixTzFooter(footer).isSome) }
+    for footer in ["A0", "AZaz5Edt,J1,J2", "EST5EDT,J1/167,J365/-167", "EST5EDT,0,365", "EST5EDT,M1.1.0,M12.5.6", "EST+5:59:59EDT-0:00:01,J1,J2"] { #expect(parsePosixTzFooter(footer).isSome) }
     #expect(parsePosixTzFooter("EST5:30:15").map { rule in rule.stdOffset } == .some(-19_815))
 }
 

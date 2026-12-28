@@ -33,7 +33,7 @@ func aDateHasOneForm(_ text: String, _ kind: String) {
 @Test(arguments: [
     ("23:59:59", "23:59:59"), ("00:00", "00:00:00"), ("01:02:03.000000004", "01:02:03.000000004"), ("01:02:03,5", "01:02:03.5"), ("01:02:03.120", "01:02:03.12"),
     ("", "format"), ("1:00", "format"), ("01:0", "format"), ("01-00", "format"), ("x1:00", "format"), ("01:0x", "format"), ("01:00:", "format"), ("01:00:0", "format"), ("01:00-00", "format"),
-    ("01:00:0x", "format"), ("01:00:00Z", "format"), ("01:00:00 ", "format"), ("01:00:00.", "format"), ("01:00:00.x", "format"), ("01:00:00.5/", "format"), ("01:00:00.5:", "format"), ("01:00:00.0000000001", "format"),
+    ("01:00:0x", "format"), ("01:00:00Z", "format"), ("01:00:00 ", "format"), ("01:00:00x5", "format"), ("01:00:00.", "format"), ("01:00:00.x", "format"), ("01:00:00.5/", "format"), ("01:00:00.5:", "format"), ("01:00:00.0000000001", "format"),
     ("24:00", "time 24 0 0 0"), ("23:60", "time 23 60 0 0"), ("23:59:60", "time 23 59 60 0"),
 ])
 func aTimeHasFewForms(_ text: String, _ want: String) {
@@ -44,7 +44,7 @@ func aTimeHasFewForms(_ text: String, _ want: String) {
 @Test(arguments: [
     ("Z", "+00:00"), ("z", "+00:00"), ("+0130", "+01:30"), ("-01:30", "-01:30"), ("+013045", "+01:30:45"), ("-01:30:45", "-01:30:45"), ("+23:59:59", "+23:59:59"), ("-00:00", "+00:00"), ("-00:00:01", "-00:00:01"),
     ("", "format"), ("ZZ", "format"), ("0100", "format"), ("01:00", "format"), ("+", "format"), ("+01", "format"), ("+1:00", "format"), ("+01:0000", "format"), ("+01:00:000", "format"),
-    ("+01-00", "format"), ("+01:00-00", "format"), ("+x1:00", "format"), ("+01:x0", "format"), ("+01:00:0x", "format"), ("+0100x0", "format"), ("+é1:0", "format"),
+    ("+01-00", "format"), ("+01:00-00", "format"), ("x01:00", "format"), ("00100", "format"), ("+x1:00", "format"), ("+01:x0", "format"), ("+01:00:0x", "format"), ("+0100x0", "format"), ("+é1:0", "format"),
     ("+24:00", "range"), ("-24:00", "range"), ("+00:60", "range"), ("+00:00:60", "range"),
 ])
 func anOffsetHasFourForms(_ text: String, _ want: String) {
@@ -123,6 +123,7 @@ func aLocalTimestampHasASeparator() {
     }
     #expect(kindOf(CivilDateTime.of(year: 2024, month: 2, day: 30, hour: 0, minute: 0, second: 0)) == "date 2024 2 30")
     #expect(kindOf(CivilDateTime.of(year: 2024, month: 2, day: 29, hour: 0, minute: 0, second: 0, nanosecond: NANOS_PER_SEC)) == "time 0 0 0 1000000000")
+    for (h, m, s, n) in [(-1, 0, 0, 0), (0, -1, 0, 0), (0, 0, -1, 0), (0, 0, 0, -1)] { #expect(kindOf(CivilTime.of(hour: h, minute: m, second: s, nanosecond: n)) == f"time {h} {m} {s} {n}") }
     #expect(kindOf(CivilDate.of(year: 10_000, month: 1, day: 1)) == "range" && kindOf(CivilDate.of(year: -10_000, month: 1, day: 1)) == "range")
 }
 
@@ -167,6 +168,9 @@ func theCalendarEndsAtBothSides() {
         #expect(kindOf(date.addingDays(step)) == "range" && kindOf(date.addingMonths(step)) == "range" && kindOf(date.addingYears(step)) == "range")
     }
     #expect(first.addingDays(first.daysUntil(last)) == .ok(last) && last.addingYears(-19_998) == .ok(day("-9999-12-31")))
+    // A year that does not exist is out of range, also where its month is too short for the day.
+    #expect(kindOf(last.addingMonths(2, overflow: .reject)) == "range" && kindOf(first.addingDays(30).andThen { date in date.addingMonths(-11, overflow: .reject) }) == "range")
+    #expect(kindOf(day("9996-02-29").addingYears(5, overflow: .reject)) == "range" && kindOf(day("-9996-02-29").addingYears(-5, overflow: .reject)) == "range")
     #expect(first.addingMonths(12 * 19_999 - 1) == .ok(day("9999-12-01")))
     for years in [-1, 1] { #expect(day("2024-02-29").addingYears(years, overflow: .reject) == .err(.invalidCalendarDate(2024 + years, 2, 29))) }
     #expect(day("2024-02-29").addingYears(1) == .ok(day("2025-02-28")) && day("2024-02-29").addingYears(4, overflow: .reject) == .ok(day("2028-02-29")))
@@ -232,6 +236,7 @@ func aFixedZoneHasOneOffset() {
         #expect(zoned.withZoneSameCivil(TimeZone.utc(), disambiguation: choice) == Zoned.of(local, in: TimeZone.utc()))
     }
     #expect(zone.resolveLocal(local).map { found in found.1 } == .ok(UtcOffset(totalSeconds: -12_600)))
+    #expect(!zone.isDstAt(Instant.unixEpoch()) && !TimeZone.utc().isDstAt(Instant.unixEpoch()))
     #expect(f"{zone} {zone.abbreviationAt(Instant.unixEpoch())} {TimeZone.utc()} {TimeZone.utc().abbreviationAt(Instant.unixEpoch())}" == "-03:30 -03:30 UTC UTC")
 }
 
@@ -305,7 +310,7 @@ func aSumKeepsEveryPartOfASpan() {
     #expect(-one == Span(years: -1, months: -2, days: -3, hours: -4, minutes: -5, seconds: -6, nanoseconds: -7))
 }
 
-@Test(arguments: ["1 Jan 2024 12:00", "1 Jan 2024 12-00 GMT", "1 Jan 2024 12:00-00 GMT", "1 Jan 2024 12:00:00:00 GMT", "1 Jan 2024 12:00; GMT", "1 Jan 12024 12:00 GMT", "1 Jan 4 12:00 GMT", "001 Jan 2024 12:00 GMT", "1 Jan 2024 1:00 GMT", "1 Jan 2024 12:00 +000", "1 Jan 2024 12:00 +00000", "1 January 2024 12:00 GMT", ""])
+@Test(arguments: ["1 Jan 2024 12:00", "1 Jan 2024 12-00 GMT", "1 Jan 2024 12,00 GMT", "1 Jan 2024 12:00,30 GMT", "1 Jan 2024 12:00 GMT_", "1 Jan 2024 12:00 GMT{", "1 Jan 2024 12:00\u{1} GMT", "1 Jan 2024 12:00 +010000", "1 Jan 2024 12:00-00 GMT", "1 Jan 2024 12:00:00:00 GMT", "1 Jan 2024 12:00; GMT", "1 Jan 12024 12:00 GMT", "1 Jan 4 12:00 GMT", "001 Jan 2024 12:00 GMT", "1 Jan 2024 1:00 GMT", "1 Jan 2024 12:00 +000", "1 Jan 2024 12:00 +00000", "1 January 2024 12:00 GMT", ""])
 func aMailDateHasOneOrder(_ text: String) {
     #expect(kindOf(Instant.parseRfc5322(text)) == "format")
 }

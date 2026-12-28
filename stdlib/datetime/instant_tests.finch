@@ -93,8 +93,13 @@ func zonedCodecRequiresAPortableZoneAndOffset() {
     let data = buildSyntheticTzifV1(offsetSeconds: 3600, abbr: "TEST")
     let zone = #require(TimeZone.fromTzifBytes(data, name: "Synthetic/Local"))
     #expect(json.encode(epoch.inZone(zone)).isErr)
-    let wide = UtcOffset.fromSeconds(90_000).unwrapOr(UtcOffset.utc())
-    #expect(json.encode(epoch.inZone(TimeZone.fixed(wide))).isErr)
+    // The format has no offset of a whole day.
+    for (seconds, text) in [
+        (86_399, "\"1970-01-01T23:59:59+23:59:59[+23:59:59]\""), (-86_399, "\"1969-12-31T00:00:01-23:59:59[-23:59:59]\""), (86_400, ""), (-86_400, ""),
+    ] {
+        #expect(json.encode(epoch.inZone(TimeZone.fixed(UtcOffset(totalSeconds: seconds)))).unwrapOr("") == text)
+    }
+    #expect(json.encode(epoch.inZone(TimeZone.utc())) == .ok("\"1970-01-01T00:00:00+00:00[UTC]\""))
     let invalid = buildSyntheticTzifV1(offsetSeconds: 100_000, abbr: "BAD")
     #expect(TimeZone.fromTzifBytes(invalid, name: "Synthetic/Invalid").isErr)
 }

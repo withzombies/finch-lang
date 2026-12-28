@@ -244,18 +244,15 @@ impl TimeZone {
 
     func infoAtEpochSeconds(_ utcSeconds: Int) -> TzInfo {
         if let fixed = self.fixedOffset {
-            let abbr = if self.zoneName == "UTC" { "UTC" } else { self.zoneName }
-            return TzInfo(utOffset: fixed, isDst: false, abbrev: abbr)
+            return TzInfo(utOffset: fixed, isDst: false, abbrev: self.zoneName)
         }
         let count = self.transitions.count
         if count == 0 {
             if let rule = self.posixFooter {
                 return evalPosixRule(rule, utcSeconds: utcSeconds)
             }
-            if !self.infos.isEmpty {
-                return self.infos[0]
-            }
-            return TzInfo(utOffset: 0, isDst: false, abbrev: "UTC")
+            // Every file has at least one type.
+            return self.infos[0]
         }
         // RFC 9636, section 3.2: the first type holds until the first change.
         if utcSeconds < self.transitions[0] {

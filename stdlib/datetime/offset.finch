@@ -79,13 +79,10 @@ impl strings.FromText for UtcOffset {
             return .ok(UtcOffset.utc())
         }
         let signByte = Int(raw[0])
-        var sign = 1
-        if signByte == 43 {
-            sign = 1
-        } else if signByte == 45 {
-            sign = -1
-        } else {
-            return .err(.invalidFormat("UTC offset must start with '+', '-', or 'Z'"))
+        let sign = match signByte {
+            case 43 => 1
+            case 45 => -1
+            case _ => { return .err(.invalidFormat("UTC offset must start with '+', '-', or 'Z'")) }
         }
         // Supported forms: +HHMM (5), +HH:MM (6), +HHMMSS (7), +HH:MM:SS (9)
         let step = match raw.count {
