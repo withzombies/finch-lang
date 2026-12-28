@@ -620,6 +620,7 @@ standard_modules! {
         "dns/https",
         "dns/transport_tests",
         "dns/wire_tests",
+        "dns/refused_tests",
         "dns/https_tests",
     ],
 }

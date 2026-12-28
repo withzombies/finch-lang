@@ -1,0 +1,226 @@
+// What a server may not answer. The layouts and limits are those of RFC 1035 sections 3 and 4, and
+// some cases come from https://github.com/miekg/dns/blob/v1.1.58/msg_test.go and
+// https://github.com/rthalley/dnspython/blob/v2.4.2/tests/test_name.py
+
+import encoding
+
+func wireOf(_ hex: String) -> [UInt8] { encoding.decodeHex(hex.replacing(" ", with: "")).unwrapOr([]) }
+
+// The answer to `birds.test. A` with this start of a header (the flags and four counts) and these
+// records. The question begins at 12, `test.` at 18 and the first record at 28.
+func replyWith(_ head: String, _ records: String) -> Result<DnsAnswer, ResolveError> {
+    let query = question("birds.test", .a, 0)?
+    let head = wireOf("0000" + head).appending(contentsOf: birdLabels())
+    return query.complete(head.appending(contentsOf: wireOf(records)))
+}
+
+let birdRecord: String = "c00c 0001 0001 0000001e 0004 c0000207"
+
+func birdFound() -> Result<DnsAnswer, ResolveError> {
+    guard case let .ok(ip) = IpAddress.parse("192.0.2.7") else { return .err(.timedOut) }
+    return .ok(DnsAnswer(records: [DnsRecord(name: "birds.test.", ttl: 30, data: .a(ip))]))
+}
+
+/// Each code of a reply, and the flags that a program does not need.
+// https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml
+@Test(arguments: [
+    ("8180", nil), ("8580", nil), ("8000", nil), ("81b0", nil),
+    ("8181", .some(.protocolError)), ("8182", .some(.temporaryFailure(2))), ("8183", .some(.nxDomain("birds.test"))), ("8184", .some(.resolverFailure(4))),
+    ("8185", .some(.refused(5))), ("8189", .some(.resolverFailure(9))), ("818f", .some(.resolverFailure(15))),
+    // No answer, another operation, the bit that must be zero, and an answer that is cut.
+    ("0180", .some(.protocolError)), ("8980", .some(.protocolError)), ("a180", .some(.protocolError)), ("81c0", .some(.protocolError)), ("8380", .some(.protocolError)),
+])
+func aReplyHasACode(_ flags: String, _ want: ResolveError?) {
+    #expect(replyWith(flags + "0001 0001 0000 0000", birdRecord) == if let error = want { .err(error) } else { birdFound() })
+}
+
+/// The four counts agree with what follows.
+@Test(arguments: [
+    ("0000 0001 0000 0000", birdRecord), ("0002 0001 0000 0000", birdRecord), ("ffff 0001 0000 0000", birdRecord),
+    ("0001 0002 0000 0000", birdRecord), ("0001 0001 0001 0000", birdRecord), ("0001 0001 0000 0001", birdRecord), ("0001 ffff ffff ffff", birdRecord),
+    ("0001 0000 0000 0000", birdRecord), ("0001 0001 0000 0000", birdRecord + birdRecord), ("0001 0001 0000 0000", birdRecord + "00"), ("0001 0001 0000 0000", ""),
+])
+func theCountsOfAReplyAreRight(_ counts: String, _ records: String) {
+    #expect(replyWith("8180" + counts, records) == .err(.protocolError))
+}
+
+/// A reply can have records that nobody asked for, and those of other kinds.
+@Test
+func aReplyPassesOverOtherRecords() {
+    // RRSIG and HINFO among the answers, NS and SOA of the zone, and the OPT of EDNS, whose class is a size.
+    let signed = "c00c 002e 0001 0000001e 0003 010203" + "c00c 000d 0001 0000001e 0004 0161 0162"
+    let zone = "c012 0002 0001 0000001e 0005 026e73 c012" + "c012 0006 0001 0000001e 001c 016d c012 0172 c012" + "00000001 00000002 00000003 00000004 00000005"
+    let edns = "00 0029 1000 00000000 0000"
+    #expect(replyWith("8180 0001 0003 0002 0001", signed + birdRecord + zone + edns) == birdFound())
+    // The same address of another name is not an answer, and a name has no case.
+    let other = "05 6269726478 c012 0001 0001 0000001e 0004 c0000207"
+    #expect(replyWith("8180 0001 0001 0000 0000", other) == .ok(DnsAnswer(records: [])))
+    let loud = "05 4249524453 c012 0001 0001 0000001e 0004 c0000207"
+    #expect(replyWith("8180 0001 0001 0000 0000", loud).map { found in found.records.map { record in record.name } } == .ok(["BIRDS.test."]))
+    #expect(replyWith("8180 0001 0000 0000 0000", "") == .ok(DnsAnswer(records: [])))
+    // Another class among the answers.
+    #expect(replyWith("8180 0001 0001 0000 0000", "c00c 0001 0003 0000001e 0004 c0000207") == .err(.protocolError))
+    // 256 records are enough for every zone that answers in one packet.
+    let many = birdRecord.repeating(256)
+    #expect(replyWith("8180 0001 0100 0000 0000", many).map { found in found.records.count } == .ok(256))
+    #expect(replyWith("8180 0001 0101 0000 0000", many + birdRecord) == .err(.protocolError))
+}
+
+/// A pointer leads to a name before it, so no chain of them has a loop.
+// https://www.rfc-editor.org/rfc/rfc1035#section-4.1.4
+@Test(arguments: [
+    // The owner of the first record, at 28.
+    ("c00c", .ok("birds.test.")), ("0161 c012", .ok("a.test.")), ("0161 0162 00", .ok("a.b.")), ("00", .ok(".")), ("c0 1b", .err(.protocolError)),
+    ("c01c", .err(.protocolError)), ("c01d", .err(.protocolError)), ("c01e", .err(.protocolError)), ("ffff", .err(.protocolError)),
+    ("c000", .err(.protocolError)), ("c00b", .err(.protocolError)),
+    // Labels and then their own start.
+    ("0161 c01c", .err(.protocolError)), ("0161 0162 c01e", .err(.protocolError)),
+    // 01 and 10 are no kinds of a label.
+    ("41 61 00", .err(.protocolError)), ("81 61 00", .err(.protocolError)), ("40", .err(.protocolError)),
+])
+func aPointerLeadsBack(_ owner: String, _ want: Result<String, ResolveError>) {
+    let raw = wireOf("0000 8180 0001 0001 0000 0000")
+        .appending(contentsOf: birdLabels())
+        .appending(contentsOf: wireOf(owner))
+    let reader = PacketReader(bytes: raw, position: 28, limit: raw.count)
+    // `c01b` leads to the last byte of the question, a 1, and no label follows it.
+    #expect(reader.name() == want && (want.isErr || reader.position == raw.count))
+}
+
+/// Two pointers that lead to each other, and a long chain.
+@Test
+func aChainOfPointersEnds() {
+    let start = "\0".repeating(12).utf8.toArray()
+    let loop = start.appending(contentsOf: [0xc0, 14, 0xc0, 12])
+    for at in [12, 14] { #expect(PacketReader(bytes: loop, position: at, limit: loop.count).name() == .err(.protocolError)) }
+    // One label, and then pointers that each lead to the one before.
+    for (jumps, isGood) in [(1, true), (32, true), (33, false), (400, false)] {
+        var chain = start.appending(contentsOf: [1, 97, 0])
+        var target = 12
+        for _ in 0..<jumps {
+            let at = chain.count
+            chain = chain.appending(contentsOf: [UInt8(0xc0 | (target >> 8)), UInt8(target & 255)])
+            target = at
+        }
+        #expect(PacketReader(bytes: chain, position: target, limit: chain.count).name() == if isGood { .ok("a.") } else { .err(.protocolError) })
+    }
+}
+
+/// A name has at most 255 bytes with the size of each label, also if a pointer makes it long.
+// https://www.rfc-editor.org/rfc/rfc1035#section-2.3.4
+@Test
+func aNameHasAtMost255Bytes() {
+    let label = [UInt8(63)].appending(contentsOf: "a".repeating(63).utf8.toArray())
+    let three = label.appending(contentsOf: label).appending(contentsOf: label)
+    for (last, isGood) in [(60, true), (61, true), (62, false), (63, false)] {
+        let end = [UInt8(last)].appending(contentsOf: "b".repeating(last).utf8.toArray())
+            .appending(0)
+        #expect(readRecord(.ptr, three.appending(contentsOf: end)).isOk == isGood)
+        let far = "\0".repeating(12).utf8
+            .toArray()
+            .appending(contentsOf: end)
+        let whole = far.appending(contentsOf: three).appending(contentsOf: [0xc0, 12])
+        #expect(PacketReader(bytes: whole, position: far.count, limit: whole.count).name().isOk == isGood)
+    }
+}
+
+/// The data of a record ends where its length says.
+@Test(arguments: [
+    (RecordType.a, "c00002"), (.a, "c000020700"), (.a, ""), (.aaaa, "c0000207"), (.aaaa, "20010db8000000000000000000000001 00"), (.aaaa, "20010db80000000000000000000000"),
+    (.ptr, ""), (.ptr, "0161 00 00"), (.ptr, "0161"), (.ptr, "c0"), (.cname, "c012 00"), (.cname, "02 61"),
+    (.mx, ""), (.mx, "00"), (.mx, "000a"), (.mx, "000a c012 00"), (.srv, "0001 0002 0050"), (.srv, "0001 0002 00"), (.srv, "0001 0002 0050 c012 00"),
+    (.txt, ""), (.txt, "01"), (.txt, "0261"), (.txt, "0161 02 61"), (.txt, "ff"),
+])
+func aRecordEndsWithItsLength(_ kind: RecordType, _ data: String) {
+    #expect(readRecord(kind, wireOf(data)) == .err(.protocolError))
+}
+
+@Test
+func eachKindOfRecordIsRead() {
+    let six = "20010db8000000000000000000000001"
+    #expect(readRecord(.aaaa, wireOf(six)).ok() == IpAddress.parse("2001:db8::1").ok().map { ip in RecordData.aaaa(ip) })
+    #expect(readRecord(.mx, wireOf("ffff 00")) == .ok(.mx(65535, ".")))
+    #expect(readRecord(.srv, wireOf("ffff 0001 01bb 0161 c012")) == .ok(.srv(65535, 1, 443, "a.test.")))
+    #expect(readRecord(.txt, wireOf("00")) == .ok(.txt([[]])))
+    // Bytes of a label that a program could take for something else, as RFC 1035 section 5.1 writes them.
+    #expect(readRecord(.ptr, wireOf("05 612e5c2000 03 7fff21 00")) == .ok(.ptr("a\\046\\092\\032\\000.\\127\\255!.")))
+}
+
+/// The size before a reply over TCP and TLS.
+// https://www.rfc-editor.org/rfc/rfc1035#section-4.2.2
+@Test
+func aReplyOverTcpHasItsSize() {
+    let reply = birdAnswer()
+    let framed = { (size: Int, sent: Int) -> Result<DnsAnswer, ResolveError> in
+        let (client, server) = io.MemoryDuplexTransport.pair()
+        let query = question("birds.test", .a, 0)?
+        _ = server.writeAll([UInt8(size >> 8), UInt8(size & 255)].appending(contentsOf: reply.prefix(sent)))
+        #expect(server.finish().isOk)
+        return query.framed(client)
+    }
+    #expect(framed(reply.count, reply.count) == birdFound())
+    for (size, sent) in [(0, 0), (0, reply.count), (11, reply.count), (12, 12), (reply.count - 1, reply.count), (reply.count, reply.count - 1), (65535, reply.count)] {
+        #expect(framed(size, sent) == .err(.protocolError))
+    }
+}
+
+/// A cut reply over UDP asks once more over TCP, and there it may not be cut.
+// https://www.rfc-editor.org/rfc/rfc7766#section-5
+@Test
+func aCutReplyGoesOnOverTcp() {
+    for isCutAgain in [false, true] {
+        let result: Result<Void, IOError> = io.withListener("127.0.0.1:0") { listener in
+            io.withUdpSocket(f"127.0.0.1:{listener.localPort()}") { packets in
+                let client = DnsClient.at(packets.localAddress()?)
+                par let answer = client.query("birds.test", type: .a, timeout: time.Duration.seconds(5))
+                let ask = packets.receive()?
+                var reply = birdAnswer()
+                reply[0] = ask.bytes[0]
+                reply[1] = ask.bytes[1]
+                var cut = reply
+                cut[2] = 0x83
+                packets.send(cut.prefix(30), to: ask.source)?
+                let whole = if isCutAgain { cut } else { reply }
+                io.SocketTransport.wrap(listener.accept()?).use { stream in
+                    // The same question, with its size.
+                    let again = stream.readExact(2 + ask.bytes.count)?
+                    #expect(again == [UInt8(0), UInt8(ask.bytes.count)].appending(contentsOf: ask.bytes))
+                    return stream.writeAll([UInt8(0), UInt8(whole.count)].appending(contentsOf: whole))
+                }?
+                #expect(answer == if isCutAgain { .err(.protocolError) } else { birdFound() })
+                return .ok(())
+            }
+        }
+        #expect(result == .ok(()))
+    }
+}
+
+/// A question is asked again after one second, or sooner if there is little time.
+@Test
+func theFirstWaitFitsIntoTheLimit() {
+    for (limit, wait) in [(1, 1), (6, 1), (7, 1), (700, 100), (6999, 999), (7000, 1000), (60_000, 1000)] {
+        #expect(firstWait(time.Duration.milliseconds(limit)) == time.Duration.milliseconds(wait))
+    }
+}
+
+@Test
+func everyFailureHasItsText() {
+    let host = "a\nb"
+    let failures = [1, 2, 3, 4, 5, 6, 7, 8, 9].map { status in failure(host, status, 4) }
+    #expect(failures == [
+        .invalidHost(host), .internationalName(host), .notFound(host), .noAddresses(host), .timedOut,
+        .temporaryFailure(4), .resolverFailure(4), .refused(4), .protocolError,
+    ])
+    #expect(failures.map { error in f"{error}" } == [
+        "invalid host name \"a\\nb\"", "host name \"a\\nb\" is not ASCII", "host \"a\\nb\" not found", "host \"a\\nb\" has no usable address",
+        "DNS lookup timed out", "temporary DNS failure (code 4)", "DNS lookup failed (code 4)", "DNS server refused the query (code 4)", "malformed DNS response",
+    ])
+    let others: [(ResolveError, String)] = [
+        (.nxDomain(host), "domain \"a\\nb\" does not exist"), (.randomUnavailable, "no secure random bytes available"), (.transport("x"), "DNS transport error: x"),
+        (.httpStatus(503), "DNS server returned HTTP status 503"), (.httpsTransport("x"), "DNS over HTTPS failed: x"),
+    ]
+    for (error, text) in others { #expect(error.description() == text) }
+    #expect([RecordType.a, .aaaa, .ptr, .cname, .mx, .srv, .txt].map { kind in f"{kind} {kind.number()}" } == ["A 1", "AAAA 28", "PTR 12", "CNAME 5", "MX 15", "SRV 33", "TXT 16"])
+    #expect([IOError.closed, .limitExceeded, .other("x")].map(transportError) == [.protocolError, .protocolError, .transport("x")])
+    #expect(httpsFailure(.protocolError("x")) == .protocolError)
+}
