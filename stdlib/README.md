@@ -29,6 +29,8 @@ own a different group of files under `core/`. For `time`, start in
 and `json.decode`, and [json.finch](json/json.finch) describes their errors.
 [Codec helpers](codec/codecs.finch) and
 [round-trip tests](codec/codecs_tests.finch) show how Finch code uses them.
+[cbor_tests.finch](codec/cbor_tests.finch) is a whole format of its own, with
+lists, limits and [paths in its errors](codec/error_paths.finch).
 
 ## Designing an API
 

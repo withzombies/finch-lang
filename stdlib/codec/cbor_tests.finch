@@ -1,0 +1,517 @@
+// A whole binary format that uses only what every program can use: CBOR (RFC 8949)
+// without tags, byte strings and short floating-point numbers. The guide shows it too.
+
+import bytes
+import collections
+import json
+
+func cborEncode<T: Encode>(_ value: T) -> Result<[UInt8], EncodeError> {
+    let writer = CborWriter()
+    value.encode(to: writer)?
+    return .ok(writer.out.toBytes())
+}
+
+func cborDecode<T: Decode>(_ input: [UInt8], maxDepth: Int = 100) -> Result<T, DecodeFailure> {
+    let paths = ErrorPaths()
+    return paths.located(CborParser(input: bytes.ByteReader.fromBytes(input)).whole(maxDepth).andThen { value in
+        T.decode(from: CborReader(value: value, paths: paths))
+    })
+}
+
+class CborWriter {
+    let out: bytes.ByteWriter = bytes.ByteWriter.empty()
+}
+
+impl CborWriter {
+    // The kind is in the first three bits. A small number follows in the same byte.
+    func head(_ kind: UInt8, _ number: Int) -> Result<Void, EncodeError> {
+        let start = kind << 5
+        if number < 24 {
+            self.out.writeU8(start | UInt8(number))
+        } else if number <= Int(UInt8.max) {
+            self.out.writeU8(start | 24)
+            self.out.writeU8(UInt8(number))
+        } else if number <= Int(UInt16.max) {
+            self.out.writeU8(start | 25)
+            self.out.writeU16BE(UInt16(number))
+        } else if number <= Int(UInt32.max) {
+            self.out.writeU8(start | 26)
+            self.out.writeU32BE(UInt32(number))
+        } else {
+            self.out.writeU8(start | 27)
+            self.out.writeU64BE(UInt64(number))
+        }
+        return .ok(())
+    }
+
+    func byte(_ byte: UInt8) -> Result<Void, EncodeError> {
+        self.out.writeU8(byte)
+        return .ok(())
+    }
+}
+
+impl Encoder for CborWriter {
+    // A record does not say how many fields it has, so an end mark follows them.
+    func beginRecord(_ name: String) -> Result<Void, EncodeError> { self.byte(0xBF) }
+
+    func field<T: Encode>(_ name: String, value: T) -> Result<Void, EncodeError> {
+        self.string(name)?
+        return value.encode(to: self)
+    }
+
+    func endRecord() -> Result<Void, EncodeError> { self.byte(0xFF) }
+
+    func beginList(count: Int) -> Result<Void, EncodeError> { self.head(4, count) }
+    func item<T: Encode>(_ value: T) -> Result<Void, EncodeError> { value.encode(to: self) }
+    func endList() -> Result<Void, EncodeError> { .ok(()) }
+
+    func integer(_ value: Int) -> Result<Void, EncodeError> {
+        if value < 0 { self.head(1, -1 - value) } else { self.head(0, value) }
+    }
+
+    func string(_ value: String) -> Result<Void, EncodeError> {
+        let text = value.utf8.toArray()
+        self.head(3, text.count)?
+        self.out.writeBytes(text)
+        return .ok(())
+    }
+
+    func boolean(_ value: Bool) -> Result<Void, EncodeError> { self.byte(if value { 0xF5 } else { 0xF4 }) }
+    func null() -> Result<Void, EncodeError> { self.byte(0xF6) }
+
+    func float(_ value: Float64) -> Result<Void, EncodeError> {
+        self.out.writeU8(0xFB)
+        self.out.writeF64BE(value)
+        return .ok(())
+    }
+}
+
+enum CborValue {
+    case null
+    case boolean(Bool)
+    case integer(Int)
+    case float(Float64)
+    case text(String)
+    case list([CborValue])
+    case record(collections.OrderedDict<String, CborValue>)
+}
+
+class CborParser {
+    let input: bytes.ByteReader
+}
+
+impl CborParser {
+    func whole(_ maxDepth: Int) -> Result<CborValue, DecodeError> {
+        let value = self.value(maxDepth)?
+        return if self.input.isAtEnd() { .ok(value) } else { .err(.invalidValue("bytes after the value")) }
+    }
+
+    func value(_ depth: Int) -> Result<CborValue, DecodeError> {
+        let first = self.read(self.input.readU8())?
+        let kind = first >> 5
+        if kind == 7 { return self.simple(first) }
+        // 31 opens a list or a record that has an end mark instead of a count.
+        let count: Int? = if first & 31 == 31 && kind >= 4 { nil } else { .some(self.number(first & 31)?) }
+        return match (kind, count) {
+            case let (0, .some(number)) => .ok(.integer(number))
+            case let (1, .some(number)) => .ok(.integer(-1 - number))
+            case let (3, .some(count)) => self.text(count)
+            case (4, _) => self.list(count, depth)
+            case (5, _) => self.record(count, depth)
+            case _ => .err(.invalidValue(f"a CBOR value of kind {kind}"))
+        }
+    }
+
+    func read<T>(_ part: Result<T, bytes.PackError>) -> Result<T, DecodeError> {
+        part.mapError { _ in DecodeError.invalidValue("the input ends too early") }
+    }
+
+    func number(_ short: UInt8) -> Result<Int, DecodeError> {
+        let number: UInt64 = match short {
+            case 24 => UInt64(self.read(self.input.readU8())?)
+            case 25 => UInt64(self.read(self.input.readU16BE())?)
+            case 26 => UInt64(self.read(self.input.readU32BE())?)
+            case 27 => self.read(self.input.readU64BE())?
+            case _ => UInt64(short)
+        }
+        if short > 27 || number > UInt64(Int.max) { return .err(.invalidValue("Int")) }
+        return .ok(Int(number))
+    }
+
+    func simple(_ byte: UInt8) -> Result<CborValue, DecodeError> {
+        match byte {
+            case 0xF4 => .ok(.boolean(false))
+            case 0xF5 => .ok(.boolean(true))
+            case 0xF6 => .ok(.null)
+            case 0xFB => self.read(self.input.readF64BE()).map { number in CborValue.float(number) }
+            case _ => .err(.invalidValue(f"the CBOR byte {byte}"))
+        }
+    }
+
+    func text(_ count: Int) -> Result<CborValue, DecodeError> {
+        let read = self.read(self.input.readExact(count))?
+        guard let text = String.fromUtf8(read) else { return .err(.invalidValue("text that is not UTF-8")) }
+        return .ok(.text(text))
+    }
+
+    // Whether another part follows after `read` of them.
+    func hasMore(_ count: Int?, _ read: Int) -> Result<Bool, DecodeError> {
+        if let count { return .ok(read < count) }
+        let next = self.read(self.input.readU8())?
+        if next == 0xFF { return .ok(false) }
+        self.read(self.input.seek(self.input.position() - 1))?
+        return .ok(true)
+    }
+
+    // A false count takes no memory. Each item needs a byte, so the input ends first.
+    func list(_ count: Int?, _ depth: Int) -> Result<CborValue, DecodeError> {
+        if depth == 0 { return .err(.invalidValue("too many lists and records inside each other")) }
+        var items: [CborValue] = []
+        while self.hasMore(count, items.count)? { items = items.appending(self.value(depth - 1)?) }
+        return .ok(.list(items))
+    }
+
+    func record(_ count: Int?, _ depth: Int) -> Result<CborValue, DecodeError> {
+        if depth == 0 { return .err(.invalidValue("too many lists and records inside each other")) }
+        var fields = collections.OrderedDict<String, CborValue>()
+        while self.hasMore(count, fields.count)? {
+            guard case let .text(name) = self.value(0)? else { return .err(.invalidValue("a key that is no text")) }
+            if fields.containsKey(name) { return .err(.duplicateKey(name)) }
+            fields = fields.inserting(self.value(depth - 1)?, forKey: name)
+        }
+        return .ok(.record(fields))
+    }
+}
+
+struct CborReader {
+    let value: CborValue
+    let paths: ErrorPaths
+}
+
+struct CborRecord {
+    let fields: collections.OrderedDict<String, CborValue>
+    let paths: ErrorPaths
+}
+
+class CborList {
+    let items: [CborValue]
+    let paths: ErrorPaths
+    var taken: Int = 0
+}
+
+impl Decoder for CborReader {
+    func record(_ name: String) -> Result<CborRecord, DecodeError> {
+        guard case let .record(fields) = self.value else { return .err(.invalidValue(name)) }
+        return .ok(CborRecord(fields: fields, paths: self.paths))
+    }
+
+    func list() -> Result<CborList, DecodeError> {
+        guard case let .list(items) = self.value else { return .err(.invalidValue("Array")) }
+        return .ok(CborList(items: items, paths: self.paths))
+    }
+
+    func integer() -> Result<Int, DecodeError> {
+        if case let .integer(number) = self.value { .ok(number) } else { .err(.invalidValue("Int")) }
+    }
+
+    func string() -> Result<String, DecodeError> {
+        if case let .text(text) = self.value { .ok(text) } else { .err(.invalidValue("String")) }
+    }
+
+    func boolean() -> Result<Bool, DecodeError> {
+        if case let .boolean(flag) = self.value { .ok(flag) } else { .err(.invalidValue("Bool")) }
+    }
+
+    func float() -> Result<Float64, DecodeError> {
+        if case let .float(number) = self.value { .ok(number) } else { .err(.invalidValue("Float64")) }
+    }
+
+    func optional<T: Decode>() -> Result<T?, DecodeError> {
+        if case .null = self.value { return .ok(nil) }
+        return T.decode(from: self).map { value in .some(value) }
+    }
+}
+
+// A field that the type does not know is ignored.
+impl RecordDecoder for CborRecord {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
+        guard let value = self.fields[name] else { return .ok(.missing) }
+        let read: Result<T, DecodeError> = T.decode(from: CborReader(value: value, paths: self.paths))
+        return self.paths.inside(.key(name), read).map { value in Field.present(value) }
+    }
+
+    func keys() -> [String] { self.fields.keys() }
+}
+
+impl ListDecoder for CborList {
+    func next<T: Decode>() -> Result<T?, DecodeError> {
+        guard let value = self.items.get(self.taken) else { return .ok(nil) }
+        let read: Result<T, DecodeError> = T.decode(from: CborReader(value: value, paths: self.paths))
+        let item = self.paths.inside(.position(self.taken), read)
+        self.taken += 1
+        return item.map { value in .some(value) }
+    }
+}
+
+func hex<T: Encode>(_ value: T) -> String {
+    match cborEncode(value) {
+        case let .ok(bytes) => bytes.map { byte in f"{byte:02x}" }.join("")
+        case let .err(error) => f"{error}"
+    }
+}
+
+func fromHex(_ text: String) -> [UInt8] {
+    let digits = text.utf8.toArray().map { byte in if byte < 58 { byte - 48 } else { byte - 87 } }
+    var bytes: [UInt8] = []
+    for n in 0..<digits.count / 2 { bytes = bytes.appending(digits[2 * n] << 4 | digits[2 * n + 1]) }
+    return bytes
+}
+
+/// Encodes to these bytes, which decode to the same value.
+func isWritten<T: Encode & Decode & Equatable>(_ value: T, _ bytes: String) -> Bool {
+    let read: Result<T, DecodeFailure> = cborDecode(fromHex(bytes))
+    return hex(value) == bytes && read == .ok(value)
+}
+
+struct Fun: Encode, Decode, Equatable {
+    let Fun: Bool
+    let Amt: Int
+}
+
+/// The examples of RFC 8949, appendix A, in the form that the writer uses.
+@Test
+func theExamplesOfTheSpecification() {
+    #expect(isWritten(0, "00") && isWritten(23, "17") && isWritten(24, "1818") && isWritten(100, "1864"))
+    #expect(isWritten(1000, "1903e8") && isWritten(1_000_000, "1a000f4240"))
+    #expect(isWritten(1_000_000_000_000, "1b000000e8d4a51000"))
+    #expect(isWritten(-1, "20") && isWritten(-10, "29") && isWritten(-100, "3863") && isWritten(-1000, "3903e7"))
+    #expect(isWritten(1.1, "fb3ff199999999999a") && isWritten(-4.1, "fbc010666666666666"))
+    #expect(isWritten(false, "f4") && isWritten(true, "f5"))
+    #expect(isWritten("", "60") && isWritten("IETF", "6449455446") && isWritten("\u{6c34}", "63e6b0b4"))
+    let none: Int? = nil
+    #expect(isWritten(none, "f6"))
+    let empty: [Int] = []
+    #expect(isWritten(empty, "80") && isWritten([1, 2, 3], "83010203"))
+    var long: [Int] = []
+    for n in 1...25 { long = long.appending(n) }
+    #expect(isWritten(long, "98190102030405060708090a0b0c0d0e0f101112131415161718181819"))
+    #expect(isWritten(Fun(Fun: true, Amt: -2), "bf6346756ef563416d7421ff"))
+    #expect(isWritten([["b": "c"]], "81bf61626163ff"))
+}
+
+/// The same values can also come with a count in place of an end mark, or the reverse.
+@Test(arguments: ["8301820203820405", "9f018202039f0405ffff", "83018202039f0405ff", "83019f0203ff820405"])
+func theReaderTakesBothFormsOfAList(_ input: String) {
+    let read: Result<Mixed, DecodeFailure> = cborDecode(fromHex(input))
+    #expect(read == .ok(Mixed(first: 1, second: [2, 3], third: [4, 5])))
+}
+
+/// A list with items of different types: `[1, [2, 3], [4, 5]]`.
+struct Mixed: Equatable {
+    let first: Int
+    let second: [Int]
+    let third: [Int]
+}
+
+impl Encode for Mixed {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        encoder.beginList(count: 3)?
+        encoder.item(self.first)?
+        encoder.item(self.second)?
+        encoder.item(self.third)?
+        return encoder.endList()
+    }
+}
+
+impl Decode for Mixed {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Mixed, DecodeError> {
+        let list = decoder.list()?
+        let first: Int? = list.next()?
+        let second: [Int]? = list.next()?
+        let third: [Int]? = list.next()?
+        let more: Int? = list.next()?
+        guard let first, let second, let third, more.isNone else { return .err(.invalidValue("three items")) }
+        return .ok(Mixed(first: first, second: second, third: third))
+    }
+}
+
+@Test
+func aTypeCanTakeAListApart() {
+    let mixed = Mixed(first: 1, second: [2, 3], third: [4, 5])
+    #expect(hex(mixed) == "8301820203820405")
+    #expect(json.encode(mixed) == .ok("[1,[2,3],[4,5]]"))
+    let whole: Result<Mixed, JsonError> = json.decode("[1,[2,3],[4,5]]")
+    #expect(whole == .ok(mixed))
+    let short: Result<Mixed, JsonError> = json.decode("[1,[2,3]]")
+    #expect(short == .err(.invalidValue("three items")))
+    let long: Result<Mixed, JsonError> = json.decode("[1,[],[],4]")
+    #expect(long == .err(.invalidValue("three items")))
+    let wrong: Result<[Mixed], JsonError> = json.decode(#"[[1,[2,"3"],[]]]"#)
+    #expect(wrong.err().map { e in f"{e}" } == .some("invalid JSON value at [0][1][1]: Int"))
+    let none: Result<Mixed, JsonError> = json.decode("{}")
+    #expect(none == .err(.invalidValue("Array")))
+}
+
+enum Size: Encode, Decode, Equatable {
+    case small
+    case between(Int, max: Int?)
+}
+
+struct Nest: Encode, Decode, Equatable {
+    let name: String
+    let eggs: [Int?]
+}
+
+struct Forest: Encode, Decode, Equatable {
+    let names: [String]
+    let counts: [String: Int]
+    let nests: [Nest]
+    let colors: Set<String>
+    let ranked: collections.OrderedSet<Int>
+    let places: collections.OrderedDict<String, [Float64]>
+    let deep: [[String: [Int]]]
+    let sizes: [Size]
+    let visits: collections.Deque<Int>
+    let note: [Bool]?
+}
+
+func forest() -> Forest {
+    Forest(
+        names: ["oak", "fir"], counts: ["wren": 2, "owl": 1], nests: [Nest(name: "a", eggs: [.some(1), nil])],
+        colors: #{"red", "blue"}, ranked: collections.OrderedSet<Int>.from([3, 1, 2]),
+        places: collections.OrderedDict<String, [Float64]>.from(entries: [("north", [0.5]), ("east", [])]),
+        deep: [["a": [1, 2], "b": []], [:]], sizes: [.small, .between(3, max: nil)],
+        visits: collections.Deque<Int>.from(items: [5, 6]), note: .some([true]))
+}
+
+@Test
+func everyShapeThatJsonCarriesGoesThroughAnotherFormat() {
+    let all = forest()
+    guard let written = cborEncode(all).ok() else { return #expect(false) }
+    let read: Result<Forest, DecodeFailure> = cborDecode(written)
+    #expect(read == .ok(all))
+    let short = all.copy(note: nil)
+    let withoutNote: Result<Forest, DecodeFailure> = cborDecode(cborEncode(short).unwrapOr([]))
+    #expect(withoutNote == .ok(short))
+    let fromJson: Result<Forest, JsonError> = json.decode(json.encode(all).unwrapOr(""))
+    #expect(fromJson == .ok(all))
+}
+
+@Test(arguments: [
+    (#"{"names":["a",1]}"#, "invalid value at names[1]: String"),
+    (#"{"names":[],"counts":{"a":1,"b":"x"}}"#, "invalid value at counts.b: Int"),
+    (#"{"names":[],"counts":{},"nests":[{"name":"a","eggs":[]},{"name":"b"}]}"#, "missing key \"eggs\" at nests[1].eggs"),
+    (#"{"names":[],"counts":{},"nests":[{"name":"a","eggs":[1,null,true]}]}"#, "invalid value at nests[0].eggs[2]: Int"),
+    (#"{"names":[],"counts":{},"nests":[],"colors":["a","a"]}"#, "invalid value at colors: a set with each item once"),
+    (#"{"names":{}}"#, "invalid value at names: Array"),
+    (#"{"names":[],"counts":[]}"#, "invalid value at counts: Dictionary"),
+    ("[]", "invalid value: Forest"),
+])
+func errorsNameTheSamePlaceAsThoseOfJson(_ text: String, _ expected: String) {
+    let same: Result<Loose, JsonError> = json.decode(text)
+    guard let same = same.ok(), let input = cborEncode(same).ok() else { return #expect(false) }
+    let read: Result<Forest, DecodeFailure> = cborDecode(input)
+    #expect(read.err().map { e in f"{e}" } == .some(expected))
+    let fromJson: Result<Forest, JsonError> = json.decode(text)
+    #expect(fromJson.err().map { e in f"{e}".replacing("JSON ", with: "") } == .some(expected))
+}
+
+/// Any value of the texts above.
+enum Loose {
+    case null
+    case flag(Bool)
+    case number(Int)
+    case text(String)
+    case list([Loose])
+    case record(collections.OrderedDict<String, Loose>)
+}
+
+impl Decode for Loose {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Loose, DecodeError> {
+        if let number = decoder.integer().ok() { return .ok(.number(number)) }
+        if let text = decoder.string().ok() { return .ok(.text(text)) }
+        if let flag = decoder.boolean().ok() { return .ok(.flag(flag)) }
+        if let items: [Loose] = Array<Loose>.decode(from: decoder).ok() { return .ok(.list(items)) }
+        let fields: Result<collections.OrderedDict<String, Loose>, DecodeError> = collections.OrderedDict<String, Loose>.decode(from: decoder)
+        if let fields = fields.ok() { return .ok(.record(fields)) }
+        let none: Bool? = decoder.optional()?
+        return if none.isNone { .ok(.null) } else { .err(.invalidValue("Loose")) }
+    }
+}
+
+impl Encode for Loose {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        match self {
+            case .null => encoder.null()
+            case let .flag(flag) => encoder.boolean(flag)
+            case let .number(number) => encoder.integer(number)
+            case let .text(text) => encoder.string(text)
+            case let .list(items) => items.encode(to: encoder)
+            case let .record(fields) => fields.encode(to: encoder)
+        }
+    }
+}
+
+@Test(arguments: [
+    // Counts that no input could hold.
+    ("9b7fffffffffffffff", "the input ends too early"),
+    ("bb7fffffffffffffff", "the input ends too early"),
+    ("7b7fffffffffffffff", "the input ends too early"),
+    ("9bffffffffffffffff", "Int"),
+    ("9f01", "the input ends too early"),
+    ("8201", "the input ends too early"),
+    ("810102", "bytes after the value"),
+    ("81c1", "a CBOR value of kind 6"),
+    ("ff", "the CBOR byte 255"),
+])
+func hostileInputIsRefused(_ input: String, _ expected: String) {
+    let read: Result<[Int], DecodeFailure> = cborDecode(fromHex(input))
+    #expect(read.err().map { e in e.reason } == .some(.invalidValue(expected)))
+}
+
+struct Chain: Encode, Decode {
+    let next: [Chain]
+}
+
+@Test
+func theReaderStopsAtItsLimit() {
+    let input = fromHex("81".repeating(99) + "80")
+    let deep: Result<Chain, DecodeFailure> = cborDecode(input)
+    #expect(deep.err().map { e in f"{e}" } == .some("invalid value: Chain"))
+    let deeper: Result<Chain, DecodeFailure> = cborDecode(fromHex("81".repeating(100_000)))
+    #expect(deeper.err().map { e in f"{e}" } == .some("invalid value: too many lists and records inside each other"))
+}
+
+@Test
+func aRepeatedKeyIsRefused() {
+    let read: Result<[String: Int], DecodeFailure> = cborDecode(fromHex("a2616101616102"))
+    #expect(read.err().map { e in e.reason } == .some(.duplicateKey("a")))
+}
+
+/// Lists a name twice, as a reader may that keeps what its input holds.
+struct TwiceRecord {}
+
+impl RecordDecoder for TwiceRecord {
+    func field<T: Decode>(_ name: String) -> Result<Field<T>, DecodeError> {
+        T.decode(from: MemoryReader(value: .integer(1))).map { value in Field.present(value) }
+    }
+    func keys() -> [String] { ["a", "b", "a"] }
+}
+
+struct TwiceReader {}
+
+impl Decoder for TwiceReader {
+    func record(_ name: String) -> Result<TwiceRecord, DecodeError> { .ok(TwiceRecord()) }
+    func list() -> Result<Never, DecodeError> { .err(.invalidValue("no lists here")) }
+    func integer() -> Result<Int, DecodeError> { .err(.invalidValue("Int")) }
+    func string() -> Result<String, DecodeError> { .err(.invalidValue("String")) }
+    func optional<T: Decode>() -> Result<T?, DecodeError> { .err(.invalidValue("Optional")) }
+}
+
+@Test
+func aDictionaryRefusesAKeyThatTheReaderListsTwice() {
+    let read: Result<[String: Int], DecodeError> = Dictionary<String, Int>.decode(from: TwiceReader())
+    #expect(read == .err(.duplicateKey("a")))
+    let list: Result<[Int], DecodeError> = Array<Int>.decode(from: TwiceReader())
+    #expect(list == .err(.invalidValue("no lists here")))
+}

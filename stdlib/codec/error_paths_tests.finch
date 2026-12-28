@@ -1,0 +1,80 @@
+import json
+
+// What a reader does with an error, step by step.
+
+func failed(_ detail: String) -> Result<Int, DecodeError> { .err(.invalidValue(detail)) }
+
+func shown<T>(_ read: Result<T, DecodeFailure>) -> String { read.err().map { e in f"{e}" } ?? "none" }
+
+@Test
+func aValueThatCanBeReadHasNoPath() {
+    let paths = ErrorPaths()
+    let read: Result<Int, DecodeError> = .ok(7)
+    #expect(paths.located(paths.inside(.key("a"), read)) == .ok(7))
+    #expect(paths.found.isEmpty)
+}
+
+@Test
+func aPathGrowsFromTheInside() {
+    let paths = ErrorPaths()
+    let name = paths.inside(.key("name"), failed("String"))
+    let bird = paths.inside(.position(2), name)
+    let read = paths.located(paths.inside(.key("birds"), bird))
+    #expect(shown(read) == "invalid value at birds[2].name: String")
+    guard let error = read.err() else { return }
+    #expect(error.reason == .invalidValue("String"))
+    #expect(error.path.steps == [.key("birds"), .position(2), .key("name")])
+    #expect(f"{error!r}" == #"DecodeFailure(DecodeError.invalidValue("String") at birds[2].name)"#)
+}
+
+@Test(arguments: [
+    (.missingKey("zip"), "missing key \"zip\"", "missing key \"zip\" at nest.zip"),
+    (.unknownKey("zip"), "unknown key \"zip\"", "unknown key \"zip\" at nest.zip"),
+    (.duplicateKey("zip"), "duplicate key \"zip\"", "duplicate key \"zip\" at nest.zip"),
+    (.invalidValue("Int"), "invalid value: Int", "invalid value at nest: Int"),
+])
+func aKeyEndsThePath(_ error: DecodeError, _ alone: String, _ nested: String) {
+    let paths = ErrorPaths()
+    let read: Result<Int, DecodeError> = .err(error)
+    #expect(shown(paths.located(read)) == alone)
+    #expect(shown(paths.located(paths.inside(.key("nest"), read))) == nested)
+}
+
+/// A type tries one form, drops that error and returns another one with the same text.
+@Test
+func anErrorThatWasDroppedLendsItsPathToNoOther() {
+    let paths = ErrorPaths()
+    let dropped = paths.inside(.position(4), failed("Int"))
+    #expect(dropped.isErr)
+    #expect(shown(paths.located(paths.inside(.key("size"), failed("Int")))) == "invalid value at size: Int")
+    // The dropped one still has its own.
+    #expect(shown(paths.located(paths.inside(.key("list"), dropped))) == "invalid value at list[4]: Int")
+}
+
+/// Nothing of the number is left after `located`, so another reader starts anew.
+@Test
+func anErrorCanGoOnIntoAnotherInput() {
+    let inner = ErrorPaths()
+    let first = inner.located(inner.inside(.key("deep"), failed("Int")))
+    let outer = ErrorPaths()
+    let handed: Result<Int, DecodeError> = first.mapError { failure in failure.reason }
+    #expect(shown(outer.located(outer.inside(.key("text"), handed))) == "invalid value at text: Int")
+}
+
+struct Label: Equatable { let text: String }
+
+/// Reads through `ErrorPaths` inside a document of `json`.
+impl Decode for Label {
+    static func decode<D: Decoder>(from decoder: D) -> Result<Label, DecodeError> {
+        let text = decoder.string()?
+        let wrong: Result<Label, DecodeError> = .err(.invalidValue("Label"))
+        return if text.isEmpty { ErrorPaths().inside(.key("inner"), wrong) } else { .ok(Label(text: text)) }
+    }
+}
+
+@Test
+func jsonGivesAnErrorOfAnotherReaderAPlaceOfItsOwn() {
+    let read: Result<[Label], JsonError> = json.decode(#"["a",""]"#)
+    #expect(read == .err(.invalidValue("Label")))
+    #expect(read.err().map { e in e.path().steps } == .some([.position(1)]))
+}

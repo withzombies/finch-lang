@@ -1,0 +1,108 @@
+// Where in the input a decoding error is, for a format that a program writes itself.
+// A reader passes each value that it reads through `inside`, and the function that
+// starts it ends with `located`.
+//
+// ```finch
+// import codec
+// func main() {
+//     let paths = codec.ErrorPaths()
+//     // A reader does this for the third item of a list under `birds`.
+//     let wrong: Result<Int, DecodeError> = .err(.invalidValue("Int"))
+//     let item = paths.inside(.position(2), wrong)
+//     let read = paths.located(paths.inside(.key("birds"), item))
+//     if let error = read.err() { precondition(f"{error}" == "invalid value at birds[2]: Int") }
+// }
+// ```
+
+import json
+
+/// Collects the path to the value that failed. A value that can be read leaves nothing here.
+///
+/// An error keeps a number on its way out, so a type that tries one form after the
+/// other gets the path of the error that it returns, not of one that it dropped.
+/// Task-local, like the reader that it belongs to. Make one for each input.
+pub class ErrorPaths {
+    // For each number the steps from the inside out.
+    var found: [[json.PathStep]] = []
+}
+
+impl ErrorPaths {
+    /// Starts without a path.
+    pub init() {}
+
+    /// Returns `read`, the result of the value at `step`. If it is an error, the path to it
+    /// now begins with `step`.
+    pub func inside<T>(_ step: json.PathStep, _ read: Result<T, DecodeError>) -> Result<T, DecodeError> {
+        guard let error = read.err() else { return read }
+        if let known = self.index(of: error) {
+            self.found[known] = self.found[known].appending(step)
+            return read
+        }
+        self.found = self.found.appending([step])
+        return .err(placed(error, at: FIRST_PLACE + UInt32(self.found.count - 1)))
+    }
+
+    /// The result of the whole input. An error gets its path. Without this last step
+    /// an error has none.
+    pub func located<T>(_ read: Result<T, DecodeError>) -> Result<T, DecodeFailure> {
+        read.mapError { error in DecodeFailure(reason: placed(error, at: 0), path: self.path(to: error)) }
+    }
+}
+
+/// Why an input could not be decoded, and where.
+pub struct DecodeFailure: Equatable {
+    /// What is wrong.
+    pub let reason: DecodeError
+    /// The place of the value. For a missing, unknown or repeated key the path ends
+    /// with that key.
+    pub let path: json.Path
+}
+
+impl Display for DecodeFailure {
+    /// Says what is wrong and where, and never shows the value there.
+    func description() -> String {
+        match self.reason {
+            case let .missingKey(key) => f"missing key {key!r}{self.around()}"
+            case let .unknownKey(key) => f"unknown key {key!r}{self.around()}"
+            case let .duplicateKey(key) => f"duplicate key {key!r}{self.around()}"
+            case let .invalidValue(detail) => f"invalid value{self.place()}: {detail}"
+        }
+    }
+}
+
+impl Debug for DecodeFailure {
+    func debugDescription() -> String { f"DecodeFailure({self.reason!r}{self.place()})" }
+}
+
+// Private helpers
+
+// The decoder of `json` numbers the values of its document from 1 and takes no number
+// from here on for one of its own. `OTHER_READERS` in the runtime is the same.
+let FIRST_PLACE: UInt32 = 2_147_483_648
+
+impl DecodeFailure {
+    func place() -> String { if self.path.steps.isEmpty { "" } else { f" at {self.path}" } }
+
+    // The message already names the key. Add the path if there is more to it.
+    func around() -> String { if self.path.steps.count > 1 { self.place() } else { "" } }
+}
+
+impl ErrorPaths {
+    func index(of error: DecodeError) -> Int? {
+        let place = placeOf(error)
+        if place < FIRST_PLACE { return nil }
+        let index = Int(place - FIRST_PLACE)
+        return if index < self.found.count { .some(index) } else { nil }
+    }
+
+    func path(to error: DecodeError) -> json.Path {
+        let outer = self.index(of: error).map { index in self.found[index].reversed() } ?? []
+        let last: String? = match error {
+            case let .missingKey(key) => .some(key)
+            case let .unknownKey(key) => .some(key)
+            case let .duplicateKey(key) => .some(key)
+            case .invalidValue(_) => nil
+        }
+        return json.Path(steps: outer + last.map { key in [json.PathStep.key(key)] }.unwrapOr([]))
+    }
+}

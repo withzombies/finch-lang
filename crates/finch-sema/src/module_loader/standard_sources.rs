@@ -137,8 +137,11 @@ standard_modules! {
     ],
     "codec" = 11 => STD_CODEC [
         "codec/codecs",
+        "codec/error_paths",
+        "codec/cbor_tests",
         "codec/codecs_tests",
         "codec/custom_tests",
+        "codec/error_paths_tests",
         "codec/fields_tests",
         "codec/shapes_tests",
     ],
