@@ -19,7 +19,6 @@ import strings
 ///
 /// `parse` reads an optional sign, an optional `0x`, `0b` or `0o`, and digits with optional `_` between them.
 pub struct BigInt {
-    let hashTag: Int
     let sign: Int
     let mag: BigUInt
 }
@@ -336,11 +335,6 @@ impl Decode for BigInt {
 
 // Private helpers
 
-func hashBigInt64(_ sign: Int, _ mag: BigUInt) -> Int {
-    let h = (1_469_598_103_934_665_603 ^ sign) &* 1_099_511_628_211
-    return (h ^ mag.hashTag) &* 1_099_511_628_211
-}
-
 // An error shows the text that the caller gave, with its sign and prefix.
 func withWholeText(_ error: BigNumError, _ text: String) -> BigNumError {
     if case .invalidSyntax(_) = error { .invalidSyntax(text) } else { error }
@@ -357,11 +351,9 @@ func splitSign(_ s: String) -> (Int, String)? {
 
 func canonicalBigInt(_ sign: Int, _ mag: BigUInt) -> BigInt {
     if mag.isZero() || sign == 0 {
-        let z = BigUInt.zero()
-        return BigInt(hashTag: hashBigInt64(0, z), sign: 0, mag: z)
+        return BigInt(sign: 0, mag: BigUInt.zero())
     }
-    let normSign = if sign < 0 { -1 } else { 1 }
-    return BigInt(hashTag: hashBigInt64(normSign, mag), sign: normSign, mag: mag)
+    return BigInt(sign: if sign < 0 { -1 } else { 1 }, mag: mag)
 }
 
 func makeSigned(_ parts: (Int, [UInt8])) -> BigInt {

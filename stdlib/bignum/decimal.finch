@@ -21,7 +21,6 @@ import strings
 /// while explicit `round(scale:mode:)` and `div(by:scale:rounding:)` control precision.
 /// `parse` reads an optional sign, a fraction and an exponent, all exactly.
 pub struct BigDecimal {
-    let hashTag: Int
     let unscaled: BigInt
     let scale: Int
 }
@@ -388,17 +387,14 @@ func stripTrailingTens(_ mag: BigUInt, maxStrip: Int?) -> (BigUInt, Int) {
 // trailing zeros. Equality and hashing must never overflow on a parsed value.
 func decimalResult(_ unscaled: BigInt, _ scale: Int) -> Result<BigDecimal, BigNumError> {
     if scale == Int.min { return .err(.overflow) }
-    var tag = unscaled.hashTag
-    if !unscaled.isZero() {
-        let (digits, removed) = stripTrailingTens(unscaled.mag, maxStrip: nil)
+    // A number has fewer zeros at its end than bits, so only the last scales need a count.
+    if scale < -Int.max + unscaled.mag.bitLength() {
+        let (_, removed) = stripTrailingTens(unscaled.mag, maxStrip: nil)
         guard let canonicalScale = scale.checkedSubtract(removed), canonicalScale != Int.min else {
             return .err(.overflow)
         }
-        let canon = canonicalBigInt(unscaled.sign, digits)
-        let h = (1_469_598_103_934_665_603 ^ canonicalScale) &* 1_099_511_628_211
-        tag = (h ^ canon.hashTag) &* 1_099_511_628_211
     }
-    return .ok(BigDecimal(hashTag: tag, unscaled: unscaled, scale: scale))
+    return .ok(BigDecimal(unscaled: unscaled, scale: scale))
 }
 
 func makeBigDecimal(_ unscaled: BigInt, _ scale: Int) -> BigDecimal {

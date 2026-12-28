@@ -19,7 +19,6 @@ import strings
 ///
 /// `parse` reads an optional `0x`, `0b` or `0o`, and digits with optional `_` between them.
 pub struct BigUInt {
-    let hashTag: Int
     let bytes: [UInt8]
 }
 
@@ -392,19 +391,7 @@ func normalizeBytesLe(_ raw: [UInt8]) -> [UInt8] {
     return raw.slice(0..<end)
 }
 
-func hashBytes64(_ data: [UInt8]) -> Int {
-    var h: Int = 1_469_598_103_934_665_603
-    h = (h ^ data.count) &* 1_099_511_628_211
-    for b in data {
-        h = (h ^ Int(b)) &* 1_099_511_628_211
-    }
-    return h
-}
-
-func makeBigUInt(_ raw: [UInt8]) -> BigUInt {
-    let norm = normalizeBytesLe(raw)
-    return BigUInt(hashTag: hashBytes64(norm), bytes: norm)
-}
+func makeBigUInt(_ raw: [UInt8]) -> BigUInt { BigUInt(bytes: normalizeBytesLe(raw)) }
 
 func formatMagnitude(_ magnitude: [UInt8], radix: Int) -> String {
     let text = rt_bignum_format_radix(magnitude, radix: radix)
