@@ -131,3 +131,29 @@ func signs() {
     #expect(f"{eur("-19.99").abs()} {eur("19.99").abs()} {eur("-0.00").abs()}" == "19.99 EUR 19.99 EUR 0.00 EUR")
     #expect((eur("1") - eur("3")).abs() == eur("2"))
 }
+
+/// A token can have more places than an amount has digits.
+@Test
+func aCurrencyWithManyPlacesHasUnits() {
+    for places in [18, 27, 28] {
+        let token = Currency.other(code: "TOKEN9", digits: places).unwrapOr(Currency.eur)
+        for units in [0, 1, -5, 1_000_000_007, Int.max, Int.min] {
+            #expect(Money.of(minor: units, token).minorUnits() == .ok(units))
+        }
+        let whole = Money(dec("1000000000"), token)
+        #expect(whole.minorUnits() == .err(.tooLarge(whole)))
+    }
+    #expect(eur("0.5").minorUnits(digits: 40).isErr && eur("0").minorUnits(digits: 40) == .ok(0) && Money(Decimal(3), Currency.jpy).minorUnits(digits: 0) == .ok(3))
+}
+
+@Test
+func whatDoesNotFitIsAnErrorOrNil() {
+    let most = eur("9999999999999999999999999999")
+    #expect(most.checkedAdd(eur("1")) == nil && most.checkedSubtract(eur("-1")) == nil && most.checkedAdd(eur("-1")) == .some(eur("9999999999999999999999999998")))
+    #expect(eur("1").checkedAdd(Money(Decimal(1), Currency.usd)) == nil && eur("1").checkedSubtract(Money(Decimal(1), Currency.usd)) == nil)
+    let errors: [MoneyError] = [.unknownCurrency("a\nb"), .tooLarge(eur("1"))]
+    #expect(errors.map { error in f"{error}" } == ["unknown currency \"a\\nb\"", "1 EUR is too large to count in its smallest unit"])
+    for (code, digits) in [("", 2), ("ABCDEFGHIJKLM", 2), ("eur", 2), ("E-R", 2), ("É", 2), ("EUR", -1), ("EUR", 29)] {
+        #expect(Currency.other(code: code, digits: digits) == .err(.unknownCurrency(code)))
+    }
+}

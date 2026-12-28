@@ -81,10 +81,14 @@ impl Money {
     /// The amount as a count of a unit with `digits` places.
     pub func minorUnits(digits: Int) -> Result<Int, MoneyError> {
         if self.amount.normalized().scaleValue() > digits { return .err(.tooPrecise(self)) }
-        guard let units = self.amount.checkedMultiply(powerOfTen(digits))?.toInt(rounding: .down) else {
-            return .err(.tooLarge(self))
+        // Ten at a time, because 10^28 has one digit more than a `Decimal`.
+        var units = self.amount
+        for _ in 0..<digits {
+            guard let next = units.checkedMultiply(Decimal(10)) else { return .err(.tooLarge(self)) }
+            units = next
         }
-        return .ok(units)
+        guard let count = units.toInt(rounding: .down) else { return .err(.tooLarge(self)) }
+        return .ok(count)
     }
 
     /// The sum, or `nil` for two currencies and for a sum of more than 28
@@ -214,11 +218,4 @@ impl Decode for Money {
 struct MoneyRecord: Encode, Decode {
     let amount: Decimal
     let currency: Currency
-}
-
-// One followed by `places` zeros.
-func powerOfTen(_ places: Int) -> Decimal {
-    var power = Decimal(1)
-    for _ in 0..<places { power *= Decimal(10) }
-    return power
 }
