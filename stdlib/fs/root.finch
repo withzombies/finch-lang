@@ -306,13 +306,8 @@ func memWriteBelow(
     } else {
         memCheckAncestorsAreDirs(st.nodes, key)?
     }
-    match st.nodes[key] {
-        case .some(.dir(_, _)) => { return .err(.isDirectory(key)) }
-        case .some(.file(_)) => {
-            if exclusive { return .err(.alreadyExists(key)) }
-        }
-        case .none => {}
-    }
+    if exclusive && st.nodes[key].isSome { return .err(.alreadyExists(key)) }
+    if case .some(.dir(_, _)) = st.nodes[key] { return .err(.isDirectory(key)) }
     let clock = change.clock + 1
     let created = if birth == 0 { clock } else { birth }
     let file = MemFile(data: data, mode: 0o600, birth: created, modified: clock)

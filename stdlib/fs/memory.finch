@@ -65,8 +65,10 @@ impl MemFs {
             return .err(.permissionDenied("cannot rename root directory"))
         }
         return self.state.withLock { st in
-            guard let srcNode = st.nodes[src] else {
-                return (st, .err(.notFound(src)))
+            let srcNode: MemNode
+            match memLookup(st, src) {
+                case let .err(error) => { return (st, .err(error)) }
+                case let .ok(node) => { srcNode = node }
             }
             if exclusive && st.nodes[dst].isSome { return (st, .err(.alreadyExists(dst))) }
             if src == dst {
@@ -251,10 +253,10 @@ func memLookup(_ state: MemFsState, _ name: String) -> Result<MemNode, FsError> 
 
 // Why `path` is not a directory, or nil if it is one.
 func memNotDirectory(_ st: MemFsState, _ path: String) -> FsError? {
-    match st.nodes[path] {
-        case .none => .some(.notFound(path))
-        case .some(.file(_)) => .some(.notDirectory(path))
-        case .some(.dir(_, _)) => nil
+    match memLookup(st, path) {
+        case let .err(error) => .some(error)
+        case .ok(.file(_)) => .some(.notDirectory(path))
+        case .ok(.dir(_, _)) => nil
     }
 }
 

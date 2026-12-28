@@ -314,7 +314,12 @@ mod os_impl {
                     {
                         continue;
                     }
-                    return Err(e);
+                    // A file on the way is no directory, as `mkdir` itself says.
+                    return Err(if cur == path {
+                        e
+                    } else {
+                        io::Error::from_raw_os_error(libc::ENOTDIR)
+                    });
                 }
                 Err(e) => return Err(e),
             }
@@ -329,8 +334,11 @@ mod os_impl {
         })?;
         let c_path = path_to_cstring(path_s)?;
         let stx = uring_fs::statx_path(&c_path, false)?;
-        if (u32::from(stx.stx_mode) & libc::S_IFMT) != libc::S_IFDIR {
-            return uring_fs::unlink_at(&c_path, 0);
+        // Like `fs::remove_dir_all`, remove a link itself, and refuse a file.
+        match u32::from(stx.stx_mode) & libc::S_IFMT {
+            libc::S_IFDIR => {}
+            libc::S_IFLNK => return uring_fs::unlink_at(&c_path, 0),
+            _ => return Err(io::Error::from_raw_os_error(libc::ENOTDIR)),
         }
         for item in fs::read_dir(path)? {
             let entry = item?;

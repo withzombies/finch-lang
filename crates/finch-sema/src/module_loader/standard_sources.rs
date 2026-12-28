@@ -281,6 +281,7 @@ standard_modules! {
         "fs/readable_files_tests",
         "fs/metadata_tests",
         "fs/root_tests",
+        "fs/compare_tests",
     ],
     "tempfile" = 23 => STD_TEMPFILE ["tempfile/tempfile", "tempfile/tempfile_tests"],
     /// Checks for tests, and reasons to end or skip one (`import testing`).

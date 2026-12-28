@@ -69,16 +69,19 @@ impl FileSystem for MemFs {
 
     func createDirAll(_ path: String) -> Result<Void, FsError> {
         let norm = memNormalizePath(path)?
-        return self.add { st in memMissingDirectories(st, norm) }
+        return self.add { st in
+            if case .some(.file(_)) = st.nodes[norm] { return .err(.alreadyExists(norm)) }
+            return memMissingDirectories(st, norm)
+        }
     }
 
     func removeFile(_ path: String) -> Result<Void, FsError> {
         let norm = memNormalizePath(path)?
         return self.state.withLock { st in
-            match st.nodes[norm] {
-                case .none => { return (st, .err(.notFound(norm))) }
-                case .some(.dir(_, _)) => { return (st, .err(.isDirectory(norm))) }
-                case .some(.file(_)) => { return (st.removing(norm), .ok(())) }
+            match memLookup(st, norm) {
+                case let .err(error) => { return (st, .err(error)) }
+                case .ok(.dir(_, _)) => { return (st, .err(.isDirectory(norm))) }
+                case .ok(.file(_)) => { return (st.removing(norm), .ok(())) }
             }
         }
     }
@@ -179,10 +182,9 @@ impl FileSystem for MemFs {
         var size = 0
         self.add { st in
             let source: MemFile
-            match st.nodes[src] {
-                case .none => { return .err(.notFound(src)) }
-                case .some(.dir(_, _)) => { return .err(.isDirectory(src)) }
-                case let .some(.file(file)) => { source = file }
+            match memLookup(st, src)? {
+                case .dir(_, _) => { return .err(.isDirectory(src)) }
+                case let .file(file) => { source = file }
             }
             if src == dst {
                 return .err(.invalidInput("source and destination identify the same file"))

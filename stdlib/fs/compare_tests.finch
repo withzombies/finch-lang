@@ -1,0 +1,227 @@
+// Every operation on every kind of path, on the disk and in memory. A test that uses `MemFs` is
+// only worth something if the disk does the same. The disk is the one that has to be right here,
+// so the results that would lose a file are written out below.
+
+func onDisk<T>(_ body: (String) -> Result<T, FsError>) -> Result<T, FsError> {
+    let folder = createTestTempDir("compare")?
+    let result = body(folder)
+    quietRemoveDirAll(folder)
+    return result
+}
+
+func nameOf<T>(_ result: Result<T, FsError>) -> String {
+    match result {
+        case .ok(_) => "ok"
+        case .err(.notFound(_)) => "notFound"
+        case .err(.isDirectory(_)) => "isDirectory"
+        case .err(.notDirectory(_)) => "notDirectory"
+        case .err(.alreadyExists(_)) => "alreadyExists"
+        case .err(.invalidInput(_)) => "invalidInput"
+        case .err(_) => "other"
+    }
+}
+
+// `f` is a file, `d` an empty directory, and `n` one with a file and another directory.
+func plant<F: FileSystem>(_ files: F, _ root: String) -> Result<Void, FsError> {
+    files.createDirAll(f"{root}/n/deep")?
+    files.createDir(f"{root}/d")?
+    for (name, text) in [("f", "file"), ("n/x", "xx"), ("n/deep/y", "yyy")] { files.writeString(f"{root}/{name}", text)? }
+    return .ok(())
+}
+
+func treeOf<F: FileSystem>(_ files: F, _ folder: String, _ prefix: String = "") -> [String] {
+    files.readDir(folder).unwrapOr([]).flatMap { entry in
+        let name = prefix + entry.name
+        return if entry.isDir() {
+            [name + "/"] + treeOf(files, entry.path, name + "/")
+        } else {
+            [f"{name}={files.readString(entry.path).unwrapOr("?")}"]
+        }
+    }
+}
+
+func doOne<F: FileSystem>(_ files: F, _ what: String, _ a: String, _ b: String) -> String {
+    match what {
+        case "readBytes" => nameOf(files.readBytes(a))
+        case "readDir" => f"{nameOf(files.readDir(a))} {files.readDir(a).unwrapOr([]).map { entry in entry.name }!r}"
+        case "metadata" => match files.metadata(a) {
+            case let .ok(info) => f"{info.exists} {info.kind} {if info.isFile() { info.size } else { 0 }}"
+            case let .err(error) => nameOf(Result<Void, FsError>.err(error))
+        }
+        case "writeBytes" => nameOf(files.writeBytes(a, [87]))
+        case "appendBytes" => nameOf(files.appendBytes(a, [87]))
+        case "atomicWriteBytes" => nameOf(files.atomicWriteBytes(a, [87]))
+        case "createNewBytes" => nameOf(files.createNewBytes(a, [87]))
+        case "createDir" => nameOf(files.createDir(a))
+        case "createDirAll" => nameOf(files.createDirAll(a))
+        case "removeFile" => nameOf(files.removeFile(a))
+        case "removeDir" => nameOf(files.removeDir(a))
+        case "removeDirAll" => nameOf(files.removeDirAll(a))
+        // With two wrong names, each may complain about another one.
+        case "rename" => if files.rename(from: a, to: b).isOk { "ok" } else { "error" }
+        case "move" => if files.move(from: a, to: b).isOk { "ok" } else { "error" }
+        case "copyFile" => f"{files.copyFile(from: a, to: b).unwrapOr(-1)}"
+        case _ => f"{files.copyTree(from: a, to: b).ok()!r}"
+    }
+}
+
+let paths = ["f", "d", "n", "m", "f/x", "m/x", "n/x", "n/deep", "n/../f", "", "a\0b", "n/deep/y", "n/deep/z"]
+
+func outcome<F: FileSystem>(_ files: F, _ root: String, _ what: String, _ a: String, _ b: String) -> (String, [String]) {
+    let full = { (name: String) in if name.isEmpty { "" } else { f"{root}/{name}" } }
+    #expect(files.createDir(root).isOk && plant(files, root).isOk)
+    let result = doOne(files, what, full(a), full(b))
+    let tree = treeOf(files, root)
+    #expect(files.removeDirAll(root).isOk && !files.exists(root))
+    return (result, tree)
+}
+
+func compare(_ what: String, _ seconds: [String]) {
+    let done = onDisk { folder in
+        for a in paths {
+            for b in seconds {
+                let wanted = outcome(OsFs(), f"{folder}/r", what, a, b)
+                #expect(outcome(MemFs.empty(), "/r", what, a, b) == wanted)
+            }
+        }
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+@Test(arguments: [
+    "readBytes", "readDir", "metadata", "writeBytes", "appendBytes", "atomicWriteBytes", "createNewBytes", "createDir", "createDirAll",
+    "removeFile", "removeDir", "removeDirAll",
+])
+func diskAndMemoryDoTheSameWithAPath(_ what: String) { compare(what, ["m"]) }
+
+@Test(arguments: ["rename", "move", "copyFile", "copyTree"])
+func diskAndMemoryDoTheSameWithTwoPaths(_ what: String) { compare(what, paths) }
+
+/// Neither may remove or replace something of another kind.
+@Test(arguments: [
+    ("removeDirAll", "f", "", "notDirectory"), ("removeDirAll", "n/x", "", "notDirectory"), ("removeDirAll", "f/x", "", "notDirectory"),
+    ("removeDirAll", "m", "", "notFound"), ("removeDir", "n", "", "other"), ("removeDir", "f", "", "notDirectory"),
+    ("createDirAll", "f", "", "alreadyExists"), ("createDirAll", "f/x", "", "notDirectory"), ("createNewBytes", "f", "", "alreadyExists"),
+    ("rename", "f", "d", "error"), ("rename", "d", "f", "error"), ("rename", "d", "n", "error"), ("rename", "n", "n/deep/z", "error"),
+    ("move", "f", "n/x", "error"), ("move", "d", "d", "error"), ("copyFile", "f", "f", "-1"), ("copyFile", "f", "n/../f", "-1"), ("copyFile", "f", "d", "-1"),
+    ("copyTree", "n", "d", "nil"), ("copyTree", "n", "n/z", "nil"),
+])
+func aWrongKindOfPathChangesNothing(_ what: String, _ a: String, _ b: String, _ result: String) {
+    let whole = ["d/", "f=file", "n/", "n/deep/", "n/deep/y=yyy", "n/x=xx"]
+    #expect(outcome(MemFs.empty(), "/r", what, a, b) == (result, whole))
+    let done = onDisk { folder in .ok(outcome(OsFs(), f"{folder}/r", what, a, b)) }
+    #expect(done == .ok((result, whole)))
+}
+
+@Test
+func aLinkToADirectoryIsRemovedWithoutItsTarget() {
+    let done = onDisk { folder in
+        let root = folder
+        plant(OsFs(), root)?
+        #expect(symlink(target: "n", link: f"{root}/link").isOk)
+        #expect(OsFs().removeDirAll(f"{root}/link").isOk)
+        #expect(treeOf(OsFs(), root) == ["d/", "f=file", "n/", "n/deep/", "n/deep/y=yyy", "n/x=xx"])
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+func doBelow(_ root: Root, _ what: String, _ name: String) -> String {
+    match what {
+        case "readBytes" => f"{nameOf(root.readBytes(name))} {root.readBytes(name).unwrapOr([]).count}"
+        case "readChunks" => nameOf(root.readChunks(name) { _ in .ok(()) })
+        case "readDir" => f"{nameOf(root.readDir(name))} {root.readDir(name).unwrapOr([]).map { entry in entry.path }!r}"
+        case "metadata" => f"{nameOf(root.metadata(name))} {root.metadata(name).ok()?.kind!r}"
+        case "fileToken" => nameOf(root.fileToken(name))
+        case "createDirAll" => nameOf(root.createDirAll(name))
+        case "createNewBytes" => nameOf(root.createNewBytes(name, [87]))
+        case "createNewBytes with parents" => nameOf(root.createNewBytes(name, [87], createParents: true))
+        case "atomicWriteBytes" => nameOf(root.atomicWriteBytes(name, [87]))
+        case "atomicWriteBytes with parents" => nameOf(root.atomicWriteBytes(name, [87], createParents: true))
+        case "removeFile" => nameOf(root.removeFile(name))
+        case "stageFile" => nameOf(root.stageFile(name).andThen { file in file.use { file in file.write([87]) } })
+        case "stageFile with parents" => nameOf(root.stageFile(name, createParents: true).andThen { file in file.use { file in file.write([87]) } })
+        case _ => nameOf(root.stageFile(name, replace: true).andThen { file in file.use { file in file.write([87]) } })
+    }
+}
+
+func below<F: FileSystem & RootOpener>(_ files: F, _ folder: String, _ what: String, _ name: String) -> Result<(String, [String]), FsError> {
+    files.createDir(folder)?
+    plant(files, folder)?
+    let result = doBelow(files.openRoot(folder)?, what, name)
+    let tree = treeOf(files, folder)
+    files.removeDirAll(folder)?
+    return .ok((result, tree))
+}
+
+@Test(arguments: [
+    "readBytes", "readChunks", "readDir", "metadata", "fileToken", "createDirAll", "createNewBytes", "createNewBytes with parents", "atomicWriteBytes",
+    "atomicWriteBytes with parents", "removeFile", "stageFile", "stageFile with parents", "stageFile to replace",
+])
+func diskAndMemoryDoTheSameBelowARoot(_ what: String) {
+    let done = onDisk { folder in
+        for name in paths + ["m/k/x", ".", "d/", "/f"] {
+            let wanted = below(OsFs(), f"{folder}/r", what, name)?
+            #expect(below(MemFs.empty(), "/r", what, name) == .ok(wanted))
+        }
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+@Test
+func aFinishedOutputTakesNothingMore() {
+    let closed = FsError.io("closed file writer")
+    let done = onDisk { folder in
+        for root in [MemFs.empty().openRoot("/")?, openRoot(folder)?] {
+            let first = root.stageFile("a")?
+            #expect(first.write([1]).isOk && root.readBytes("a").isErr && first.finish().isOk && first.isClosed())
+            #expect(first.write([2]) == .err(closed) && first.finish() == .err(closed) && first.discard().isOk && first.use { _ in .ok(1) } == .err(closed))
+            // Somebody else takes the name before the second one is finished.
+            let second = root.stageFile("b")?
+            root.createNewBytes("b", [3])?
+            #expect(second.write([4]).isOk && nameOf(second.finish()) == "alreadyExists" && root.readBytes("b") == .ok([3]))
+            let third = root.stageFile("a", replace: true)?
+            #expect(third.write([5]).isOk && third.discard().isOk && root.readBytes("a") == .ok([1]))
+            #expect(root.readDir(".").map { all in all.count } == .ok(2))
+            #expect(root.readChunks("a", matching: .some("")) { _ in .ok(()) } == .err(.invalidInput("empty file token")))
+        }
+        return .ok(())
+    }
+    #expect(done.isOk)
+}
+
+@Test(arguments: [
+    ([0, 1, 97], FsError.notFound("a"), "not found: a"), ([0, 2, 97], .permissionDenied("a"), "permission denied: a"), ([0, 3, 97], .isDirectory("a"), "is a directory: a"),
+    ([0, 4, 97], .alreadyExists("a"), "already exists: a"), ([0, 5, 97], .invalidInput("a"), "invalid input: a"), ([0, 6, 97], .io("a"), "io error: a"),
+    ([0, 7, 97], .notDirectory("a"), "not a directory: a"), ([0, 8, 97], .crossDevice("a"), "cross-device move: a"), ([0, 9, 97], .unsupported("a"), "unsupported operation: a"),
+    ([0, 1], .notFound(""), "not found: "), ([0, 1, 255], .notFound("non-UTF-8 error message"), "not found: non-UTF-8 error message"), ([0], .io("malformed runtime error response"), "io error: malformed runtime error response"),
+])
+func anErrorOfTheRuntimeKeepsItsKind(_ wire: [UInt8], _ error: FsError, _ text: String) {
+    #expect(decodeWireError(wire) == error && error.description() == text)
+    #expect(unwrapWirePayload(wire) == .err(error) && decodeMetadataWire(wire) == .err(error) && decodeCopyCountWire(wire) == .err(error) && decodeListDirWire(wire, baseDir: "") == .err(error))
+}
+
+@Test
+func anAnswerThatIsCutIsAnError() {
+    let none: [UInt8] = []
+    for wire in [none, [2, 1]] { #expect(nameOf(unwrapWirePayload(wire)) == "other") }
+    let ok: [UInt8] = [1]
+    #expect(nameOf(decodeMetadataWire(ok + [1, 1])) == "other" && nameOf(decodeCopyCountWire(ok + [1, 1])) == "other")
+    let list: [UInt8] = [1, 0, 0, 0, 1, 2, 0, 0, 0, 1, 97]
+    #expect(decodeListDirWire(list, baseDir: "b") == .ok([DirEntry(name: "a", path: "b/a", kind: .directory)]))
+    for size in 1..<list.count { #expect(nameOf(decodeListDirWire(list.prefix(size), baseDir: "b")) == "other") }
+}
+
+@Test
+func permissionsInMemoryAreKeptWithTheFile() -> Result<Void, FsError> {
+    let files = MemFs.withFiles([("/a/b", "text")])?
+    let mode = { (name: String) in files.metadata(name).ok()?.permissions }
+    files.setPermissions("/a/b", mode: 0o100600)?
+    files.setPermissions("/a", mode: 0o700)?
+    files.appendString("/a/b", "more")?
+    #expect(mode("/a/b") == .some(0o600) && mode("/a") == .some(0o700) && files.readString("/a/b") == .ok("textmore"))
+    #expect(files.setPermissions("/c", mode: 0) == .err(.notFound("/c")) && nameOf(files.setPermissions("/a", mode: -1)) == "invalidInput")
+    return .ok(())
+}
