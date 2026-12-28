@@ -1,5 +1,68 @@
 // The examples of RFC 3986 and the errors for texts that it forbids.
 
+// All of sections 5.4.1 and 5.4.2, with `http:g` as a strict parser reads it.
+@Test(arguments: [
+    ("g:h", "g:h"),
+    ("g", "http://a/b/c/g"),
+    ("./g", "http://a/b/c/g"),
+    ("g/", "http://a/b/c/g/"),
+    ("/g", "http://a/g"),
+    ("//g", "http://g"),
+    ("?y", "http://a/b/c/d;p?y"),
+    ("g?y", "http://a/b/c/g?y"),
+    ("#s", "http://a/b/c/d;p?q#s"),
+    ("g#s", "http://a/b/c/g#s"),
+    ("g?y#s", "http://a/b/c/g?y#s"),
+    (";x", "http://a/b/c/;x"),
+    ("g;x", "http://a/b/c/g;x"),
+    ("g;x?y#s", "http://a/b/c/g;x?y#s"),
+    ("", "http://a/b/c/d;p?q"),
+    (".", "http://a/b/c/"),
+    ("./", "http://a/b/c/"),
+    ("..", "http://a/b/"),
+    ("../", "http://a/b/"),
+    ("../g", "http://a/b/g"),
+    ("../..", "http://a/"),
+    ("../../", "http://a/"),
+    ("../../g", "http://a/g"),
+    ("../../../g", "http://a/g"),
+    ("../../../../g", "http://a/g"),
+    ("/./g", "http://a/g"),
+    ("/../g", "http://a/g"),
+    ("g.", "http://a/b/c/g."),
+    (".g", "http://a/b/c/.g"),
+    ("g..", "http://a/b/c/g.."),
+    ("..g", "http://a/b/c/..g"),
+    ("./../g", "http://a/b/g"),
+    ("./g/.", "http://a/b/c/g/"),
+    ("g/./h", "http://a/b/c/g/h"),
+    ("g/../h", "http://a/b/c/h"),
+    ("g;x=1/./y", "http://a/b/c/g;x=1/y"),
+    ("g;x=1/../y", "http://a/b/c/y"),
+    ("g?y/./x", "http://a/b/c/g?y/./x"),
+    ("g?y/../x", "http://a/b/c/g?y/../x"),
+    ("g#s/./x", "http://a/b/c/g#s/./x"),
+    ("g#s/../x", "http://a/b/c/g#s/../x"),
+    ("http:g", "http:g"),
+])
+func aReferenceLeadsWhereTheStandardSays(_ reference: String, _ expected: String) {
+    let base = #require(parse("http://a/b/c/d;p?q"))
+    #expect(base.resolve(reference).map { found in found.toString() } == .ok(expected))
+}
+
+// Section 5.2.3: a base without a path gets a slash, and one without a slash is replaced.
+@Test(arguments: [
+    ("http://a", "g", "http://a/g"),
+    ("http://a?q", "g", "http://a/g"),
+    ("tag:a", "g", "tag:g"),
+    ("ftp://a/b", "//Host/c", "ftp://Host/c"),
+    ("wss://a/b", "//Host/c", "wss://host/c"),
+])
+func aShortBaseIsMerged(_ base: String, _ reference: String, _ expected: String) {
+    let base = #require(parse(base))
+    #expect(base.resolve(reference).map { found in found.toString() } == .ok(expected))
+}
+
 @Test(arguments: [
     ("http://a:1:2/", .invalidAuthority("a:1:2")),
     ("http://::1/", .invalidAuthority("::1")),
@@ -25,6 +88,88 @@ func anAuthorityHasOneHostAndOnePort(_ text: String, _ expected: UriError) {
     #expect(base.resolveHttp(text).isNone)
 }
 
+@Test(arguments: [
+    ("http://a:/b", nil, .some(80)),
+    ("http://[::1]:/b", nil, .some(80)),
+    ("http://a:0/b", .some(0), .some(0)),
+    ("http://a:65535/b", .some(65535), .some(65535)),
+    ("ws://a", nil, .some(80)),
+    ("https://a", nil, .some(443)),
+    ("wss://a", nil, .some(443)),
+    ("ftp://a", nil, .some(21)),
+    ("postgres://a", nil, .some(5432)),
+    ("postgresql://a", nil, .some(5432)),
+    ("mysql://a", nil, .some(3306)),
+    ("redis://a", nil, .some(6379)),
+    ("finch://a", nil, nil),
+])
+func aPortIsWrittenOrKnown(_ text: String, _ port: Int?, _ effective: Int?) {
+    let found = #require(parse(text))
+    #expect(found.port == port)
+    #expect(found.effectivePort() == effective)
+}
+
+@Test(arguments: [
+    ("finch://Nest:80/a", "finch://Nest:80"),
+    ("finch://nest/a", "finch://nest"),
+    ("wss://nest:443/a", "wss://nest"),
+    ("mailto:a@b.test", ""),
+    ("file:///a", ""),
+    ("//nest/a", ""),
+])
+func anOriginNeedsASchemeAndAHost(_ text: String, _ expected: String) {
+    #expect(parseReference(text).map { found in found.origin() } == .ok(expected))
+}
+
+// The pairs that https://url.spec.whatwg.org/#urlencoded-parsing gives. A text
+// with a wrong escape stays as it is.
+@Test
+func aQueryIsAListOfPairs() {
+    let cases: [(String, [(String, String)])] = [
+        ("http://a", []),
+        ("http://a?", []),
+        ("http://a?b", [("b", "")]),
+        ("http://a?b=", [("b", "")]),
+        ("http://a?=c", [("", "c")]),
+        ("http://a?&&b=1&&c+d=%2B&", [("b", "1"), ("c d", "+")]),
+        ("http://a?b=c=d&b=2", [("b", "c=d"), ("b", "2")]),
+        ("http://a?b=%zz&%zz", [("b", "%zz"), ("%zz", "")]),
+    ]
+    for (text, expected) in cases {
+        let pairs = #require(parse(text)).queryPairs()
+        #expect(pairs.map { pair in pair.0 } == expected.map { pair in pair.0 })
+        #expect(pairs.map { pair in pair.1 } == expected.map { pair in pair.1 })
+    }
+}
+
+@Test(arguments: ["%", "%2", "%2g", "%g2", "a%FF", "%C3", "%ED%A0%80"])
+func anEscapeGivesUtf8(_ text: String) {
+    #expect(percentDecode(text) == .err(.invalidPercentEncoding(text)))
+}
+
+@Test(arguments: [
+    ("", "", "", nil),
+    ("a", "", "a", nil),
+    ("a.b", "", "a.b", .some("b")),
+    ("/", "/", "", nil),
+    ("//", "/", "", nil),
+    ("/a/", "/", "a", nil),
+    ("/a/b.c/", "/a", "b.c", .some("c")),
+    ("a/b", "a", "b", nil),
+    ("a.b/c", "a.b", "c", nil),
+])
+func aPathHasAParentAndAName(_ path: String, _ parent: String, _ name: String, _ ending: String?) {
+    #expect(parentPath(path) == parent)
+    #expect(fileName(path) == name)
+    #expect(fileExtension(path) == ending)
+}
+
+@Test
+func aLinkFromAPageWithoutAFolder() {
+    #expect(relativePath(from: "page", to: "images/a") == "images/a")
+    #expect(relativePath(from: "", to: "a:b") == "./a:b")
+}
+
 // Section 4.2: a first segment with a colon would be read as a scheme.
 @Test(arguments: [
     ("./b:c", "./b:c"),
@@ -39,4 +184,66 @@ func aShorterPathNeverTurnsIntoAScheme(_ path: String, _ expected: String) {
     #expect(normalizePath(expected) == expected)
     let page = #require(parse("http://x/d/page"))
     #expect(page.resolve(normalizePath(path)) == page.resolve(path))
+}
+
+@Test(arguments: [
+    (.empty, "URI is empty"),
+    (.invalidScheme("1a"), "invalid URI scheme '1a'"),
+    (.invalidAuthority("a b"), "invalid URI authority 'a b'"),
+    (.invalidPort("x"), "invalid URI port 'x'"),
+    (.invalidPercentEncoding("%"), "invalid percent-encoding in '%'"),
+    (.relativeWithoutBase("a"), "relative URI 'a' requires a base URI"),
+])
+func anErrorIsReadable(_ error: UriError, _ expected: String) {
+    #expect(error.message() == expected)
+    #expect(error.description() == expected)
+}
+
+@Test
+func aUriIsPrintedAsItsText() {
+    let found = #require(parse("HTTP://Nest.test:81/a?b#c"))
+    #expect(f"{found}" == "http://nest.test:81/a?b#c")
+    #expect(parse("a/b") == .err(.relativeWithoutBase("a/b")))
+}
+
+@Test
+func resolvingGivesTheWholePath() {
+    let bare = #require(parse("http://a"))
+    #expect(#require(bare.resolve("g")).path == "/g")
+    let opaque = #require(parse("tag:a/b"))
+    #expect(#require(opaque.resolve("../../c")).path == "/c")
+}
+
+@Test(arguments: [
+    ("http://NEST/", "nest"),
+    ("ws://NEST/", "nest"),
+    ("ftp://NEST/", "NEST"),
+    ("https://[FE80::1]/", "[fe80::1]"),
+    ("ftp://[FE80::1]/", "[FE80::1]"),
+    ("https://nest%2F/", "nest%2f"),
+])
+func onlyAWebHostIsLowercased(_ text: String, _ host: String) {
+    #expect(#require(parse(text)).host == host)
+}
+
+@Test(arguments: [
+    ("http://a:443/", "https://a/", false),
+    ("http://a/", "http://A:80/b?c", true),
+    ("http://a/", "http://b/", false),
+    ("http://a/", "http://a:81/", false),
+    ("finch://A/", "finch://a/", true),
+])
+func anOriginIsSchemeHostAndPort(_ left: String, _ right: String, _ expected: Bool) {
+    let left = #require(parse(left))
+    let right = #require(parse(right))
+    #expect(left.isSameOrigin(right) == expected)
+    #expect(right.isSameOrigin(left) == expected)
+}
+
+@Test(arguments: ["//user@/a", "ws:///a", "wss:///a", "file:///a", "finch:/a", "//:80/a", "//user@nest:80", "a/b?#"])
+func aUriKeepsItsText(_ text: String) {
+    let found = #require(parseReference(text))
+    #expect(found.toString() == text)
+    #expect(parseReference(found.toString()) == .ok(found))
+    #expect(!found.isHttp())
 }
