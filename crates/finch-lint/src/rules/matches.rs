@@ -2,6 +2,7 @@
 //! `Result` and `Optional` replaceable by standard combinators (`.unwrapOr(...)`,
 //! `??`, `mapError { _ in ... }?`, `.isOk()`, `.isErr()`, `!= nil`, `== nil`).
 
+use finch_abi::prelude_cases::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
 use finch_diagnostics::Span;
 use finch_sema::visit::{self, Visitor};
 use finch_sema::{
@@ -29,13 +30,6 @@ pub(crate) fn check_expr(expr: &HirExpr, ctx: &mut LintContext<'_>) {
         _ => {}
     }
 }
-
-// The cases of `Optional` and `Result` in the order of the prelude. A test
-// compares them with the checked prelude.
-const OPTIONAL_NONE: u32 = 0;
-const OPTIONAL_SOME: u32 = 1;
-const RESULT_OK: u32 = 0;
-const RESULT_ERR: u32 = 1;
 
 #[derive(Debug, Clone, Copy)]
 enum PayloadPat {
@@ -70,8 +64,8 @@ fn check_result_match(
     ctx: &mut LintContext<'_>,
 ) {
     let (ok_pat, ok_arm, err_pat, err_arm) = match (case_of(&a0.pattern), case_of(&a1.pattern)) {
-        (Some((RESULT_OK, Some(ok))), Some((RESULT_ERR, Some(err)))) => (ok, a0, err, a1),
-        (Some((RESULT_ERR, Some(err))), Some((RESULT_OK, Some(ok)))) => (ok, a1, err, a0),
+        (Some((RES_OK_TAG, Some(ok))), Some((RES_ERR_TAG, Some(err)))) => (ok, a0, err, a1),
+        (Some((RES_ERR_TAG, Some(err))), Some((RES_OK_TAG, Some(ok)))) => (ok, a1, err, a0),
         _ => return,
     };
 
@@ -137,8 +131,8 @@ fn check_optional_match(
     ctx: &mut LintContext<'_>,
 ) {
     let (some_pat, some_arm, nil_arm) = match (case_of(&a0.pattern), case_of(&a1.pattern)) {
-        (Some((OPTIONAL_SOME, Some(p))), Some((OPTIONAL_NONE, None))) => (p, a0, a1),
-        (Some((OPTIONAL_NONE, None)), Some((OPTIONAL_SOME, Some(p)))) => (p, a1, a0),
+        (Some((OPT_SOME_TAG, Some(p))), Some((OPT_NONE_TAG, None))) => (p, a0, a1),
+        (Some((OPT_NONE_TAG, None)), Some((OPT_SOME_TAG, Some(p)))) => (p, a1, a0),
         _ => return,
     };
 
@@ -264,7 +258,7 @@ fn as_return_result_err(expr: &HirExpr) -> Option<&HirExpr> {
     let [err_val] = args.as_slice() else {
         return None;
     };
-    (*enum_def == WellKnown::Result.def_id() && *tag == RESULT_ERR).then_some(err_val)
+    (*enum_def == WellKnown::Result.def_id() && *tag == RES_ERR_TAG).then_some(err_val)
 }
 
 fn payload_used_in_expr(pat: PayloadPat, expr: &HirExpr) -> bool {
@@ -320,7 +314,7 @@ fn contains_control_flow(expr: &HirExpr) -> bool {
 mod tests {
     use finch_sema::{PackageInput, SemaConfig, WellKnown, check_package};
 
-    use super::{OPTIONAL_NONE, OPTIONAL_SOME, RESULT_ERR, RESULT_OK};
+    use super::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
 
     #[test]
     fn case_tags_follow_the_prelude() {
@@ -337,11 +331,11 @@ mod tests {
         let named = |pairs: [(&str, u32); 2]| pairs.map(|(name, tag)| (name.to_owned(), tag));
         assert_eq!(
             cases(WellKnown::Optional),
-            named([("none", OPTIONAL_NONE), ("some", OPTIONAL_SOME)])
+            named([("none", OPT_NONE_TAG), ("some", OPT_SOME_TAG)])
         );
         assert_eq!(
             cases(WellKnown::Result),
-            named([("ok", RESULT_OK), ("err", RESULT_ERR)])
+            named([("ok", RES_OK_TAG), ("err", RES_ERR_TAG)])
         );
     }
 }

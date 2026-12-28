@@ -3,6 +3,7 @@
 
 use finch_abi::TypeFlags;
 use finch_abi::prelude_cases::PreludeEnum;
+pub use finch_abi::prelude_cases::{OPT_NONE_TAG, OPT_SOME_TAG, RES_ERR_TAG, RES_OK_TAG};
 use finch_diagnostics::Span;
 
 use crate::ir::types::{
@@ -118,14 +119,6 @@ impl EnumVariantDef {
         }
     }
 }
-
-/// The tags of the cases of `Optional` and `Result`. They follow the order
-/// of the declarations in the prelude. `finch_abi::prelude_cases` has the
-/// cases of the other enums that the compiler itself reads and writes.
-pub const OPT_NONE_TAG: u32 = 0;
-pub const OPT_SOME_TAG: u32 = 1;
-pub const RES_OK_TAG: u32 = 0;
-pub const RES_ERR_TAG: u32 = 1;
 
 /// Which enum of the prelude an enum is, if a later stage has to know.
 /// Lowering records it by the identity of the declaration, so that a later

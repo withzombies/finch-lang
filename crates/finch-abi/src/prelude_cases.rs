@@ -5,7 +5,14 @@
 //!
 //! The prelude declares the enums themselves. A test of `finch-sema` compares
 //! every list here with the declaration, so a case cannot move in one place
-//! only. `Optional` and `Result` are not here: MIR owns their two tags.
+//! only. `Optional` and `Result` have their two tags as constants.
+
+/// The tags of the cases of `Optional` and `Result`, for lowering and for the
+/// lints that look at a checked pattern.
+pub const OPT_NONE_TAG: u32 = 0;
+pub const OPT_SOME_TAG: u32 = 1;
+pub const RES_OK_TAG: u32 = 0;
+pub const RES_ERR_TAG: u32 = 1;
 
 /// One case of a prelude enum.
 pub trait PreludeCase: Copy + 'static {
