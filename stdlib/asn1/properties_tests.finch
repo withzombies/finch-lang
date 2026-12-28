@@ -37,10 +37,19 @@ func acceptedDerIsTheOnlyForm(_ draw: testing.Draw) {
         let wire = #require(encodeDer(value))
         #expect(wire == bytes || (bytes.contains(0x31) && wire.sorted() == bytes.sorted()))
     }
-    // Text in parts stays as it is, and only BER allows it.
-    if bytes.contains(0x24) { return }
-    if case let .ok(value) = parseBer(bytes), case let .ok(wire) = encodeDer(value) {
+    if case let .ok(value) = parseBer(bytes), !hasParts(value), case let .ok(wire) = encodeDer(value) {
         #expect(parseDer(wire).andThen { back in encodeDer(back) } == .ok(wire))
+    }
+}
+
+// A text in parts stays as it is, and only BER allows it.
+func hasParts(_ value: Asn1Value) -> Bool {
+    match value {
+        case let .rawTlv(tag, _) => tag.tagClass == .universal && tag.constructed
+        case let .sequence(items) => items.contains(where: { item in hasParts(item) })
+        case let .set(items) => items.contains(where: { item in hasParts(item) })
+        case let .explicitContext(_, items) => items.contains(where: { item in hasParts(item) })
+        case _ => false
     }
 }
 

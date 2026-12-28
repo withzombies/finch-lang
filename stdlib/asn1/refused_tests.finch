@@ -43,6 +43,11 @@ func shown(_ result: Result<Asn1Value, Asn1Error>) -> String {
     ("30800201010000", "indefinite", "sequence([integer(0x01)])"), ("3080020101", "indefinite", "cut 5"), ("308002010100", "indefinite", "cut 5"), ("308005000000", "indefinite", "sequence([nullValue])"), ("3103020105", "set([integer(0x05)])", ""), ("30030201", "cut 2", ""), ("300202010a", "cut 4", ""),
     ("30803080000002010000 00", "indefinite", "sequence([sequence([]), integer(0x00)])"), ("30073080020101000004", "indefinite", "rest 1"),
     ("050000", "rest 1", ""), ("30000500", "rest 2", ""),
+    // Values in parts.
+    ("2400", "a value with the tag 4 cannot be in parts", "rawTlv(Asn1Tag(tagClass: TagClass.universal, constructed: true, number: 4), 0x)"),
+    ("2c00", "a value with the tag 12 cannot be in parts", "rawTlv(Asn1Tag(tagClass: TagClass.universal, constructed: true, number: 12), 0x)"),
+    ("2100", "a value with the tag 1 cannot be in parts", ""), ("2203020105", "a value with the tag 2 cannot be in parts", ""), ("2500", "a value with the tag 5 cannot be in parts", ""), ("2600", "a value with the tag 6 cannot be in parts", ""),
+    ("2800", "rawTlv(Asn1Tag(tagClass: TagClass.universal, constructed: true, number: 8), 0x)", ""),
     // Tags.
     ("1f", "cut 1", ""), ("1f00", "long length", "cut 2"), ("1f1e00", "long length", "rawTlv(Asn1Tag(tagClass: TagClass.universal, constructed: false, number: 30), 0x)"), ("1f1f00", "rawTlv(Asn1Tag(tagClass: TagClass.universal, constructed: false, number: 31), 0x)", ""),
     ("df8001", "long length", "cut 3"), ("df8180", "cut 3", ""), ("df810000", "rawTlv(Asn1Tag(tagClass: TagClass.privateClass, constructed: false, number: 128), 0x)", ""), ("5fffffffffffffffff7f00", "rawTlv(Asn1Tag(tagClass: TagClass.application, constructed: false, number: 9223372036854775807), 0x)", ""),

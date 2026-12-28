@@ -214,6 +214,10 @@ impl DerCursor {
         }
         let body = self.readBytes(byteLen)?
 
+        if tag.tagClass == .universal && tag.constructed && (isSimple(tag.number) || (self.strictDer && isText(tag.number))) {
+            return .err(.codec(.invalidValue(f"a value with the tag {tag.number} cannot be in parts")))
+        }
+
         if tag.tagClass != .universal || tag.constructed {
             return .ok(.rawTlv(tag, body))
         }
@@ -304,6 +308,20 @@ impl DerCursor {
 
         return .ok(.rawTlv(tag, body))
     }
+}
+
+// X.690, 8.2.1, 8.3.1, 8.8.1 and 8.19.1: the constructed form does not exist for these.
+func isSimple(_ number: Int) -> Bool {
+    [TAG_BOOLEAN, TAG_INTEGER, TAG_NULL, TAG_OBJECT_IDENTIFIER].contains(number)
+}
+
+// X.690, 10.2: BER can split a text or bytes into parts, and DER cannot. The parser leaves such a
+// value as it is.
+func isText(_ number: Int) -> Bool {
+    [
+        TAG_BIT_STRING, TAG_OCTET_STRING, TAG_UTF8_STRING, TAG_PRINTABLE_STRING, TAG_IA5_STRING, TAG_UTC_TIME,
+        TAG_GENERALIZED_TIME,
+    ].contains(number)
 }
 
 func isContainer(_ tag: Asn1Tag) -> Bool {
