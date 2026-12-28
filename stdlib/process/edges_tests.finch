@@ -7,7 +7,7 @@
 @Test(arguments: [
     ("", "\"\""), ("a#$*+-./:?@_Z9", "a#$*+-./:?@_Z9"), ("C:\\a", "C:\\a"), ("C:\\a\\", "\"C:\\a\\\\\""), ("C:\\a b\\\\", "\"C:\\a b\\\\\\\\\""),
     ("\" & calc & \"", "\"\"\" & calc & \"\"\""), ("a\\\"b", "\"a\\\\\"\"b\""), ("%PATH%", "\"%%cd:~,%PATH%%cd:~,%\""), ("a,b", "\"a,b\""), ("a;b", "\"a;b\""), ("a=b", "\"a=b\""),
-    ("a&b", "\"a&b\""), ("a^b!", "\"a^b!\""), ("(a)", "\"(a)\""), ("a\tb", "\"a\tb\""), ("a'b", "\"a'b\""), ("é", "é"),
+    ("a&b", "\"a&b\""), ("a^b!", "\"a^b!\""), ("(a)", "\"(a)\""), ("a\tb", "\"a\tb\""), ("a\rb", "\"a%%cd:~,\rb\""), ("a'b", "\"a'b\""), ("é", "é"),
     ("\"\u{301}&calc", "\"\"\"\u{301}&calc\""), ("%\u{301}A%", "\"%%cd:~,%\u{301}A%%cd:~,%\""),
 ])
 func anArgumentForCmdStaysOneArgument(_ text: String, _ quoted: String) {
@@ -88,7 +88,7 @@ func aSignalThatEndedAChildHasItsName(_ name: String, _ signal: ProcessSignal, _
 @Test
 func aSignalCancelsTheBlockThatWaitsForIt() {
     let ended = tasks.withTimeout(time.Duration.seconds(20)) {
-        withSignalCancel([.hangup]) { stop -> Result<Int, String> in
+        withSignalCancel([.hangup, .brokenPipe]) { stop -> Result<Int, String> in
             #expect(run("kill", args: ["-HUP", f"{currentPid()}"]).isOk)
             while !stop.isCancelled() { tasks.sleep(time.Duration.milliseconds(1)) }
             return .ok(5)
@@ -163,6 +163,15 @@ func aLongMessageIsCutWithItsLength() {
 
 @Test
 func aCommandWithTooManyArgumentsIsRefused() {
+    let one = Command.new("a")
+    #expect(validateStages(upTo4097().prefix(64).map { _ in one }).isOk && validateStages(upTo4097().prefix(65).map { _ in one }) == .err(.invalidInput("expected 1 to 64 commands")))
+    for (command, text) in [
+        (Command.new(""), "expected a nonempty program without NUL"), (Command.new("a\0b"), "expected a nonempty program without NUL"), (one.arg("\0"), "argument contains NUL"),
+        (one.cwd(""), "invalid working directory"), (one.cwd("a\0"), "invalid working directory"), (one.env("", "a"), "invalid environment entry"), (one.env("a=b", "a"), "invalid environment entry"),
+        (one.env("a\0", "a"), "invalid environment entry"), (one.env("a", "\0"), "invalid environment entry"), (one.envRemove("a\0"), "invalid environment key"),
+    ] { #expect(validateStages([command]) == .err(.invalidInput(text)) && validateStages([one, one, command]) == .err(.invalidInput(text))) }
+    #expect(validateStages([one, one, one.stdinNull()]) == .err(.invalidInput("only the first command can select stdin")))
+    #expect(validateStages([one, one.stdoutNull(), one]) == .err(.invalidInput("intermediate stdout must feed the next command")))
     let many = upTo4097()
     #expect(validateStages([Command.new("a").args(many.dropLast())]).isOk)
     #expect(validateStages([Command.new("a").args(many)]) == .err(.invalidInput("too many arguments or environment entries")))
