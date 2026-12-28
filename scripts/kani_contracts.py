@@ -34,6 +34,8 @@ DIRECT = {
     "finch-lint": {"fixes::contracts::proof_edit_span_contract": "crate::fixes::classify_edit"},
     "finch-lsp": {"contracts::proof_line_column_contract": "crate::position::after_scalar"},
     "finch-mir": {"verify::slot_contracts::proof_mir_slot_join_contract": "crate::verify::SlotState::join"},
+    # Changes a checked program, with no unsafe code.
+    "finch-mutate": {},
     # Its directory rule and the contract of it are in finch-sema.
     "finch-pkg": {},
     # Reads manifests and lock files, with no unsafe code.
