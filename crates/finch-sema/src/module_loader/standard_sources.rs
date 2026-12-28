@@ -394,6 +394,8 @@ standard_modules! {
         "http/replies_tests",
         "http/requests_tests",
         "http/refused_tests",
+        "http/refused_frames_tests",
+        "http/forms_tests",
         "http/closing_tests",
         "http/header_source_tests",
         "http/sending_tests",

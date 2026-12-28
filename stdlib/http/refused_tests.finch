@@ -27,6 +27,23 @@ func responseBody(_ wire: String, isHead: Bool = false, size: Int = 16384) -> Re
     return .ok(String.fromUtf8Lossy(body))
 }
 
+/// The length of a request has one meaning, or the request is refused.
+// https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3
+@Test(arguments: [
+    ("Content-Length: 3", .ok("abc")), ("Content-Length: 0", .ok("")), ("content-length:003", .ok("abc")), ("X-A: b", .ok("")),
+    ("Content-Length: 3\r\nContent-Length: 3", .err(400)), ("Content-Length: 3\r\nContent-Length: 4", .err(400)),
+    ("Content-Length: 3, 3", .err(400)), ("Content-Length: +3", .err(400)), ("Content-Length: -3", .err(400)), ("Content-Length: 0x3", .err(400)),
+    ("Content-Length: 3 0", .err(400)), ("Content-Length: 3.0", .err(400)), ("Content-Length:", .err(400)), ("Content-Length: 1e0", .err(400)),
+    ("Content-Length: ٣", .err(400)), ("Content-Length: 18446744073709551619", .err(400)), ("Content-Length: 9223372036854775807", .err(400)),
+    ("Content-Length: 3\r\nTransfer-Encoding: chunked", .err(400)), ("Transfer-Encoding: chunked\r\nContent-Length: 3", .err(400)),
+    ("Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked", .err(400)), ("Transfer-Encoding: chunked, chunked", .err(400)),
+    ("Transfer-Encoding: gzip, chunked", .err(400)), ("Transfer-Encoding: chunked, gzip", .err(400)), ("Transfer-Encoding: identity", .err(400)),
+    ("Transfer-Encoding:", .err(400)), ("Transfer-Encoding: xchunked", .err(400)), ("Transfer-Encoding: chunked;q=1", .err(400)),
+])
+func aRequestHasOneLength(_ headers: String, _ want: Result<String, Int>) {
+    #expect(requestBody(f"POST / HTTP/1.1\r\nHost: a\r\n{headers}\r\n\r\nabc") == want)
+}
+
 /// HTTP/1.0 has no transfer encodings, so a program in front may have read another length.
 // https://www.rfc-editor.org/rfc/rfc9112.html#section-6.1-16
 @Test
@@ -35,6 +52,31 @@ func anOldRequestHasNoChunks() {
     #expect(requestBody("POST / HTTP/1.0\r\nTransfer-Encoding: chunked" + chunks) == .err(400))
     #expect(requestBody("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked" + chunks) == .ok("abc"))
     #expect(requestBody("POST / HTTP/1.0\r\nContent-Length: 3\r\n\r\nabc") == .ok("abc"))
+}
+
+@Test(arguments: [
+    ("GET / HTTP/1.1", .ok("")), ("GET * HTTP/1.1", .ok("")), ("GET http://a/b HTTP/1.1", .ok("")),
+    ("GET /", .err(400)), ("GET", .err(400)), ("", .err(400)), (" GET / HTTP/1.1", .err(400)), ("GET / HTTP/1.1 ", .err(400)), ("GET  / HTTP/1.1", .err(400)),
+    ("GET / b HTTP/1.1", .err(400)), ("GET\t/\tHTTP/1.1", .err(400)), ("GET / http/1.1", .err(400)), ("GET / HTTP/1.2", .err(400)), ("GET / HTTP/2.0", .err(400)),
+    ("GET / HTTP/0.9", .err(400)), ("GET / HTTP/01.1", .err(400)), ("GET / HTTP/1.1\r", .err(400)), ("GET / HTPP/1.1", .err(400)), ("GET / RTSP/1.0", .err(400)),
+    ("G:T / HTTP/1.1", .err(400)), ("TRACE / HTTP/1.1", .err(501)), ("CONNECT a:1 HTTP/1.1", .err(501)),
+])
+func aRequestLineHasThreeParts(_ line: String, _ want: Result<String, Int>) {
+    #expect(requestBody(line + "\r\nHost: a\r\n\r\n") == want)
+}
+
+/// A name is a token, and nothing comes between it and its colon.
+// https://www.rfc-editor.org/rfc/rfc9112.html#section-5.1
+@Test(arguments: [
+    ("X: ", .ok("")), ("X:", .ok("")), ("X: a:b\tc", .ok("")), ("!#$%&'*+-.^_`|~09azAZ: x", .ok("")), ("X: \u{80}é", .ok("")),
+    ("X : a", .err(400)), ("X\t: a", .err(400)), (" X: a", .err(400)), ("X", .err(400)), (": a", .err(400)), ("X Y: a", .err(400)), ("X(: a", .err(400)),
+    ("é: a", .err(400)), ("X\0: a", .err(400)), ("X: a\0b", .err(400)), ("X: a\rb", .err(400)), ("X: a\nb", .err(400)), ("X: a\u{7F}", .err(400)),
+    // A value cannot go on in the next line.
+    ("X: a\r\n b", .err(400)), ("X: a\r\n\tb: c", .err(400)), ("X: a\r\n ", .err(400)), ("X: a\n", .err(400)), ("X: a\r", .err(400)),
+])
+func aHeaderHasANameAndAValue(_ line: String, _ want: Result<String, Int>) {
+    #expect(requestBody(f"GET / HTTP/1.1\r\nHost: a\r\n{line}\r\n\r\n") == want)
+    #expect(responseBody(f"HTTP/1.1 204 No\r\n{line}\r\n\r\n").isOk == want.isOk)
 }
 
 /// A server refuses a `Host` that cannot be a host.
@@ -72,4 +114,48 @@ func aChunkSaysItsSize(_ chunks: String, _ want: Result<String, Int>) {
         #expect(requestBody(f"POST / HTTP/1.1\r\nHost: a\r\n{headers}{chunks}", size: size) == want)
         #expect(responseBody(f"HTTP/1.1 200 OK\r\n{headers}{chunks}", size: size).mapError(httpRefusalStatus) == want)
     }
+}
+
+/// A connection can end after any byte, and half a body is not a body.
+@Test
+func aCutMessageIsAnError() {
+    for framing in ["Content-Length: 3\r\n\r\nabc", "Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n1;x\r\nc\r\n0\r\nT: x\r\n\r\n"] {
+        let request = "POST / HTTP/1.1\r\nHost: a\r\n" + framing
+        let response = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n" + framing
+        #expect(requestBody(request) == .ok("abc") && responseBody(response) == .ok("abc"))
+        for cut in 0..<request.utf8.count { #expect(requestBody(request.slice(utf8: 0..<cut) ?? "").isErr) }
+        for cut in 0..<response.utf8.count { #expect(responseBody(response.slice(utf8: 0..<cut) ?? "").isErr) }
+    }
+    // Without a length, only the end of the connection ends the body.
+    #expect(responseBody("HTTP/1.1 200 OK\r\n\r\nab") == .ok("ab"))
+}
+
+@Test(arguments: [
+    ("HTTP/1.1 200 OK", .ok("abc")), ("HTTP/1.0 200 OK", .ok("abc")), ("HTTP/1.1 200 ", .ok("abc")), ("HTTP/1.1 200 A b  c é", .ok("abc")), ("HTTP/1.1 599 X", .ok("abc")),
+    // Some servers leave out the space before an empty reason.
+    ("HTTP/1.1 200", .ok("abc")),
+    ("", .err(.protocolError("malformed HTTP/1.1 status line"))), ("HTTP/1.1", .err(.protocolError("malformed HTTP/1.1 status line"))),
+    ("HTTP/2 200 OK", .err(.protocolError("malformed HTTP/1.1 status line"))), ("http/1.1 200 OK", .err(.protocolError("malformed HTTP/1.1 status line"))),
+    ("ICY 200 OK", .err(.protocolError("malformed HTTP/1.1 status line"))), (" HTTP/1.1 200 OK", .err(.protocolError("malformed HTTP/1.1 status line"))),
+    ("HTTP/1.1  200 OK", .err(.protocolError("invalid HTTP status code"))), ("HTTP/1.1 OK", .err(.protocolError("invalid HTTP status code"))),
+    ("HTTP/1.1 +20 OK", .err(.protocolError("invalid HTTP status code"))), ("HTTP/1.1 20x OK", .err(.protocolError("invalid HTTP status code"))),
+    ("HTTP/1.1 099 OK", .err(.protocolError("invalid or unsupported HTTP status"))), ("HTTP/1.1 0200 OK", .err(.protocolError("invalid or unsupported HTTP status"))),
+    ("HTTP/1.1 20 OK", .err(.protocolError("invalid or unsupported HTTP status"))), ("HTTP/1.1 600 OK", .err(.protocolError("invalid or unsupported HTTP status"))),
+    ("HTTP/1.1 101 Switching", .err(.protocolError("unexpected HTTP protocol switch"))),
+])
+func aStatusLineHasAStatus(_ line: String, _ want: Result<String, HttpError>) {
+    #expect(responseBody(line + "\r\nContent-Length: 3\r\n\r\nabc") == want)
+}
+
+/// These answers end with their headers, whatever length they name.
+// https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3-2.1
+@Test
+func someAnswersHaveNoBody() {
+    for framing in ["Content-Length: 3", "Transfer-Encoding: chunked", "X: y"] {
+        for (status, isHead) in [(204, false), (304, false), (200, true), (404, true)] {
+            #expect(responseBody(f"HTTP/1.1 {status} X\r\n{framing}\r\n\r\nabc", isHead: isHead) == .ok(""))
+        }
+    }
+    // The length is still checked, because it may belong to an attack on a shared cache.
+    #expect(responseBody("HTTP/1.1 304 X\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n").isErr)
 }

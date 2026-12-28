@@ -1,0 +1,214 @@
+// How requests, replies, addresses and errors are written, and which ones are refused.
+
+/// A client only goes to a web address, and never sends a name and password by accident.
+@Test(arguments: [
+    "a.example", "/a", "http:", "http:/a", "http://", "http:///a", "http://?a", "http://#a", "http://:80/", "http://me@a/", "http://me:pw@a/", "http://@a/",
+    "mailto:me@a", "file:///a", "http://a%25b/", "http://a%/", "http://[::1", "http://[::1]%25a/", "http://[::1]a/", "http://a:b/", "http://a:-1/", "http://a:65536/",
+    "http://a/b c", "http://a/\\b", "http://a/\tb", "http://a/\r\nX: y", "http://a/\u{7F}", " http://a/",
+])
+func someAddressesAreRefused(_ text: String) {
+    guard case .err(.invalidUrl(_)) = Url.parse(text) else { #expect(false); return }
+}
+
+@Test(arguments: [
+    ("HTTP://a", "http://a/", "a"), ("http://a:80/b", "http://a:80/b", "a"), ("https://a:443/", "https://a:443/", "a"), ("http://a:443/", "http://a:443/", "a:443"),
+    ("https://a:80?b=/#c", "https://a:80/?b=/", "a:80"), ("http://[::1]:80/", "http://[::1]:80/", "[::1]"), ("http://a/?", "http://a/?", "a"),
+])
+func anAddressGivesTheHostHeader(_ text: String, _ written: String, _ host: String) {
+    let url = #require(Url.parse(text))
+    #expect((f"{url}", url.hostHeader()) == (written, host))
+}
+
+/// A server can send a client anywhere, but not to something else than a web address.
+// The first ones are examples of https://www.rfc-editor.org/rfc/rfc3986#section-5.4
+@Test(arguments: [
+    ("g", "http://a/b/c/g"), ("./g/", "http://a/b/c/g/"), ("/g", "http://a/g"), ("//g", "http://g/"), ("?y", "http://a/b/c/d;p?y"), ("../../../g", "http://a/g"), ("/../g", "http://a/g"),
+    ("https://h:1/x?y#z", "https://h:1/x?y"), ("http://h", "http://h/"),
+    ("ftp://h/", ""), ("javascript:x", ""), ("https://me@h/", ""), ("//me:pw@h/", ""), ("http:///x", ""), ("https://h:99999/", ""), ("/a b", ""), ("/a\\b", ""), ("/a?b c", ""), ("h i", ""),
+])
+func aRedirectLeadsToAWebAddress(_ location: String, _ want: String) {
+    let base = #require(Url.parse("http://a/b/c/d;p?q"))
+    let next = httpResolveRedirectUrl(base, location)
+    if want.isEmpty {
+        guard case .err(.invalidUrl(_)) = next else { #expect(false); return }
+    } else {
+        #expect(next.map { url in url.toString() } == .ok(want))
+    }
+}
+
+@Test
+func aBaseAddressAndAPathShareOneSlash() {
+    for (base, path) in [("http://a/v1", "b"), ("http://a/v1/", "b"), ("http://a/v1", "/b"), ("http://a/v1/", "/b")] {
+        #expect(httpJoinBaseUrl(base, path) == "http://a/v1/b")
+    }
+    for base in ["", "http://a/v1"] { #expect(httpJoinBaseUrl(base, "https://b/") == "https://b/") }
+    #expect(Request.get("/a").withQueryParam("b", "c d").withQueryParam("e", "&").url == "/a?b=c+d&e=%26")
+}
+
+@Test
+func methodsAndVersionsHaveNames() {
+    let all = [Request.get("/"), Request.post("/"), Request.put("/"), Request.patch("/"), Request.delete("/"), Request.head("/"), Request.options("/")]
+    #expect(all.map { request in f"{request.method}" }.join(" ") == "GET POST PUT PATCH DELETE HEAD OPTIONS")
+    for request in all { #expect(Method.parse(f"{request.method}".lowercased()) == .ok(request.method)) }
+    #expect(Method.parse("TRACE") == .err(.protocolError("unsupported HTTP method 'TRACE'")))
+    let versions: [HttpVersion] = [.auto, .http1_1, .http2, .http3]
+    #expect(versions.map { version in f"{version}" }.join(" ") == "HTTP/auto HTTP/1.1 HTTP/2 HTTP/3")
+    for version in versions { #expect(HttpVersion.fromWireCode(version.wireCode()) == version) }
+    #expect(HttpVersion.fromWireCode(9) == .auto)
+}
+
+// https://www.iana.org/assignments/http-status-codes/http-status-codes.xhtml
+@Test(arguments: [
+    (101, "Switching Protocols"), (200, "OK"), (201, "Created"), (202, "Accepted"), (204, "No Content"), (206, "Partial Content"), (301, "Moved Permanently"),
+    (302, "Found"), (303, "See Other"), (304, "Not Modified"), (307, "Temporary Redirect"), (308, "Permanent Redirect"), (400, "Bad Request"), (401, "Unauthorized"),
+    (403, "Forbidden"), (404, "Not Found"), (405, "Method Not Allowed"), (408, "Request Timeout"), (409, "Conflict"), (413, "Content Too Large"), (416, "Range Not Satisfiable"),
+    (417, "Expectation Failed"), (426, "Upgrade Required"), (429, "Too Many Requests"), (431, "Request Header Fields Too Large"), (500, "Internal Server Error"),
+    (501, "Not Implemented"), (502, "Bad Gateway"), (503, "Service Unavailable"), (504, "Gateway Timeout"), (299, "Status 299"),
+])
+func aStatusHasItsReason(_ status: Int, _ reason: String) {
+    let wire = http1ResponseHeader(status, Headers.empty()).map { bytes in String.fromUtf8Lossy(bytes) }
+    #expect(wire == .ok(f"HTTP/1.1 {status} {reason}\r\nConnection: close\r\n\r\n"))
+}
+
+/// The status decides what a client learns if the body is not text.
+@Test
+func aBodyThatIsNotTextIsAnError() {
+    let reply = Response.bytes(502, [0xFF], contentType: "text/plain")
+    #expect(reply.text() == .err(.codec("response body is not valid UTF-8")))
+    #expect(reply.errorForStatus() == .err(.statusError(502, "Bad Gateway")))
+    let (number, item): (Result<Int, HttpError>, Result<Int, JsonError>) = (Response.text(200, "x").json(), Response.text(200, "7").decodeJson())
+    #expect(number == .err(.codec("failed to decode JSON response body")) && item == .ok(7))
+    #expect(Request.post("/").withBytes([0xFF]).bodyText() == .err(.codec("request body is not valid UTF-8")))
+}
+
+@Test
+func httpErrorsSayWhatHappened() {
+    let errors: [HttpError] = [
+        .invalidUrl("a"), .invalidRoute("/a", "/{b}"), .transport("a"), .timeout, .protocolError("a"), .statusError(404, "a"), .codec("a"),
+    ]
+    #expect(errors.map { error in f"{error}" } == [
+        "http invalid url: a", "invalid HTTP route /a, conflicts with /{b}", "http transport error: a", "http request timed out", "http protocol error: a",
+        "http status 404: a", "http codec error: a",
+    ])
+    let (before, inside): (BodyError<IOError>, BodyError<IOError>) = (.request(.timeout), .consumer(.closed))
+    #expect((f"{before}", f"{before!r}") == ("http request timed out", "BodyError.request(HttpError.timeout)"))
+    #expect((f"{inside}", f"{inside!r}") == (f"{IOError.closed}", "BodyError.consumer(IOError.closed)"))
+}
+
+/// Each registration answers its own method, and a limit stays with its route.
+@Test
+func aRouteAnswersItsMethod() {
+    let say: ((String) -> ((RoutedRequest) -> Response) & Send) = { name in { route in Response.ok(f"{name} {route.pathParam("id") ?? "-"}") } }
+    let plain = Router.builder()
+        .get("/{id}", handler: say("GET"))
+        .post("/{id}", handler: say("POST"))
+        .put("/{id}", handler: say("PUT"))
+        .patch("/{id}", handler: say("PATCH"))
+        .delete("/{id}", handler: say("DELETE"))
+        .head("/{id}", handler: say("HEAD"))
+        .options("/{id}", handler: say("OPTIONS"))
+    let limited = Router.builder()
+        .get("/{id}", atMost: 1, handler: say("GET"))
+        .post("/{id}", atMost: 2, handler: say("POST"))
+        .put("/{id}", atMost: 3, handler: say("PUT"))
+        .patch("/{id}", atMost: 4, handler: say("PATCH"))
+        .delete("/{id}", atMost: 5, handler: say("DELETE"))
+        .head("/{id}", atMost: 6, handler: say("HEAD"))
+        .options("/{id}", atMost: 7, handler: say("OPTIONS"))
+    let (first, second) = (#require(plain.build()), #require(limited.build()))
+    let methods: [Method] = [.get, .post, .put, .patch, .delete, .head, .options]
+    for i in 0..<methods.count {
+        let request = Request.new(methods[i], "/a%2Fb?c")
+        for router in [first, second] { #expect(router.handle(request).text() == .ok(f"{methods[i]} a/b")) }
+        guard case let .collect(none, _) = first.begin(request), case let .collect(limit, _) = second.begin(request) else { #expect(false); continue }
+        #expect((none, limit) == (nil, .some(i + 1)))
+    }
+}
+
+/// A path that cannot be read is 400, not the page of somebody else.
+@Test
+func aPathThatCannotBeReadIsRefused() {
+    let router = #require(Router.builder().get("/", handler: { _ in Response.ok("root") }).get("/a", handler: { _ in Response.ok("a") }).build())
+    for (target, status) in [("/", 200), ("/a?b#c", 200), ("http://h", 200), ("http://h/a", 200), ("a", 400), ("*", 400), ("", 400), ("/a#b", 400), ("/%", 400), ("/%ff", 400), ("/%61", 200), ("/a/", 404), ("//a", 404)] {
+        #expect((target, router.handle(Request.get(target)).status) == (target, status))
+    }
+    for pattern in ["a", "", "/a?b", "/a#b", "/{", "/{}", "/{1}", "/{a}/{a}", "/x{a}", "/%zz"] {
+        #expect(Router.builder().get(pattern, handler: { _ in Response.ok("") }).build().map { _ in () } == .err(.invalidRoute(pattern, pattern)))
+    }
+}
+
+/// The proxy gets the name and its password, and then only sees the bytes that pass.
+// https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.6
+@Test
+func aProxyIsAskedForATunnel() {
+    for isOpen in [true, false] {
+        let result: Result<Void, IOError> = io.withListener("127.0.0.1:0") { listener in
+            let address = f"127.0.0.1:{listener.localPort()}"
+            let route = GreenHttp1Transport.viaHttpConnect(address, username: "me", password: "pw")
+            par let reply = route.send(Request.get("http://a.example/b"))
+            io.SocketTransport.wrap(listener.accept()?).use { stream in
+                let reader = HttpBufReader.create({ n in stream.read(n) })
+                #expect(reader.readLine(limit: 100) == .ok("CONNECT a.example:80 HTTP/1.1"))
+                var headers: [String] = []
+                while let line = reader.readLine(limit: 100)
+                    .ok(), !line.isEmpty { headers = headers.appending(line.lowercased()) }
+                #expect(headers.contains("host: a.example:80") && headers.contains("proxy-authorization: basic bwu6chc="))
+                if !isOpen { return stream.writeAll("HTTP/1.1 407 No\r\nContent-Length: 0\r\n\r\n".utf8.toArray()) }
+                stream.writeAll("HTTP/1.1 200 OK\r\n\r\n".utf8.toArray())?
+                #expect(reader.readLine(limit: 100) == .ok("GET /b HTTP/1.1"))
+                while let line = reader.readLine(limit: 100).ok(), !line.isEmpty {}
+                return stream.writeAll("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi".utf8.toArray())
+            }?
+            if isOpen {
+                #expect(reply.andThen { r in r.text() } == .ok("hi"))
+            } else {
+                #expect(reply.isErr)
+            }
+            return .ok(())
+        }
+        #expect(result == .ok(()))
+    }
+    #expect(GreenHttp1Transport.viaHttpConnect("127.0.0.1:1").send(Request.get("http://[fe80::1%25en0]/")) ==
+        .err(.invalidUrl("a local IPv6 zone cannot be sent through a proxy")))
+}
+
+/// Without an answer, or with one that does not switch, the connection is not handed over.
+@Test
+func anUpgradeNeedsAnUpgradeInTheAnswer() {
+    let asking = Request.get("http://a/")
+        .withHeader("Connection", "Upgrade")
+        .withHeader("Upgrade", "x")
+    let ask: (Request, String) -> Result<Void, HttpError> = { request, reply in
+        let (near, far) = io.MemoryDuplexTransport.pair()
+        #expect(far.writeAll(reply.utf8.toArray()).isOk)
+        #expect(far.finish().isOk)
+        return upgrade(near, request: request).map { _ in () }
+    }
+    #expect(ask(asking, "HTTP/1.1 101 X\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n") == .ok(()))
+    #expect(ask(asking, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n") == .err(.statusError(200, "upgrade declined")))
+    for lines in ["Upgrade: x", "Connection: Upgrade", "Connection: close\r\nUpgrade: x"] {
+        #expect(ask(asking, f"HTTP/1.1 101 X\r\n{lines}\r\n\r\n") == .err(.protocolError("missing protocol upgrade")))
+    }
+    for framing in ["Content-Length: 0", "Transfer-Encoding: chunked"] {
+        #expect(ask(asking, f"HTTP/1.1 101 X\r\nConnection: Upgrade\r\nUpgrade: x\r\n{framing}\r\n\r\n") == .err(.protocolError("unexpected body framing in an upgrade")))
+    }
+    for wrong in [asking.withText("a"), asking.copy(method: .post), asking.withVersion(.http2), Request.get("http://a/")] {
+        #expect(ask(wrong, "") == .err(.protocolError("expected an HTTP/1.1 Upgrade request")))
+    }
+    #expect(ask(asking.withVersion(.http1_1), "").isErr)
+}
+
+/// A name or type in a form cannot end its own header.
+@Test
+func aFormPartCannotWriteHeaders() {
+    for name in ["", "a\"b", "a\\b", "a\r\nX: y", "a\0", "a\u{7F}", "a".repeating(1025)] {
+        #expect(disposition(name) == .err(.protocolError("invalid multipart field name")))
+        #expect(fileHeaders("f", name, "text/plain") == .err(.protocolError("expected a multipart filename without a path")))
+    }
+    for name in ["a/b", "/", ".", ".."] { #expect(fileHeaders("f", name, "text/plain").isErr) }
+    for media in ["", "text", "/plain", "text/", "te xt/plain", "text/plain; a=\r\nX: y", "text/plain\u{7F}", "text/plain;" + "a".repeating(1014)] {
+        #expect(fileHeaders("f", "a", media) == .err(.protocolError("invalid upload content type")))
+    }
+    #expect(fileHeaders("f", "é.txt", "text/plain; charset=utf-8") ==
+        .ok("Content-Disposition: form-data; name=\"f\"; filename=\"é.txt\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"))
+}

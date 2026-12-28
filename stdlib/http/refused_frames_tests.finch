@@ -1,0 +1,127 @@
+// Frames of HTTP/2 and packed headers that a peer may not send, with the exact answer.
+// The bytes follow RFC 9113, 7541 and 9204. Some cases come from
+// https://github.com/golang/net/blob/v0.30.0/http2/hpack/hpack_test.go
+
+func frame(_ frameType: Int, stream: Int, bytes size: Int, flags: Int = 0) -> H2Frame {
+    H2Frame(frameType: frameType, flags: flags, streamId: stream, payload: "\0".repeating(size).utf8.toArray())
+}
+
+func isRefused<T>(_ result: Result<T, HttpError>, _ message: String) -> Bool {
+    guard case let .err(error) = result else { return false }
+    return error == .protocolError(message)
+}
+
+/// Each frame belongs to one stream or to the connection, and has a fixed size.
+// https://www.rfc-editor.org/rfc/rfc9113.html#section-6
+@Test
+func aFrameHasItsStreamAndItsSize() {
+    let (rst, settings, ping, goaway, window) = (
+        H2_FRAME_RST_STREAM, H2_FRAME_SETTINGS, H2_FRAME_PING, H2_FRAME_GOAWAY, H2_FRAME_WINDOW_UPDATE
+    )
+    let other = frame(H2_FRAME_DATA, stream: 1, bytes: 8)
+    #expect(isRefused(h2ParseSettings(other), "expected HTTP/2 SETTINGS frame"))
+    #expect(isRefused(h2ParsePing(other), "expected HTTP/2 PING frame"))
+    #expect(isRefused(h2ParseGoaway(other), "expected HTTP/2 GOAWAY frame"))
+    #expect(isRefused(h2ParseWindowUpdate(other), "expected HTTP/2 WINDOW_UPDATE frame"))
+    #expect(isRefused(h2ParseRstStream(other), "expected HTTP/2 RST_STREAM frame"))
+
+    #expect(isRefused(h2ParseSettings(frame(settings, stream: 1, bytes: 6)), "HTTP/2 SETTINGS frame must use stream ID 0"))
+    #expect(isRefused(h2ParsePing(frame(ping, stream: 1, bytes: 8)), "HTTP/2 PING frame must use stream ID 0"))
+    #expect(isRefused(h2ParseGoaway(frame(goaway, stream: 1, bytes: 8)), "HTTP/2 GOAWAY frame must use stream ID 0"))
+    #expect(isRefused(h2ParseRstStream(frame(rst, stream: 0, bytes: 4)), "HTTP/2 RST_STREAM frame must not use stream ID 0"))
+
+    #expect(isRefused(h2ParseGoaway(frame(goaway, stream: 0, bytes: 7)), "HTTP/2 GOAWAY payload must be at least 8 bytes"))
+    for size in [0, 5, 7] {
+        #expect(isRefused(h2ParseSettings(frame(settings, stream: 0, bytes: size.max(1))), "HTTP/2 SETTINGS payload length must be a multiple of 6"))
+        #expect(isRefused(h2ParsePing(frame(ping, stream: 0, bytes: size)), "HTTP/2 PING payload must be 8 bytes"))
+        #expect(isRefused(h2ParseWindowUpdate(frame(window, stream: 0, bytes: size)), "HTTP/2 WINDOW_UPDATE payload must be 4 bytes"))
+        #expect(isRefused(h2ParseRstStream(frame(rst, stream: 1, bytes: size)), "HTTP/2 RST_STREAM payload must be 4 bytes"))
+    }
+    #expect(h2ParseSettings(frame(settings, stream: 0, bytes: 0)) == .ok([]))
+    #expect(h2ParsePing(h2PingFrame([1, 2], ack: false)) == .ok([1, 2, 0, 0, 0, 0, 0, 0]))
+}
+
+/// Only the last frame of a stream has the flag for its end.
+@Test
+func aFrameSaysWhetherItsStreamEnds() {
+    #expect(h2HeadersFrame(streamId: 1, block: [], endStream: false).flags == 4 && h2HeadersFrame(streamId: 1, block: [], endStream: true).flags == 5)
+    #expect(h2DataFrame(streamId: 1, payload: [], endStream: false).flags == 0 && h2DataFrame(streamId: 1, payload: [], endStream: true).flags == 1)
+}
+
+// https://www.rfc-editor.org/rfc/rfc7541.html#section-5.1
+@Test
+func aPackedNumberCannotRunOver() {
+    let most = 0x3FFF_FFFF_FFFF_FFFF
+    for value in [30, 31, 1337, most] {
+        let wire = hpackEncodeInt(value, prefixBits: 5, flags: 0)
+        #expect(hpackDecodeInt(wire, offset: 0, prefixBits: 5) == .ok((value, wire.count)))
+        // Every shorter one is cut.
+        for cut in 0..<wire.count { #expect(hpackDecodeInt(wire.prefix(cut), offset: 0, prefixBits: 5).isErr) }
+    }
+    #expect(isRefused(hpackDecodeInt(hpackEncodeInt(most + 1, prefixBits: 5, flags: 0), offset: 0, prefixBits: 5), "HPACK integer overflow"))
+    // Zeros without an end.
+    let zeros = [UInt8(31)].appending(contentsOf: h2FromHex("80".repeating(9) + "00"))
+    #expect(isRefused(hpackDecodeInt(zeros, offset: 0, prefixBits: 5), "HPACK integer overflow"))
+    for bits in [0, 9] { #expect(isRefused(hpackDecodeInt([1], offset: 0, prefixBits: bits), "HPACK prefix bits must be in 1..=8")) }
+    for at in [-1, 1] { #expect(isRefused(hpackDecodeInt([1], offset: at, prefixBits: 5), "truncated HPACK integer")) }
+}
+
+@Test(arguments: [
+    ("80", "HPACK index must be >= 1"), ("be", "HPACK dynamic index out of bounds"), ("7e00", "HPACK dynamic index out of bounds"),
+    ("40", "truncated HPACK string header"), ("400161", "truncated HPACK string header"), ("4001", "truncated HPACK string payload"),
+    ("40016103", "truncated HPACK string payload"), ("ff", "truncated HPACK multi-byte integer"),
+    // Table sizes: 4097 bytes, and one after a field.
+    ("3fe21f", "HPACK dynamic table size update exceeds protocol max"), ("8220", "HPACK dynamic table size update must precede header fields"),
+    // Huffman: "a" is 00011, and then only ones may follow, at most seven.
+    ("00811800", "invalid Huffman padding bits"), ("00821fff00", "Huffman padding exceeds 7 bits"), ("0081ff00", "Huffman padding exceeds 7 bits"),
+    ("0084fffffffc00", "invalid Huffman code or unexpected EOS"),
+    ("0001e900", "non-ASCII byte in header field string"),
+])
+func aPackedHeaderIsComplete(_ hex: String, _ message: String) {
+    #expect(isRefused(hpackDecode(h2FromHex(hex)), message))
+}
+
+/// The number of entries says nothing about the table: an entry costs 32 bytes more than its text.
+// https://www.rfc-editor.org/rfc/rfc7541.html#section-4
+@Test
+func theTableKeepsTheNewestFields() {
+    let decoder = HpackDecoder.withMaxTableSize(108)
+    var block: [UInt8] = []
+    for n in 100..<400 { block = block.appending(contentsOf: [0x40, 1, 97, 3]).appending(contentsOf: f"{n}".utf8.toArray()) }
+    #expect(decoder.decode(block).map { fields in fields.count } == .ok(300))
+    #expect((decoder.dynamicTableCount(), decoder.dynamicTableSize()) == (3, 108))
+    #expect(decoder.decode([0xBE, 0xC0]) == .ok([HeaderField(name: "a", value: "399"), HeaderField(name: "a", value: "397")]))
+    #expect(decoder.decode([0xC1]).isErr)
+    // A smaller limit removes the oldest entries at once.
+    decoder.setMaxTableSize(107)
+    #expect((decoder.dynamicTableCount(), decoder.dynamicTableSize()) == (2, 72))
+    decoder.setMaxTableSize(200)
+    #expect(decoder.dynamicTableCount() == 2 && decoder.decode(hpackEncodeInt(200, prefixBits: 5, flags: 32)).isOk)
+    #expect(isRefused(decoder.decode(hpackEncodeInt(201, prefixBits: 5, flags: 32)), "HPACK dynamic table size update exceeds protocol max"))
+    decoder.setMaxTableSize(-1)
+    #expect((decoder.dynamicTableCount(), decoder.dynamicTableSize()) == (0, 0))
+    #expect(HpackDecoder.withMaxTableSize(-1).decode([0x20]) == .ok([]))
+}
+
+/// This reader has only the static table, so a reference to the other one is an error.
+// https://www.rfc-editor.org/rfc/rfc9204.html#section-4.5
+@Test(arguments: [
+    ("", "truncated QPACK field section prefix"), ("00", "truncated QPACK field section prefix"),
+    ("0100", "QPACK non-zero Required Insert Count is not supported"),
+    ("0001", "QPACK non-zero Base is not supported"), ("0080", "QPACK non-zero Base is not supported"),
+    ("000080", "QPACK dynamic table references are not supported"), ("000040", "QPACK dynamic table name references are not supported"),
+    ("000010", "QPACK post-base indexed references are not supported"), ("000000", "QPACK post-base literal name references are not supported"),
+    // The static table ends with 98.
+    ("0000ff24", "QPACK static index out of bounds"), ("00005f5400", "QPACK static name index out of bounds"),
+    ("000021", "truncated QPACK literal name"), ("00002161", "truncated HPACK string header"), ("0000216102", "truncated HPACK string payload"),
+    ("0000291800", "invalid Huffman padding bits"),
+])
+func aPackedFieldSectionIsComplete(_ hex: String, _ message: String) {
+    #expect(isRefused(qpackDecode(h2FromHex(hex)), message))
+}
+
+@Test
+func theLastStaticFieldCanBeUsed() {
+    #expect(qpackDecode(h2FromHex("0000ff23")) == .ok([HeaderField(name: "x-frame-options", value: "sameorigin")]))
+    #expect(qpackDecode(h2FromHex("00005f530162")) == .ok([HeaderField(name: "x-frame-options", value: "b")]))
+}
