@@ -139,7 +139,7 @@ impl<'a> LintContext<'a> {
         }
         if self
             .suppressions
-            .is_suppressed_any(self.source_map, suppression_spans, code)
+            .is_allowed_any(self.source_map, suppression_spans, code)
         {
             return false;
         }

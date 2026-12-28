@@ -64,6 +64,16 @@ impl BinaryOp {
         matches!(self, Self::And | Self::Or | Self::Coalesce)
     }
 
+    /// Its spelling, such as `<=`.
+    pub fn text(self) -> &'static str {
+        PunctKind::ALL
+            .iter()
+            .find(|&&kind| {
+                Self::from_token(&kind.into()).is_some_and(|(operator, ..)| operator == self)
+            })
+            .map_or("", |kind| kind.text())
+    }
+
     /// The operation that a token stands for between two operands, with its
     /// left and right binding power. A left-associative operator binds its
     /// right side one tighter and the right-associative `??` equally. The

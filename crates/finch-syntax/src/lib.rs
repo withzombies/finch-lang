@@ -1,5 +1,6 @@
 //! Lexer, conditional compilation, AST, and recursive-descent parser for Finch.
 
+pub mod allow_comments;
 pub mod ast;
 pub mod cond_compile;
 #[cfg(any(kani, feature = "kani-check"))]
