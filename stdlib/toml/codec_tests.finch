@@ -1,0 +1,118 @@
+// What a record gets from the codec if the text or the record itself is wrong.
+
+struct Nest: Encode, Decode, Equatable, Debug {
+    let name: String
+    let eggs: Int = 0
+    let isUsed: Bool = false
+    let depth: Float64 = 0.5
+    let bird: Bird? = nil
+}
+
+struct Bird: Encode, Decode, Equatable, Debug {
+    let kind: String
+}
+
+func readNest(_ text: String) -> Result<Nest, CodecError> { decode(text) }
+
+@Test(arguments: [
+    ("name = 1", .invalidValue("String")),
+    ("name = 'a'\neggs = 1.0", .invalidValue("Int")),
+    ("name = 'a'\nisUsed = 1", .invalidValue("Bool")),
+    ("name = 'a'\ndepth = 'deep'", .invalidValue("Float64")),
+    ("name = 'a'\nbird = 'wren'", .invalidValue("Bird")),
+    ("name = 'a'\n[bird]", .missingKey("kind")),
+    ("name = 'a'\n[bird]\nkind = 'wren'\nage = 1", .unknownKey("age")),
+    ("name = 'a'\n[name]", .syntax("conflicting table: name")),
+    ("name = 'a'\nname = 'b'", .duplicateKey("name")),
+    ("\nname = ", .syntax("line 2:8: expected value, found end of input")),
+])
+func aRecordNamesWhatIsWrong(_ text: String, _ expected: CodecError) {
+    #expect(readNest(text) == .err(expected))
+}
+
+@Test
+func eachFieldIsReadFromItsType() {
+    let text = "name = 'a'\neggs = 3\nisUsed = true\ndepth = 2\nbird = { kind = 'wren' }"
+    let nest = Nest(name: "a", eggs: 3, isUsed: true, depth: 2.0, bird: .some(Bird(kind: "wren")))
+    #expect(readNest(text) == .ok(nest))
+}
+
+/// Calls the encoder in an order that no derived codec uses.
+struct Odd {
+    let how: String
+}
+
+struct Silent {}
+
+impl Encode for Silent {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> { .ok(()) }
+}
+
+impl Encode for Odd {
+    func encode<E: Encoder>(to encoder: E) -> Result<Void, EncodeError> {
+        match self.how {
+            case "nothing" => {}
+            case "null" => { encoder.null()? }
+            case "number" => { encoder.integer(1)? }
+            case "no record" => { encoder.field("a", value: 1)? }
+            case "no begin" => { encoder.endRecord()? }
+            case "silent" => {
+                encoder.beginRecord("Odd")?
+                encoder.field("a", value: Silent())?
+            }
+            case "twice" => {
+                encoder.beginRecord("Odd")?
+                encoder.field("a", value: 1)?
+                encoder.field("a", value: 2)?
+            }
+            case "no end" => {
+                encoder.beginRecord("Odd")?
+                encoder.field("a", value: 1)?
+            }
+            case "name" => { return .err(.unsupportedName("x")) }
+            case _ => { return .err(.ambiguousNull) }
+        }
+        return .ok(())
+    }
+}
+
+@Test(arguments: [
+    ("nothing", .failed("encoder produced no TOML root value")),
+    ("null", .failed("encoder produced no TOML root value")),
+    ("no end", .failed("encoder produced no TOML root value")),
+    ("number", .invalidValue("TOML document root must be a table")),
+    ("no record", .failed("field `a` encoded outside record")),
+    ("no begin", .failed("endRecord called without matching beginRecord")),
+    ("silent", .failed("field `a` produced no TOML value")),
+    ("twice", .failed("duplicate field `a` during TOML encoding")),
+    ("name", .unsupportedName("x")),
+    ("other", .ambiguousNull),
+])
+func anEncoderChecksTheOrderOfItsCalls(_ how: String, _ expected: CodecError) {
+    #expect(encode(Odd(how: how)) == .err(expected))
+}
+
+@Test(arguments: [
+    (.failed("full"), "encoding failed: full"),
+    (.ambiguousNull, "nested optional has no unambiguous encoded form"),
+    (.unsupportedName("a b"), "unsupported name \"a b\""),
+    (.missingKey("k"), "missing key \"k\""),
+    (.unknownKey("k"), "unknown key \"k\""),
+    (.duplicateKey("k"), "duplicate key \"k\""),
+    (.invalidValue("Int"), "invalid value: Int"),
+    (.syntax("line 1:2: no"), "invalid TOML: line 1:2: no"),
+])
+func aCodecErrorIsReadable(_ error: CodecError, _ expected: String) {
+    #expect(error.description() == expected)
+    #expect(TomlError.codec(error).description() == expected)
+}
+
+@Test(arguments: [
+    (.syntax(2, 7, "expected key"), "invalid TOML at line 2, column 7: expected key"),
+    (.duplicateKey("a.b"), "duplicate TOML key \"a.b\""),
+    (.conflictingTable("a.b"), "conflicting TOML table \"a.b\""),
+    (.typeMismatch("a list"), "unexpected TOML type: a list"),
+])
+func aTomlErrorIsReadable(_ error: TomlError, _ expected: String) {
+    #expect(error.description() == expected)
+}

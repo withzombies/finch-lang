@@ -144,6 +144,9 @@ standard_modules! {
         "toml/writer",
         "toml/literals_tests",
         "toml/toml_tests",
+        "toml/accepted_tests",
+        "toml/refused_tests",
+        "toml/codec_tests",
     ],
     "asn1" = 13 => STD_ASN1 [
         "asn1/asn1",

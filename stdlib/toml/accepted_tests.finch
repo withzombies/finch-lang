@@ -1,0 +1,121 @@
+// Spellings that TOML 1.0 allows and that other tests do not use. Python's
+// `tomllib` reads the same values from them. It has no second 60, which the grammar
+// of RFC 3339 allows.
+
+@Test(arguments: [
+    ("a.b = 1", "a = { b = 1 }"),
+    ("\"a\" = 1", "a = 1"),
+    ("'a' = 1", "a = 1"),
+    ("\ta\t=\t1\t# one\t", "a = 1"),
+    ("[a.b]\nc = 1\n[a]\nd = 2", "a = { b = { c = 1 }, d = 2 }"),
+    ("[a.b]\n[a]\nd.e = 2", "a = { b = {}, d = { e = 2 } }"),
+    ("[a]\nb.c = 1\n[a.b.d]", "a = { b = { c = 1, d = {} } }"),
+    ("[[a]]\n[a.b]\n[[a]]\n[a.b]\nc = 1", "a = [{ b = {} }, { b = { c = 1 } }]"),
+    ("[ a . 'b c' ]\n", "a.'b c' = {}"),
+    ("[[ a ]] # one\r\nb = 1 # two\r\n\r\n# three\r\n", "a = [{ b = 1 }]"),
+    ("a = [ # one\r\n1 # two\n, 2, # three\n]", "a = [1, 2]"),
+    ("\"\" = 1\n'' . x = 2", ""),
+])
+func twoSpellingsOfOneDocument(_ text: String, _ other: String) {
+    if other.isEmpty {
+        // `"".x` needs a table where the first line has a number.
+        #expect(parse(text) == .err(.conflictingTable("\"\"")))
+    } else {
+        #expect(parse(text) == parse(other))
+        #expect(parse(text).isOk)
+    }
+}
+
+@Test(arguments: [
+    ("\"\\b\\t\\n\\f\\r\\\"\\\\\"", "\u{08}\t\n\u{0C}\r\"\\"),
+    ("\"\\u00E9\\U0001f600\"", "\u{E9}\u{1F600}"),
+    ("\"\"", ""),
+    ("''", ""),
+    ("\"tab\there\"", "tab\there"),
+    ("'tab\there'", "tab\there"),
+    ("\"\"\"\"\"\"", ""),
+    ("\"\"\"\r\na\r\nb\"\"\"", "a\nb"),
+    ("'''\r\na\r\nb'''", "a\nb"),
+    ("\"\"\"a\\\r\n  \r\n\tb\"\"\"", "ab"),
+    ("\"\"\"a\\  \n\n b\"\"\"", "ab"),
+    ("\"\"\"a\\\"\"\"\"", "a\""),
+    ("\"\"\"\"a\" \"\"b\"\"\"\"\"", "\"a\" \"\"b\"\""),
+    ("''''a''''", "'a'"),
+    ("\"\"\"a\tb\"\"\"", "a\tb"),
+])
+func aStringIsReadAsWritten(_ value: String, _ expected: String) {
+    #expect(parse("a = " + value) == .ok(.table([("a", .string(expected))])))
+}
+
+@Test(arguments: [
+    "1979-05-27t07:32:00z",
+    "2024-12-31T23:59:60Z",
+    "1979-05-27 07:32:00",
+    "1979-05-27T00:32:00.999999+23:59",
+    "07:32:00",
+    "00:32:00.999999",
+])
+func aDateKeepsItsSpelling(_ value: String) {
+    let doc: TomlValue = .table([("a", .datetime(value))])
+    #expect(parse("a = " + value) == .ok(doc))
+    #expect(stringify(doc) == .ok("a = " + value + "\n"))
+}
+
+@Test
+func everyControlCharacterIsWrittenAsAnEscape() {
+    let text = "\u{08}\t\n\u{0C}\r\u{00}\u{1F}\u{7F}\u{80}"
+    let doc: TomlValue = .table([(text, .string(text))])
+    let escaped = "\"\\b\\t\\n\\f\\r\\u0000\\u001F\\u007F\u{80}\""
+    #expect(stringify(doc) == .ok(escaped + " = " + escaped + "\n"))
+    #expect(parse(escaped + " = " + escaped) == .ok(doc))
+}
+
+@Test
+func emptyValuesAreWritten() {
+    #expect(stringify(.table([])) == .ok(""))
+    #expect(stringify(.table([("a", .array([])), ("b", .table([]))])) == .ok("a = []\n\n[b]\n"))
+}
+
+@Test
+func onlyATableWithValuesGetsAHeader() {
+    let inner: TomlValue = .table([("c", .integer(1))])
+    #expect(stringify(.table([("a", .table([("b", inner)]))])) == .ok("[a.b]\nc = 1\n"))
+    let mixed: TomlValue = .table([("n", .integer(1)), ("m", .integer(2)), ("list", .array([.integer(3)])), ("t", inner)])
+    #expect(stringify(mixed) == .ok("n = 1\nm = 2\nlist = [3]\n\n[t]\nc = 1\n"))
+}
+
+@Test
+func aGetterAnswersOnlyForItsOwnType() {
+    let doc = #require(parse("s = 's'\ni = 1\nb = true\nf = 1.5\nd = 2024-01-01\na = [1]\nt = { x = 1 }"))
+    #expect(doc.getString("s") == .some("s"))
+    #expect(doc.getInt("i") == .some(1))
+    #expect(doc.getBool("b") == .some(true))
+    #expect(doc.getFloat("f") == .some(1.5))
+    #expect(doc.getDatetime("d") == .some("2024-01-01"))
+    #expect(doc.getArray("a") == .some([.integer(1)]))
+    #expect(doc.getTable("t").map { t in t.count } == .some(1))
+    for key in ["s", "i", "b", "f", "d", "a", "t", "missing"] {
+        let value = doc.get(key)
+        #expect(doc.getString(key).isSome == (key == "s"))
+        #expect(doc.getInt(key).isSome == (key == "i"))
+        #expect(doc.getBool(key).isSome == (key == "b"))
+        #expect(doc.getFloat(key).isSome == (key == "f"))
+        #expect(doc.getDatetime(key).isSome == (key == "d"))
+        #expect(doc.getArray(key).isSome == (key == "a"))
+        #expect(doc.getTable(key).isSome == (key == "t"))
+        #expect(value?.asString() == (if key == "s" { .some("s") } else { nil }))
+        #expect(value?.asInt() == (if key == "i" { .some(1) } else { nil }))
+        #expect(value?.asBool() == (if key == "b" { .some(true) } else { nil }))
+        #expect(value?.asFloat() == (if key == "f" { .some(1.5) } else { nil }))
+        #expect(value?.asArray() == (if key == "a" { .some([.integer(1)]) } else { nil }))
+        #expect(value?.asTable().map { t in t.count } == (if key == "t" { .some(1) } else { nil }))
+    }
+    #expect(TomlValue.integer(1).get("i").isNone)
+}
+
+@Test
+func debugTextNamesTheTypeOfEachValue() {
+    let doc: TomlValue = .array([.string("a\"b"), .float(2.5), .datetime("no date")])
+    let expected = "TomlValue.array([TomlValue.string(\"a\\\"b\"), TomlValue.float(2.5), TomlValue.datetime(no date)])"
+    #expect(doc.debugDescription() == expected)
+}

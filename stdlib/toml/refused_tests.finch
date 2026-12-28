@@ -1,0 +1,172 @@
+// What TOML 1.0 forbids, with the place that each error names. The rules are those
+// of https://toml.io/en/v1.0.0. Python's `tomllib` refuses the same texts, except
+// for the numbers that need more than 64 bits.
+
+@Test(arguments: [
+    ("= 1", 1, 1, "expected key"),
+    ("a 1", 1, 3, "expected `=` after key"),
+    ("a. = 1", 1, 4, "expected key"),
+    ("a =", 1, 4, "expected value, found end of input"),
+    ("a = # none", 1, 5, "expected value"),
+    ("a = 1 b = 2", 1, 7, "expected newline or end of input"),
+    ("a = 1 b\n", 1, 7, "expected newline or end of input"),
+    ("a = 1 23:00:00", 1, 7, "expected newline or end of input"),
+    ("a = 1\n\rb = 2", 2, 1, "expected key"),
+    ("a = 1\rb = 2", 1, 6, "expected newline or end of input"),
+    ("[]", 1, 2, "expected key"),
+    ("[a.]", 1, 4, "expected key"),
+    ("[a", 1, 3, "expected `]` closing table header"),
+    ("[a] b = 1", 1, 5, "expected newline or end of input"),
+    ("[[]]", 1, 3, "expected key"),
+    ("[[a]", 1, 4, "expected `]]` closing array-of-tables header"),
+    ("[[a x]]", 1, 5, "expected `]]` closing array-of-tables header"),
+    ("[[a] ]", 1, 4, "expected `]]` closing array-of-tables header"),
+    ("[[a]] b = 1", 1, 7, "expected newline or end of input"),
+    ("\"\"\"a\"\"\" = 1", 1, 1, "multiline string cannot be used as a key"),
+    ("'''a''' = 1", 1, 1, "multiline literal string cannot be used as a key"),
+    ("\"a = 1", 1, 7, "unterminated basic string"),
+])
+func aLineHasOneKeyAndOneValue(_ text: String, _ line: Int, _ column: Int, _ why: String) {
+    #expect(parse(text) == .err(.syntax(line, column, why)))
+}
+
+@Test(arguments: [
+    ("a = 1 # \u{01}", 9),
+    ("# \u{7F}", 3),
+    ("[a] # \u{00}", 7),
+    ("a = [1, # \u{1F}\n]", 11),
+    ("a = [1 # \r\n, # \r2]", 5),
+])
+func aCommentHasNoControlCharacter(_ text: String, _ column: Int) {
+    let line = if text.contains("\n,") { 2 } else { 1 }
+    #expect(parse(text) == .err(.syntax(line, column, "disallowed control character in comment")))
+}
+
+@Test(arguments: [
+    ("a = [1 2]", 8, "expected `,` or `]` in array"),
+    ("a = [,]", 6, "expected value"),
+    ("a = [1", 7, "expected `,` or `]` in array"),
+    ("a = [1,", 8, "unterminated array"),
+    ("a = { b }", 9, "expected `=` in inline table"),
+    ("a = { b. = 1 }", 10, "expected key"),
+    ("a = { b = 1 c = 2 }", 13, "expected `,` or `}` in inline table"),
+    ("a = { b = 1, # c\n}", 14, "expected key"),
+    ("a = { b = 1, }", 14, "trailing comma not allowed in inline table"),
+    ("a = { b = 1,\nc = 2 }", 13, "newlines are not allowed inside inline tables"),
+    ("a = {\r\n}", 6, "newlines are not allowed inside inline tables"),
+])
+func arraysAndInlineTablesNeedTheirSeparators(_ text: String, _ column: Int, _ why: String) {
+    #expect(parse(text) == .err(.syntax(1, column, why)))
+}
+
+@Test(arguments: [
+    ("\"x", 7, "unterminated basic string"),
+    ("\"x\ny\"", 7, "newline not allowed in single-line basic string"),
+    ("\"x\ry\"", 7, "newline not allowed in single-line basic string"),
+    ("\"\u{1F}\"", 6, "disallowed control character in basic string"),
+    ("'x", 7, "unterminated literal string"),
+    ("'x\ny'", 7, "newline not allowed in literal string"),
+    ("'x\ry'", 7, "newline not allowed in literal string"),
+    ("'\u{00}'", 6, "disallowed control character in literal string"),
+    ("\"\"\"x", 9, "unterminated multiline basic string"),
+    ("\"\"\"x\"\"", 11, "unterminated multiline basic string"),
+    ("\"\"\"\u{08}\"\"\"", 8, "disallowed control character in multiline basic string"),
+    ("\"\"\"\rx\"\"\"", 8, "disallowed control character in multiline basic string"),
+    ("\"\"\"x\\\ry\"\"\"", 11, "unknown escape sequence"),
+    ("\"\"\"x\ry\"\"\"", 9, "disallowed control character in multiline basic string"),
+    ("\"\"\"x\"\"\"\"\"\"", 15, "too many quotes closing multiline basic string"),
+    ("\"\"\"x \\ y\"\"\"", 12, "expected newline after line-ending backslash"),
+    ("'''x''", 11, "unterminated multiline literal string"),
+    ("'''\u{7F}'''", 8, "disallowed control character in multiline literal string"),
+    ("'''x''''''", 15, "too many quotes closing multiline literal string"),
+    ("\"\\", 7, "unterminated escape sequence"),
+    ("\"\\x\"", 8, "unknown escape sequence"),
+    ("\"\\u12", 10, "incomplete unicode escape"),
+    ("\"\\u12G4\"", 11, "invalid hex digit in unicode escape"),
+    ("\"\"\"\\uD800\"\"\"", 14, "invalid Unicode scalar value in escape"),
+])
+func aStringEndsWhereItBegan(_ value: String, _ column: Int, _ why: String) {
+    #expect(parse("a = " + value) == .err(.syntax(1, column, why)))
+}
+
+@Test(arguments: [
+    ("+", "sign without digits"),
+    ("-", "sign without digits"),
+    ("+01", "leading zeros are not allowed in TOML integers"),
+    ("-0x1", "leading zeros are not allowed in TOML integers"),
+    ("0x", "expected digits after base prefix"),
+    ("0o8", "digit out of range for integer radix"),
+    ("0b2", "digit out of range for integer radix"),
+    ("12g", "invalid digit in integer literal"),
+    ("0x_1", "invalid underscore placement in integer"),
+    ("0x1_", "invalid underscore placement in integer"),
+    // One more than the largest Int, one less than the smallest, and ten times as much.
+    ("9223372036854775808", "integer literal overflow"),
+    ("-9223372036854775809", "integer literal underflow"),
+    ("92233720368547758070", "integer literal overflow"),
+    ("0x8000000000000000", "integer literal overflow"),
+])
+func anIntegerHasDigitsAndFits(_ value: String, _ why: String) {
+    #expect(parse("a = " + value) == .err(.syntax(1, 5, why)))
+}
+
+@Test(arguments: [
+    ("9223372036854775807", Int.max),
+    ("-9223372036854775808", Int.min),
+    ("0x7fff_ffff_ffff_ffff", Int.max),
+    ("0o777777777777777777777", Int.max),
+    ("-0", 0),
+])
+func theOuterIntegersAreRead(_ value: String, _ expected: Int) {
+    #expect(parse("a = " + value) == .ok(.table([("a", .integer(expected))])))
+}
+
+@Test(arguments: [
+    ("2024-01-01X10:00:00", "expected `T`, `t`, or space between date and time"),
+    ("2024-01-01T10:00", "incomplete time in datetime"),
+    ("2024-01-01T10-00-00", "invalid HH:MM:SS time format"),
+    ("2024-01-01T24:00:00", "time component out of range"),
+    ("2024-01-01T10:00:00.", "expected fractional digits after `.` in time"),
+    ("2024-01-01T10:00:00.Z", "expected fractional digits after `.` in time"),
+    ("2024-01-01T10:00:00Zx", "unexpected trailing characters after Z"),
+    ("2024-01-01T10:00:00x", "invalid datetime suffix"),
+    ("2024-01-01T10:00:00+1", "invalid timezone offset in datetime"),
+    ("2024-01-01T10:00:00+0100", "invalid timezone offset in datetime"),
+    ("2024-01-01T10:00:00+ab:00", "invalid timezone offset in datetime"),
+    ("2024-01-01T10:00:00+01:0b", "invalid timezone offset in datetime"),
+    ("2024-01-01T10:00:00+24:00", "timezone offset out of range"),
+    ("2024-01-01T10:00:00-01:60", "timezone offset out of range"),
+    ("10:00:00Z", "unexpected trailing characters in local time"),
+    ("10:00:0a", "invalid HH:MM:SS time format"),
+])
+func aDateOrTimeIsComplete(_ value: String, _ why: String) {
+    #expect(parse("a = " + value) == .err(.syntax(1, 5, why)))
+}
+
+@Test(arguments: [
+    ("a = 1\na.b = 2", "a"),
+    ("a = 1\n[a.b]", "a"),
+    ("a = 1\n[[a.b]]", "a"),
+    ("a = 1\n[[a]]", "a"),
+    ("a = []\n[[a]]", "a"),
+    ("a = { b = 1 }\na.c = 2", "a"),
+    ("a = { b = 1 }\n[a.c]", "a"),
+    ("a.b = 1\na = 2", "a"),
+    ("[[a]]\n[a]", "a"),
+    ("[a]\nb.c = 1\n[a.b]", "a.b"),
+    ("[a.b]\n[a]\nb.c = 1", "a.b"),
+    ("[a.b]\n[a]\nb = 1", "a.b"),
+    ("[[a.b]]\n[a]\nb.c = 1", "a.b"),
+    ("[[a.b]]\n[a]\nb = 1", "a.b"),
+    ("a = { b.c = 1, b = 2 }", "b"),
+    ("a = { b = { c = 1 }, b.d = 2 }", "b"),
+])
+func aNameKeepsItsKind(_ text: String, _ path: String) {
+    #expect(parse(text) == .err(.conflictingTable(path)))
+}
+
+@Test
+func aTableIsDeclaredOnce() {
+    #expect(parse("[a.b]\n[a]\n[a]") == .err(.duplicateKey("a")))
+    #expect(parse("a = { b = 1, b = 2 }") == .err(.duplicateKey("b")))
+}
