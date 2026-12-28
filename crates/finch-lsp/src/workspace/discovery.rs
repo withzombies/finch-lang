@@ -134,7 +134,7 @@ fn inspect_direct_finch_dir(
         let mut file_has_main = false;
         for decl in &sf.decls {
             match &decl.kind {
-                DeclKind::Func(f) if !f.is_test && f.name.name == "main" => {
+                DeclKind::Func(f) if !f.is_test() && f.name.name == "main" => {
                     file_has_main = true;
                 }
                 DeclKind::Import(imp) => {

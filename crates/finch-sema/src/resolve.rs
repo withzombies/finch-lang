@@ -43,7 +43,7 @@ fn stdlib_exports() -> &'static StdlibExports {
                 let sf = finch_syntax::parse_with_target(FileId::DUMMY, src, target, &mut bag);
                 for decl in &sf.decls {
                     if let DeclKind::Func(f) = &decl.kind {
-                        if f.vis.is_pub() && !f.is_test {
+                        if f.vis.is_pub() && !f.is_test() {
                             index.funcs.entry(f.name.name.clone()).or_insert(mod_name);
                             index
                                 .module_funcs

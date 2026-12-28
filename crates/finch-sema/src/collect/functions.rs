@@ -53,7 +53,7 @@ pub(super) fn collect_free_func<'src>(
     if let Some(m) = ctx.modules.get_mut(&mid) {
         m.add_func(key, &f.name.name, fdef);
     }
-    if f.is_test {
+    if f.is_test() {
         collect_test_cases(ctx, mid, pkg_id, f, fdef, bodies, bag);
     }
 }
@@ -227,7 +227,6 @@ pub(super) fn collect_test_cases(
             id,
             span,
             doc: None,
-            is_test: true,
             test_attr_span: f.test_attr_span,
             test_cases: Vec::new(),
             test_options: test_options.clone(),
@@ -379,7 +378,7 @@ pub(super) fn collect_func_sig(
 
     ctx.add_func(FuncSig {
         vis,
-        is_test: f.is_test,
+        is_test: f.is_test(),
         test_options: f.test_options.clone(),
         is_static: f.is_static,
         owner_def,

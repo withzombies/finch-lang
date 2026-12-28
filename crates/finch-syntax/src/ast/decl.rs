@@ -297,7 +297,7 @@ impl Default for TestOptions {
 pub struct FuncDecl {
     pub id: NodeId,
     pub doc: Option<String>,
-    pub is_test: bool,
+    /// The `@Test` before it, with its options.
     pub test_attr_span: Option<Span>,
     pub test_cases: Vec<TestCase>,
     pub test_options: TestOptions,
@@ -313,6 +313,12 @@ pub struct FuncDecl {
     /// `None` for bodyless trait requirements; `Some` for concrete functions/defaults.
     pub body: Option<Block>,
     pub span: Span,
+}
+
+impl FuncDecl {
+    pub const fn is_test(&self) -> bool {
+        self.test_attr_span.is_some()
+    }
 }
 
 /// Explicit initializer declaration inside `impl Type`.

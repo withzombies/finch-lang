@@ -327,7 +327,6 @@ impl<'src> Parser<'src> {
         FuncDecl {
             id: self.next_id(),
             doc,
-            is_test: test_attr_span.is_some(),
             test_attr_span,
             test_cases: Vec::new(),
             test_options: TestOptions::default(),
@@ -416,7 +415,6 @@ impl<'src> Parser<'src> {
         Some(FuncDecl {
             id: self.next_id(),
             doc,
-            is_test: false,
             test_attr_span: None,
             test_cases: Vec::new(),
             test_options: TestOptions::default(),

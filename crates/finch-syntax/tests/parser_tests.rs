@@ -122,7 +122,7 @@ func doublesAnInteger() {
         Some("Returns twice the input using checked arithmetic.")
     );
     assert!(f.vis.is_pub());
-    assert!(!f.is_test);
+    assert!(!f.is_test());
     assert_eq!(f.params.len(), 3);
     assert_eq!(f.params[0].external_label(), Some("withCollection"));
     assert_eq!(f.params[0].int_name.name, "items");
@@ -135,7 +135,7 @@ func doublesAnInteger() {
     let DeclKind::Func(t) = &ast.decls[1].kind else {
         panic!("expected @Test Func");
     };
-    assert!(t.is_test);
+    assert!(t.is_test());
     let body = t.body.as_ref().unwrap();
     let StmtKind::Expr { expr, .. } = &body.stmts[0].kind else {
         panic!("expected expr stmt");

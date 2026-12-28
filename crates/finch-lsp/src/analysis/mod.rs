@@ -508,7 +508,7 @@ pub fn in_test_body(snap: &AnalysisSnapshot, file: FileId, offset: BytePos) -> b
         || snap.ast_files.get(&file).is_some_and(|ast| {
             ast.decls.iter().any(|decl| {
                 matches!(&decl.kind,
-            ast::DeclKind::Func(func) if func.is_test && func.body.as_ref()
+            ast::DeclKind::Func(func) if func.is_test() && func.body.as_ref()
                 .is_some_and(|body| span_contains_inclusive(body.span, offset)))
             })
         })

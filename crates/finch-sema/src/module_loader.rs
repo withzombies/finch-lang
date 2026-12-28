@@ -191,7 +191,7 @@ fn strip_tests_and_collect_imports(
             }
             imports.push((imported, import.span));
         }
-        include_tests || !matches!(&decl.kind, DeclKind::Func(f) if f.is_test)
+        include_tests || !matches!(&decl.kind, DeclKind::Func(f) if f.is_test())
     });
 }
 

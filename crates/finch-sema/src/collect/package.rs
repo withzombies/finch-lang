@@ -127,7 +127,7 @@ pub fn collect_package<'src>(
         };
         for file in &lm.files {
             for decl in &file.decls {
-                let is_test = matches!(&decl.kind, DeclKind::Func(f) if f.is_test);
+                let is_test = matches!(&decl.kind, DeclKind::Func(f) if f.is_test());
                 ctx.look_from(decl.span, is_test);
                 match &decl.kind {
                     DeclKind::Type(t) => {
@@ -153,7 +153,7 @@ pub fn collect_package<'src>(
         };
         for file in &lm.files {
             for decl in &file.decls {
-                let is_test = matches!(&decl.kind, DeclKind::Func(f) if f.is_test);
+                let is_test = matches!(&decl.kind, DeclKind::Func(f) if f.is_test());
                 ctx.look_from(decl.span, is_test);
                 match &decl.kind {
                     DeclKind::Func(f) => {

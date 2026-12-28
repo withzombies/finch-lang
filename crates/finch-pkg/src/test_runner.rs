@@ -108,7 +108,7 @@ fn may_declare_tests(ws: &Workspace, bin: &BinTarget) -> Result<bool, BuildError
     let source = read_source(&bin.path, "read binary source")?;
     let mut bag = DiagnosticBag::new();
     let file = parse_with_target(FileId::new(0), &source, target_env_for(ws.target), &mut bag);
-    let is_test = |kind: &DeclKind| matches!(kind, DeclKind::Func(f) if f.is_test);
+    let is_test = |kind: &DeclKind| matches!(kind, DeclKind::Func(f) if f.is_test());
     Ok(bag.has_errors() || file.decls.iter().any(|decl| is_test(&decl.kind)))
 }
 

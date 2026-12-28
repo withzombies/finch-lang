@@ -191,7 +191,7 @@ fn func_detail(f: &ast::FuncDecl) -> String {
         }
         detail.push_str(&render_type_expr(ret));
     }
-    if f.is_test {
+    if f.is_test() {
         detail = format!("@Test {detail}");
     }
     detail
