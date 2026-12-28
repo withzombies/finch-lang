@@ -1,0 +1,86 @@
+// Arguments outside the limits, and changes to a key while a callback works on it.
+
+import tasks
+import time
+
+@Test(arguments: [(-5, 3, 0, 0), (5, -3, 5, 0), (5, 9, 5, 5), (5, 5, 5, 5), (0, 0, 0, 0)])
+func aBucketHoldsFromZeroToItsCapacity(_ capacity: Int, _ initial: Int, _ most: Int, _ held: Int) {
+    let bucket = TokenBucket.create(capacity: capacity, initial: initial)
+    #expect(bucket.capacity() == most && bucket.available() == held)
+    // Less than one token is no request, and never adds any.
+    #expect(bucket.tryAcquire(0) && bucket.tryAcquire(-4) && bucket.available() == held && !bucket.tryAcquire(held + 1))
+    #expect(bucket.refill(-1) == held && bucket.refill(Int.max) == most && bucket.available() == most)
+}
+
+@Test
+func aQueueWithoutRoomTakesNothing() {
+    for capacity in [0, -1] {
+        let queue: BoundedQueue<Int> = makeBoundedQueue(capacity: capacity)
+        #expect(queue.capacity() == 0 && queue.isFull() && queue.isEmpty() && !boundedQueueTryPush(queue, 1) && boundedQueueTryPop(queue) == nil)
+    }
+}
+
+// The tasks that work on `key` or wait for it.
+func usersOf(_ map: ConcurrentMap<String, Int>, _ key: String) -> Int {
+    map.shards.total { part in part.state.withLock { s in (s, s.taken[key].map { turn in turn.users.read() } ?? 0) } }
+}
+
+/// Every change waits for the callback and then sees its value. With `crowd`, others wait too.
+@Test(arguments: [false, true])
+func aChangeWaitsForACallbackOnItsKey(_ crowd: Bool) {
+    for what in ["set", "insertIfAbsent", "remove"] {
+        for stored in [0, 1] {
+            let map: ConcurrentMap<String, Int> = ConcurrentMap.new()
+            if stored == 1 { _ = map.set("k", 5) }
+            let began = Atomic(0)
+            let mayEnd = Atomic(0)
+            withScope { scope in
+                scope.spawn {
+                    _ = map.upsert("k", default: {
+                        _ = began.add(1)
+                        while mayEnd.read() == 0 { tasks.yieldNow() }
+                        return 1
+                    }, update: { old in
+                        _ = began.add(1)
+                        while mayEnd.read() == 0 { tasks.yieldNow() }
+                        return old + 1
+                    })
+                }
+                while began.read() == 0 { tasks.yieldNow() }
+                let value = if stored == 1 { 6 } else { 1 }
+                scope.spawn {
+                    match what {
+                        case "set" => #expect(map.set("k", 9) == .some(value))
+                        case "insertIfAbsent" => #expect(!map.insertIfAbsent("k", 9))
+                        case _ => #expect(map.remove("k") == .some(value))
+                    }
+                    if crowd { _ = map.upsert("k", default: { 100 }, update: { old in old + 100 }) }
+                }
+                // A key that is there needs no change, so `insertIfAbsent` does not wait.
+                let waits = crowd || what != "insertIfAbsent" || stored == 0
+                while waits && usersOf(map, "k") < 2 { tasks.yieldNow() }
+                _ = mayEnd.add(1)
+            }
+            let left: Int? = match what {
+                case "set" => .some(9)
+                case "insertIfAbsent" => .some(if stored == 1 { 6 } else { 1 })
+                case _ => nil
+            }
+            #expect(map.get("k") == (if crowd { .some((left ?? 0) + 100) } else { left }))
+        }
+    }
+}
+
+@Test
+func anOldEntryOfACacheEndsWithItsTime() {
+    let hand = Hand()
+    let cache: Cache<String, Int, String> = Cache.new(atMost: 3, lasting: time.Duration.seconds(5), clock: { time.Duration.seconds(hand.at.read()) })
+    let load = { (value: Int) in cache.get("a") { .ok(value) } }
+    #expect(load(1) == .ok(1))
+    _ = hand.at.add(4)
+    #expect(load(2) == .ok(1))
+    _ = hand.at.add(1)
+    #expect(load(3) == .ok(3))
+    let real: Cache<String, Int, String> = Cache.new(atMost: 3, lasting: time.Duration.minutes(5))
+    #expect(real.get("a") { .ok(1) } == .ok(1) && real.get("a") { .ok(2) } == .ok(1))
+}

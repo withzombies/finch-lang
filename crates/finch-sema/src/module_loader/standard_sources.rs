@@ -65,6 +65,7 @@ standard_modules! {
         "sync/cache_table_tests",
         "sync/cache_random_tests",
         "sync/gate_tests",
+        "sync/edges_tests",
     ],
     "streams" = 3 => STD_STREAMS ["streams/streams"],
     "json" = 4 => STD_JSON ["json/json", "json/json_tests"],
@@ -104,6 +105,7 @@ standard_modules! {
         "core/from_text",
         "core/strings_tests",
         "core/from_text_tests",
+        "core/text_encoding_tests",
     ],
     "collections" = 10 => STD_COLLECTIONS [
         "core/option_result",
@@ -127,6 +129,7 @@ standard_modules! {
         "core/ordered_dict",
         "core/ordered_set",
         "core/ordered_tests",
+        "core/lists_tests",
         "core/priority_queue",
         "core/priority_queue_tests",
         "core/traits",

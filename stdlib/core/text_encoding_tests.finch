@@ -1,0 +1,85 @@
+// Bytes that break the rules of an encoding, whole and cut into pieces at every place.
+
+/// The place, the length and the text with replacements are those of Python 3.
+/// `b.decode(encoding)` and `b.decode(encoding, "replace")` give them.
+@Test(arguments: [
+    (TextEncoding.utf8, [128], TextErrorReason.badLead, 0, 1, "\u{FFFD}"), (.utf8, [97, 195], .incomplete, 1, 1, "a\u{FFFD}"), (.utf8, [97, 226, 130], .incomplete, 1, 2, "a\u{FFFD}"),
+    (.utf8, [195, 40], .badContinuation, 0, 1, "\u{FFFD}("), (.utf8, [192, 175], .overlong, 0, 1, "\u{FFFD}\u{FFFD}"), (.utf8, [224, 128, 128], .overlong, 0, 1, "\u{FFFD}\u{FFFD}\u{FFFD}"),
+    (.utf8, [237, 160, 128], .surrogate, 0, 1, "\u{FFFD}\u{FFFD}\u{FFFD}"), (.utf8, [244, 144, 128, 128], .outOfRange, 0, 1, "\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}"),
+    (.utf8, [255], .badLead, 0, 1, "\u{FFFD}"), (.utf8, [240, 159, 144], .incomplete, 0, 3, "\u{FFFD}"), (.utf8, [240, 159, 40, 128], .badContinuation, 0, 2, "\u{FFFD}(\u{FFFD}"),
+    (.utf8, [226, 130, 226, 130, 172], .badContinuation, 0, 2, "\u{FFFD}€"), (.utf8, [195, 169, 254], .badLead, 2, 1, "é\u{FFFD}"),
+    (.utf16(.little), [97], .incomplete, 0, 1, "\u{FFFD}"), (.utf16(.little), [61, 216, 97, 0], .unpairedHigh, 0, 2, "\u{FFFD}a"), (.utf16(.little), [38, 220, 97, 0], .unpairedLow, 0, 2, "\u{FFFD}a"),
+    (.utf16(.little), [61, 216, 61, 216, 38, 220], .unpairedHigh, 0, 2, "\u{FFFD}🐦"), (.utf16(.big), [216, 61, 0, 97], .unpairedHigh, 0, 2, "\u{FFFD}a"), (.utf16(.big), [220, 38], .unpairedLow, 0, 2, "\u{FFFD}"),
+    (.utf32(.little), [97, 0, 0], .incomplete, 0, 3, "\u{FFFD}"), (.utf32(.little), [0, 216, 0, 0], .surrogate, 0, 4, "\u{FFFD}"), (.utf32(.little), [0, 0, 17, 0], .outOfRange, 0, 4, "\u{FFFD}"),
+    (.utf32(.big), [0, 17, 0, 0], .outOfRange, 0, 4, "\u{FFFD}"), (.ascii, [97, 128, 98], .nonAscii, 1, 1, "a\u{FFFD}b"),
+])
+func wrongBytesHaveTheirPlace(_ encoding: TextEncoding, _ data: [UInt8], _ reason: TextErrorReason, _ start: Int, _ length: Int, _ replaced: String) {
+    let error = TextError(encoding: encoding, reason: reason, location: .bytes(start, length))
+    #expect(decode(data, as: encoding) == .err(error) && decodeLossy(data, as: encoding) == replaced)
+    for cut in 0...data.count {
+        for (mode, wanted) in [(TextDecodingMode.strict, Result<String, TextError>.err(error)), (.replace, .ok(replaced))] {
+            let decoder = TextDecoder.new(encoding, mode: mode)
+            #expect(inPieces(decoder, [data.prefix(cut), data.dropFirst(cut)]) == wanted)
+        }
+    }
+}
+
+func inPieces(_ decoder: TextDecoder, _ pieces: [[UInt8]]) -> Result<String, TextError> {
+    var all = ""
+    for piece in pieces { all = all + decoder.push(piece)? }
+    return .ok(all + decoder.finish()?)
+}
+
+@Test(arguments: [TextEncoding.utf8, .utf16(.little), .utf16(.big), .utf32(.little), .utf32(.big)])
+func aTextComesBackFromPiecesOfEverySize(_ encoding: TextEncoding) -> Result<Void, TextError> {
+    let text = "a\u{7F}\u{80}é\u{7FF}\u{800}€\u{D7FF}\u{E000}\u{FFFF}\u{10000}🐦\u{10FFFF}\0"
+    let data = encode(text, as: encoding)?
+    #expect(decode(data, as: encoding) == .ok(text))
+    for size in 1...7 {
+        var pieces: [[UInt8]] = []
+        var rest = data
+        while !rest.isEmpty {
+            pieces = pieces.appending(rest.prefix(size))
+            rest = rest.dropFirst(size)
+        }
+        #expect(inPieces(TextDecoder.new(encoding), pieces) == .ok(text))
+    }
+    return .ok(())
+}
+
+@Test
+func unitsAndBytesReportTheSameMistakes() {
+    #expect(decodeUtf16([97, 0xD83D, 97]) == .err(TextError(encoding: .utf16(.little), reason: .unpairedHigh, location: .utf16Units(1, 1))))
+    #expect(decodeUtf16([0xDC26]) == .err(TextError(encoding: .utf16(.little), reason: .unpairedLow, location: .utf16Units(0, 1))))
+    #expect(decodeUtf16([0xD83D, 0xDC26]) == .ok("🐦"))
+    #expect(decodeUtf32([97, 0xD800]) == .err(TextError(encoding: .utf32(.little), reason: .surrogate, location: .utf32Units(1, 1))))
+    #expect(decodeUtf32([0x110000]) == .err(TextError(encoding: .utf32(.little), reason: .outOfRange, location: .utf32Units(0, 1))))
+    #expect(encode("aé", as: .ascii) == .err(TextError(encoding: .ascii, reason: .nonAscii, location: .bytes(1, 2))))
+    #expect(decodeAsciiLossy([97, 128, 255, 98]) == "a??b")
+}
+
+@Test(arguments: [
+    (TextError(encoding: .ascii, reason: .nonAscii, location: .bytes(3, 1)), "invalid ASCII at byte 3: character is not ASCII"),
+    (TextError(encoding: .utf8, reason: .badLead, location: .bytes(0, 1)), "invalid UTF-8 at byte 0: unexpected first byte"),
+    (TextError(encoding: .utf8, reason: .badContinuation, location: .bytes(0, 1)), "invalid UTF-8 at byte 0: unexpected continuation byte"),
+    (TextError(encoding: .utf8, reason: .overlong, location: .bytes(0, 1)), "invalid UTF-8 at byte 0: sequence is longer than necessary"),
+    (TextError(encoding: .utf16(.big), reason: .unpairedHigh, location: .utf16Units(2, 1)), "invalid UTF-16BE at UTF-16 unit 2: high surrogate without a low surrogate"),
+    (TextError(encoding: .utf16(.little), reason: .unpairedLow, location: .utf16Units(2, 1)), "invalid UTF-16LE at UTF-16 unit 2: low surrogate without a high surrogate"),
+    (TextError(encoding: .utf32(.big), reason: .outOfRange, location: .utf32Units(2, 1)), "invalid UTF-32BE at UTF-32 unit 2: value is above U+10FFFF"),
+    (TextError(encoding: .utf32(.little), reason: .surrogate, location: .utf32Units(2, 1)), "invalid UTF-32LE at UTF-32 unit 2: encoded surrogate"),
+    (TextError(encoding: .utf8, reason: .incomplete, location: .bytes(2, 1)), "invalid UTF-8 at byte 2: incomplete final sequence"),
+    (TextError(encoding: .utf8, reason: .closed, location: .bytes(2, 0)), "UTF-8 decoder is closed"),
+])
+func aTextErrorSaysWhatIsWrongAndWhere(_ error: TextError, _ text: String) { #expect(error.description() == text) }
+
+@Test
+func aDecoderIsClosedAfterItsEnd() {
+    let decoder = TextDecoder.new(.utf8)
+    #expect(decoder.push([97, 195]) == .ok("a") && decoder.push([169]) == .ok("é") && decoder.finish() == .ok(""))
+    #expect(decoder.push([97]) == .err(TextError(encoding: .utf8, reason: .closed, location: .bytes(3, 0))))
+}
+
+@Test(arguments: [
+    (ParseIntError.empty, "expected at least one digit"), (.invalidDigit("x"), "invalid digit \"x\""), (.invalidRadix(37), "radix 37 is outside 2...36"), (.overflow, "integer is out of range"),
+])
+func aNumberErrorSaysWhatIsWrong(_ error: ParseIntError, _ text: String) { #expect(error.description() == text) }

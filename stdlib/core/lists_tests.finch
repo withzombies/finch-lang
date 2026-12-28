@@ -1,0 +1,40 @@
+// The parts of the collections that only a codec, a dictionary or an empty container uses.
+
+@Test import json
+
+@Test
+func aDequeIsWrittenAndReadAsAList() {
+    // The items go over the end of the ring.
+    var line: Deque<Int> = [1, 2, 3, 4, 5, 6, 7, 8]
+    for n in 9..<14 { line = line.removingFirst().appending(n) }
+    #expect(json.encode(line) == .ok("[6,7,8,9,10,11,12,13]"))
+    let back: Result<Deque<Int>, json.JsonError> = json.decode("[6,7,8,9,10,11,12,13]")
+    #expect(back == .ok(line))
+    let wrong: Result<Deque<Int>, json.JsonError> = json.decode("[6,\"7\"]")
+    #expect(wrong.isErr)
+}
+
+@Test
+func anOrderedSetIsAKeyThatCountsItsOrder() {
+    let set: OrderedSet<Int> = [2, 1, 2, 3]
+    let same: OrderedSet<Int> = #{2, 1, 3}
+    let other: OrderedSet<Int> = [1, 2, 3]
+    #expect([set: "a", other: "b"][same] == .some("a") && set != other && set.stream().toArray() == [2, 1, 3])
+}
+
+func lastOf<C: Indexed>(_ items: C) -> C.Item? { items.last }
+func withoutKey<D: Keyed>(_ entries: D, _ key: D.Key) -> D { entries.removing(key) }
+
+@Test
+func everyIndexedOrKeyedContainerHasTheSameEnds() {
+    let none: [Int] = []
+    #expect(lastOf([1, 2]) == .some(2) && lastOf(none) == nil && lastOf(Deque<Int>.from(items: [3, 4])) == .some(4))
+    #expect(withoutKey(["a": 1, "b": 2], "a") == ["b": 2] && withoutKey(["a": 1], "c") == ["a": 1])
+}
+
+@Test
+func aPairAndAnEitherShowTheirParts() {
+    let left: Either<Int, String> = .left(1)
+    let right: Either<Int, String> = .right("a")
+    #expect(f"{Pair(first: 1, second: "a")!r} {left!r} {right!r}" == "Pair(first: 1, second: \"a\") Either.left(1) Either.right(\"a\")")
+}

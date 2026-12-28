@@ -323,3 +323,40 @@ func mathEverySignedAndUnsignedBytePair() {
         }
     }
 }
+
+/// Go's `math.Min` and `math.Max` do the same with a NaN. The order of the arguments must not matter.
+@Test
+func theLesserAndTheGreaterOfANumberAndNaNIsNaN() {
+    let nan = 0.0 / 0.0
+    #expect(minFloat(nan, 1.0).isNaN && minFloat(1.0, nan).isNaN && maxFloat(nan, 1.0).isNaN && maxFloat(1.0, nan).isNaN)
+    #expect(minFloat(2.0, 1.0) == 1.0 && maxFloat(2.0, 1.0) == 2.0 && minFloat(-1.0 / 0.0, 1.0) == -1.0 / 0.0 && clampFloat(nan, min: 0.0, max: 1.0).isNaN)
+}
+
+/// The quotient and the remainder of both kinds of division, from Python's `divmod` and the rule
+/// that a Euclidean remainder is never negative.
+@Test(arguments: [
+    (7, 3, 2, 1, 2, 1), (-7, 3, -3, 2, -3, 2), (7, -3, -3, -2, -2, 1), (-7, -3, 2, -1, 3, 2), (6, -3, -2, 0, -2, 0), (0, -3, 0, 0, 0, 0), (1, Int.min, -1, Int.min + 1, 0, 1),
+    (Int.min, 3, -3074457345618258603, 1, -3074457345618258603, 1), (Int.min, Int.min, 1, 0, 1, 0), (Int.min + 1, Int.min, 0, Int.min + 1, 1, 1), (Int.max, Int.min, -1, -1, 0, Int.max),
+    (Int.min, Int.max, -2, Int.max - 1, -2, Int.max - 1), (Int.min, 1, Int.min, 0, Int.min, 0),
+])
+func bothKindsOfDivisionAreExactUpToTheLimits(_ a: Int, _ b: Int, _ floor: Int, _ mod: Int, _ euclid: Int, _ rest: Int) {
+    #expect(divModFloor(a, by: b) == .ok((floor, mod)) && divFloor(a, by: b) == .ok(floor) && modFloor(a, by: b) == .ok(mod))
+    #expect(divEuclid(a, by: b) == .ok(euclid) && remEuclid(a, by: b) == .ok(rest))
+}
+
+@Test
+func aDivisionWithoutAnAnswerIsAnError() {
+    #expect(divFloor(Int.min, by: -1) == .err(.overflow) && divEuclid(Int.min, by: -1) == .err(.overflow) && modFloor(Int.min, by: -1) == .ok(0) && remEuclid(Int.min, by: -1) == .ok(0))
+    #expect(divModFloor(1, by: 0) == .err(.divisionByZero) && modFloor(1, by: 0) == .err(.divisionByZero) && divEuclid(1, by: 0) == .err(.divisionByZero) && remEuclid(1, by: 0) == .err(.divisionByZero))
+}
+
+@Test(arguments: [
+    (2, 62, .ok(4611686018427387904)), (2, 63, .err(.overflow)), (-2, 63, .ok(Int.min)), (-2, 64, .err(.overflow)), (3, 39, .ok(4052555153018976267)), (3, 40, .err(.overflow)), (10, 18, .ok(1000000000000000000)),
+    (10, 19, .err(.overflow)), (0, 0, .ok(1)), (0, Int.max, .ok(0)), (-1, Int.max, .ok(-1)), (5, -1, .err(.negativeExponent(-1))), (Int.min, 1, .ok(Int.min)), (Int.min, 2, .err(.overflow)), (4294967296, 2, .err(.overflow)),
+])
+func aPowerIsExactOrAnError(_ base: Int, _ exponent: Int, _ power: Result<Int, MathError>) { #expect(checkedPow(base, exp: exponent) == power) }
+
+@Test(arguments: [
+    (MathError.divisionByZero, "division by zero"), (.negativeExponent(-2), "negative exponent -2"), (.invalidRange, "lower bound exceeds the upper bound"), (.overflow, "arithmetic overflow"),
+])
+func aMathErrorSaysWhatIsWrong(_ error: MathError, _ text: String) { #expect(error.description() == text) }

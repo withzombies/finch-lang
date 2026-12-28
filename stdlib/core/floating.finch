@@ -17,17 +17,17 @@ pub func absFloat(_ value: Float64) -> Float64 {
     Float64.fromBits(value.toBits() & 0x7FFF_FFFF_FFFF_FFFF)
 }
 
-/// Returns the lesser of two `Float64` values.
+/// Returns the lesser of two `Float64` values, or NaN if one of them is NaN.
 pub func minFloat(_ lhs: Float64, _ rhs: Float64) -> Float64 {
-    if lhs < rhs {
+    if lhs < rhs || lhs.isNaN {
         return lhs
     }
     return rhs
 }
 
-/// Returns the greater of two `Float64` values.
+/// Returns the greater of two `Float64` values, or NaN if one of them is NaN.
 pub func maxFloat(_ lhs: Float64, _ rhs: Float64) -> Float64 {
-    if lhs > rhs {
+    if lhs > rhs || lhs.isNaN {
         return lhs
     }
     return rhs
