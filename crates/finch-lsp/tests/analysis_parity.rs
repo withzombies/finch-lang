@@ -1,6 +1,6 @@
 //! Editor overlays and compiler inputs must agree on language rules.
 
-use finch_diagnostics::Diagnostic;
+use finch_diagnostics::{Diagnostic, codes};
 use finch_lsp::workspace::{PackageLoadExtras, run_full_analysis, run_full_analysis_with_extras};
 use finch_sema::{ModuleId, ModuleInput, PackageInput, SemaConfig, SupportedTarget, check_package};
 
@@ -101,20 +101,20 @@ func run(_ desk: Desk) {
             .diagnostics
             .diagnostics()
             .iter()
-            .any(|d| d.code == Some("E0432".into()))
+            .any(|d| d.code == Some(codes::E0432))
     );
 
     let mut extras = PackageLoadExtras::default();
     extras.rust_binding_errors.insert(
         "broken".into(),
-        Diagnostic::error("fixture failed").with_code("E0906"),
+        Diagnostic::error("fixture failed").with_code(codes::E0906),
     );
     let with_extras = run_full_analysis_with_extras(&input, config, &Default::default(), &extras);
     let binding_error = with_extras
         .diagnostics
         .diagnostics()
         .iter()
-        .find(|d| d.code == Some("E0906".into()))
+        .find(|d| d.code == Some(codes::E0906))
         .and_then(|d| d.primary_span())
         .and_then(|span| with_extras.source_map.snippet(span));
     assert_eq!(binding_error, Some("broken"));
@@ -146,7 +146,7 @@ fn editor_reports_two_imported_modules_of_one_name() {
     let [error] = editor.diagnostics.diagnostics() else {
         panic!("{:?}", editor.diagnostics);
     };
-    assert_eq!(error.code, Some("E0283".into()));
+    assert_eq!(error.code, Some(codes::E0283));
     let at = error
         .primary_span()
         .and_then(|span| editor.source_map.snippet(span));

@@ -208,7 +208,7 @@ fn shared_qualifier(first: (&str, Span), second: (&str, Span)) -> Diagnostic {
         "`{}` and `{}` are both imported as `{qualifier}`",
         first.0, second.0
     ))
-    .with_code("E0283")
+    .with_code(codes::E0283)
     .with_primary_label(second.1, format!("a second module named `{qualifier}`"))
     .with_secondary_label(
         first.1,

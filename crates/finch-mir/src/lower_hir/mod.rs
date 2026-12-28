@@ -165,11 +165,9 @@ impl<'pkg> LowerCtx<'pkg> {
         } else {
             span
         };
-        let mut diag = Diagnostic::error(format!("internal MIR lowering error: {msg}"))
-            .with_code(codes::E9001);
-        if !span.is_dummy() {
-            diag = diag.with_primary_label(span, msg);
-        }
+        let diag = Diagnostic::error(format!("internal MIR lowering error: {msg}"))
+            .with_code(codes::E9001)
+            .with_primary_label(span, msg);
         self.diagnostics.emit(diag);
     }
 

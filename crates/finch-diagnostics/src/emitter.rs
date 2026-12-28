@@ -457,6 +457,7 @@ pub fn render_bag_plain(source_map: &SourceMap, bag: &DiagnosticBag) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codes;
     use crate::diagnostic::Suggestion;
     use crate::span::{BytePos, FileId, Span};
 
@@ -479,7 +480,7 @@ func main() {
         let span = Span::from_offsets(file, call_start, call_end);
 
         let diag = Diagnostic::error("argument two needs `Int`, found `Void`")
-            .with_code("E0102")
+            .with_code(codes::E0102)
             .with_primary_label(span, "expected `Int`, found `Void`")
             .with_note("`print(_:)` returns `Void`")
             .with_help("print the value in a separate statement before calling `add`");
@@ -509,7 +510,7 @@ error[E0102]: argument two needs `Int`, found `Void`
         let use_x = src.find("use(x)").unwrap() as u32 + 4;
 
         let diag = Diagnostic::error("use of moved value `x` after `move`")
-            .with_code("E0401")
+            .with_code(codes::E0401)
             .with_secondary_label(
                 Span::from_offsets(file, send_x, send_x + 1),
                 "value transferred here",
@@ -615,7 +616,7 @@ error[E0102]: argument two needs `Int`, found `Void`
         let use_pos = use_src.find("y: 1").unwrap() as u32;
 
         let diag = Diagnostic::error("unknown argument label `y:` in call to `foo(x:)`")
-            .with_code("E0201")
+            .with_code(codes::E0201)
             .with_primary_label(
                 Span::from_offsets(f_use, use_pos, use_pos + 4),
                 "expected label `x:`",

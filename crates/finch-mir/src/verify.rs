@@ -41,7 +41,7 @@ mod taken;
 
 use std::fmt;
 
-use finch_diagnostics::{Diagnostic, Span};
+use finch_diagnostics::{Diagnostic, DiagnosticCode, Span};
 
 use crate::ir::{
     BlockId, ExitActionId, LocalId, MirFunction, MirModule, MirType, Place, Statement,
@@ -181,15 +181,12 @@ pub struct VerifyError {
 impl VerifyError {
     /// Converts this verification error into a [`Diagnostic`].
     pub fn to_diagnostic(&self) -> Diagnostic {
-        let mut diag = Diagnostic::error(format!(
+        Diagnostic::error(format!(
             "MIR verification failed in `{}` at {}: {}",
             self.function, self.block, self.message
         ))
-        .with_code(self.kind.code());
-        if !self.span.is_dummy() {
-            diag = diag.with_primary_label(self.span, self.message.clone());
-        }
-        diag
+        .with_code(DiagnosticCode::new(self.kind.code()))
+        .with_primary_label(self.span, self.message.clone())
     }
 }
 

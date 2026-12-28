@@ -717,10 +717,10 @@ pub(crate) fn emit_label_form_mismatch(
     bag: &mut DiagnosticBag,
 ) {
     let declared = |diag: Diagnostic| match forms.first() {
-        Some(first) if !first.span.is_dummy() => {
+        Some(first) => {
             diag.with_secondary_label(first.span, format!("declaration `{}` is here", first.key))
         }
-        _ => diag,
+        None => diag,
     };
     let actual_key = CallableKey::new(base_name, arg_labels.to_vec());
     let cand_names: Vec<String> = forms.iter().map(|f| f.key.selector_string()).collect();

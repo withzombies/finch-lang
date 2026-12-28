@@ -26,7 +26,9 @@ pub(crate) mod variable_copies;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use finch_diagnostics::{Diagnostic, DiagnosticBag, FileId, SourceMap, Span, Suggestion, TextEdit};
+use finch_diagnostics::{
+    Diagnostic, DiagnosticBag, DiagnosticCode, FileId, SourceMap, Span, Suggestion, TextEdit,
+};
 use finch_sema::visit::{self, Visitor as HirVisitor};
 use finch_sema::{
     DefId, ExitEffectSummary, FuncKind, HirBlock, HirConformance, HirExpr, HirExprKind,
@@ -142,12 +144,10 @@ impl<'a> LintContext<'a> {
             return false;
         }
         let mut diag = Diagnostic::warning(format!("{} [{}]", message.into(), code.name()))
-            .with_code(code.code())
+            .with_code(DiagnosticCode::new(code.code()))
             .with_primary_label(primary_span, label)
             .with_note(format!("help: {}", help.into()));
-        if let Some((sec_span, sec_msg)) = secondary
-            && !sec_span.is_dummy()
-        {
+        if let Some((sec_span, sec_msg)) = secondary {
             diag = diag.with_secondary_label(sec_span, sec_msg);
         }
         self.diagnostics.emit(diag);

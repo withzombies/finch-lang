@@ -53,12 +53,6 @@ impl DiagnosticCode {
     }
 }
 
-impl From<&'static str> for DiagnosticCode {
-    fn from(value: &'static str) -> Self {
-        Self(value)
-    }
-}
-
 impl fmt::Display for DiagnosticCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.0)
@@ -196,8 +190,8 @@ impl Diagnostic {
     }
 
     /// Attaches a diagnostic code.
-    pub fn with_code(mut self, code: impl Into<DiagnosticCode>) -> Self {
-        self.code = Some(code.into());
+    pub fn with_code(mut self, code: DiagnosticCode) -> Self {
+        self.code = Some(code);
         self
     }
 
@@ -286,12 +280,6 @@ impl DiagnosticBag {
         self.diagnostics.split_off(len.min(self.diagnostics.len()))
     }
 
-    /// Whether an entry after the first `len` has this code.
-    pub fn has_code_since(&self, len: usize, code: &'static str) -> bool {
-        let mut new = self.diagnostics.iter().skip(len);
-        new.any(|d| d.code == Some(DiagnosticCode(code)))
-    }
-
     /// Appends a diagnostic to the bag.
     pub fn emit(&mut self, diagnostic: Diagnostic) {
         self.diagnostics.push(diagnostic);
@@ -370,6 +358,7 @@ impl DiagnosticBag {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codes;
     use crate::span::FileId;
 
     #[test]
@@ -378,7 +367,7 @@ mod tests {
         let span = Span::from_offsets(f0, 10, 18);
 
         let diag = Diagnostic::error("type mismatch")
-            .with_code("E0102")
+            .with_code(codes::E0102)
             .with_primary_label(span, "expected `Int`, found `Void`")
             .with_note("`print(_:)` returns `Void`")
             .with_help("call `print` in its own statement");
