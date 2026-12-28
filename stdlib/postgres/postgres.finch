@@ -363,9 +363,10 @@ impl PostgresWire {
         return .ok(())
     }
 
-    func rememberStatus(_ payload: [UInt8]) {
-        guard let status = payload.first else { return }
-        _ = self.state.txStatus.add(Int(status) - self.state.txStatus.read())
+    func rememberStatus(_ payload: [UInt8]) -> Result<Void, sql.SqlError> {
+        let status = readyStatus(payload)?
+        _ = self.state.txStatus.add(status - self.state.txStatus.read())
+        return .ok(())
     }
 
     // Refuses the data of a COPY, so that the reply comes to its end and the connection goes on.

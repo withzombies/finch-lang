@@ -40,7 +40,7 @@ impl PostgresConn {
         stream.writeAll(startup.toBytes()).mapError { e in sql.sqlErrorFromIO(e) }?
 
         var paramsMap: [String: String] = [:]
-        var readyStatus = 73
+        var status = 73
         var process = 0
         var ready = false
         // Who skips this step has not shown that it knows the password.
@@ -92,9 +92,7 @@ impl PostgresConn {
             } else if tag == 90 {
                 // 'Z' ReadyForQuery
                 if !accepted { return .err(.protocolError("ReadyForQuery before AuthenticationOk")) }
-                if !payload.isEmpty {
-                    readyStatus = Int(payload[0])
-                }
+                status = readyStatus(payload)?
                 ready = true
             } else if tag == 69 {
                 // 'E' ErrorResponse
@@ -104,7 +102,7 @@ impl PostgresConn {
             }
         }
 
-        let db = PostgresConn.over(stream, PostgresState(serverParams: Mutex(paramsMap), txStatus: Atomic(readyStatus), process: process))
+        let db = PostgresConn.over(stream, PostgresState(serverParams: Mutex(paramsMap), txStatus: Atomic(status), process: process))
         db.noticeWhenWeLeave()?
         return .ok(db)
     }

@@ -164,7 +164,7 @@ impl PostgresRows {
     func note(_ tag: UInt8, _ payload: [UInt8]) -> Result<Void, sql.SqlError> {
         if tag == 90 {
             // 'Z' ReadyForQuery
-            self.wire.rememberStatus(payload)
+            self.wire.rememberStatus(payload)?
             _ = self.isComplete.add(1)
         } else if tag == 69 {
             // 'E' ErrorResponse

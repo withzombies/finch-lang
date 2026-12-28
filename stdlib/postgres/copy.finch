@@ -60,7 +60,7 @@ impl PostgresWire {
                 case 83 => { self.rememberSetting(payload)? }
                 case 90 => {
                     guard let failure = failure else { return .err(.protocolError("ReadyForQuery before the rows of a COPY")) }
-                    self.rememberStatus(payload)
+                    self.rememberStatus(payload)?
                     return .ok(.some(failure))
                 }
                 case 65 | 78 => {}

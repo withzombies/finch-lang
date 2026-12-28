@@ -155,6 +155,13 @@ func readNullTermString(_ data: [UInt8], at start: Int) -> Result<(String, Int),
     return .ok((String.fromUtf8Lossy(slice), i + 1))
 }
 
+// The state of the transaction in a ReadyForQuery: 'I', 'T' or 'E'. The pool rolls back what is
+// open and a block commits by it, so an unknown one must not count as any of them.
+func readyStatus(_ payload: [UInt8]) -> Result<Int, sql.SqlError> {
+    if payload == [73] || payload == [84] || payload == [69] { return .ok(Int(payload[0])) }
+    return .err(.protocolError("ReadyForQuery without the state of the transaction"))
+}
+
 func parseParameter(_ payload: [UInt8]) -> Result<(String, String), sql.SqlError> {
     let (name, next) = readNullTermString(payload, at: 0)?
     let (value, _) = readNullTermString(payload, at: next)?

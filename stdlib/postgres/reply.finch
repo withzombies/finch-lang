@@ -142,7 +142,7 @@ impl PostgresWire {
                 // 'Z' ReadyForQuery
                 // One that comes too early belongs to another reply, and all later ones would move.
                 if !answered && firstError.isNone { return .err(.protocolError("ReadyForQuery before the end of a statement")) }
-                self.rememberStatus(payload)
+                self.rememberStatus(payload)?
                 done = true
             } else {
                 return .err(pgUnexpected(tag))

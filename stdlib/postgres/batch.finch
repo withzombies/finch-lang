@@ -118,7 +118,7 @@ impl PostgresWire {
                     case 90 => {
                         // 'Z' ReadyForQuery
                         if !answered && failure.isNone { return .err(.protocolError("ReadyForQuery before the end of a statement")) }
-                        self.rememberStatus(payload)
+                        self.rememberStatus(payload)?
                         if listens && failure.isNone { failure = .some(pgNoListen) }
                         return .ok(if let error = failure { .refused(error) } else { .answer((total, hasRows)) })
                     }

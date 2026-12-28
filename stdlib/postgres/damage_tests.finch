@@ -162,6 +162,42 @@ func pgLateMessagesNeverAnswerTheNextStatement() {
     #expect(isClosed)
 }
 
+/// The state decides what a pool rolls back and what a block commits. So a server must name one.
+@Test
+func pgReadyForQueryHasAState() {
+    let error = sql.SqlError.protocolError("ReadyForQuery without the state of the transaction")
+    let wrong: [[UInt8]] = [[], [0], [88], [105], [73, 73]]
+    for payload in wrong {
+        let ready = writeFramed(90, payload)
+        let reply = pgRecorded { s in
+            pgHead(s, begins: false)
+            pgSendCmdComplete(s, "SELECT 0")
+            _ = s.writeAll(ready)
+        }
+        let (query, queryClosed) = pgHangsUpAfter(reply) { db in db.query("SELECT n", params: []).map { _ in () } }
+        let (rows, rowsClosed) = pgHangsUpAfter(reply) { db in db.withRows("SELECT n", params: [], pgNumbers).map { _ in () } }
+        let (each, eachClosed) = pgHangsUpAfter(reply) { db in db.executeEach("SELECT n", batch: [[]]).map { _ in () } }
+        #expect(query == .err(error) && rows == .err(error) && each == .err(sql.mayBeStored(after: error)))
+        #expect(queryClosed && rowsClosed && eachClosed)
+        let refused = pgRecorded { s in pgSendError(s, code: "42P01", msg: "no such table") }.appending(contentsOf: ready)
+        #expect(CopyServer(head: refused, tail: []).run { db in copied(db, 0..<3, numbered) } == (.err(error), true))
+        #expect(pgLoginWith { s in
+            pgSendAuthInt(s, 0, extra: [])
+            _ = s.writeAll(ready)
+        } == .err(error))
+    }
+    for (status, text) in [(73, "I"), (84, "T"), (69, "E")] {
+        let reply = pgRecorded { s in
+            pgSendCmdComplete(s, "BEGIN")
+            pgSendReady(s, status: UInt8(status))
+        }
+        #expect(pgHangsUpAfter(reply, simple: true) { db in
+            _ = db.simpleQuery("BEGIN")
+            return db.transactionStatus()
+        }.0 == text)
+    }
+}
+
 // Reads what refuses a COPY, and answers as the server does.
 func pgEndCopy(_ s: connections.WireStream, extended: Bool) -> Bool {
     guard case let .ok((tag, _)) = readBackendMessage(s) else { return false }
