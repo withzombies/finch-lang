@@ -630,6 +630,10 @@ while nobody checks its result.
 - For code that is not worth a test, write `// finch-coverage: allow(untested)` with a reason
   above the line.
 
+`finch fuzz NAME --for 10m` searches for values with which a test with a `testing.Draw` fails.
+It saves the smallest in `tests/failures/`, and `finch test` runs that file from then on: repair
+the code and commit both. A file that no longer fits its test is skipped.
+
 `finch mutate` changes the package in small ways and runs the tests that come to each
 changed place. `finch mutate src/ports` changes one folder or file.
 

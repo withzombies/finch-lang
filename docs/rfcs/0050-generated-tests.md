@@ -259,11 +259,13 @@ int 0...1: 1
 int 0...4: 2
 ```
 
-One text file for each, in `tests/failures/SUITE/TEST-N.txt`. If the test draws something else now, the file no longer fits. Then the runner reports this case as **skipped**, with the line where it stopped fitting, and `--deny-skips` refuses it. It never runs other values under the old name. For a case that has to stay for years, write an ordinary test with the small values.
+One text file for each, in `tests/failures/SUITE/TEST-N.txt`. `SUITE` is `lib`, `bin-NAME` or `test-NAME`. If the test draws something else now, the file no longer fits. Then the runner reports this case as **skipped**, with the line where it stopped fitting, and `--deny-skips` refuses it. It never runs other values under the old name. For a case that has to stay for years, write an ordinary test with the small values.
 
 ### Fuzzing
 
-**Counters.** `finch fuzz` builds a program of its own, with one byte for each MIR block of the package and of the library modules in Finch. Code generation adds one to it with a few instructions. MIR and not Cranelift decides what a block is, so both processors agree. MIR passes do not see the counters, so they change nothing else. An ordinary build has none of this.
+**Counters.** `finch fuzz` builds a program of its own, with one byte for each place of the package, of its tests and of the library modules in Finch. A place is what `finch test --coverage` marks: a function, each way of a decision, the right side of `&&`. Code generation adds one to its byte with a load, two additions, a shift and a store, without a call or a branch. An ordinary build has none of this.
+
+*Changed when it was built.* This section asked for a byte for each MIR block. The marks of coverage do the same with one mechanism in place of two. They come from the source, so both processors and both profiles have the same places, and the passes cannot join or double them. What they do not see: code that the compiler writes, such as a derived `==`, and which instance of a generic function ran. In the comparison below they were enough. The code of tests counts here, and not in coverage: the way through a test says something about its values. With it a planted fault in a test needed 5,000 to 23,000 tries, and 50,000 to 1,100,000 without. The module `testing` does not count, since it makes the values.
 
 **The loop.** Take an old list that reached something new, change it (a choice, an item twice, an item less, the rest of another list), run it, keep it if a counter reaches a new block or a new class of count (1, 2, 3, 4 to 7, and so on, as AFL does). The runner gives each process a part of the lists and collects what is new. Each process runs its tasks on one OS thread, because many threads would lose counts.
 
@@ -271,7 +273,7 @@ One text file for each, in `tests/failures/SUITE/TEST-N.txt`. If the test draws 
 
 **Limits.** One second for a try and 512 MiB for a process, `--limit` and `--memory` change them. Both count as a failure. Lists that were worth keeping stay in `target/fuzz/`, at most 64 MiB for a test, and the shortest list for each block wins. That folder is a cache and is not committed.
 
-**An engine of our own.** It would be about 1,500 lines of Rust in the runner, which is a guess. Half of it, making failures smaller and starting processes, is needed for property tests anyway. See [the alternatives](#rationale-and-alternatives).
+**An engine of our own.** It would be about 1,500 lines of Rust in the runner, which was a guess. Half of it, making failures smaller and starting processes, is needed for property tests anyway. See [the alternatives](#rationale-and-alternatives).
 
 ### Mutation tests
 
@@ -469,7 +471,7 @@ cache.clear()            // becomes: if keeps(18) { cache.clear() }
 | Command | New options |
 | --- | --- |
 | `finch test` | `--seed`, `--tries` |
-| `finch fuzz [name]` | `--for`, `--seed`, `--limit`, `--memory` |
+| `finch fuzz [name]` | `--for`, `--tries`, `--seed`, `--limit`, `--memory`, `--path` |
 | `finch mutate [path]` | `--changed <branch>`, `--deny-missed`, `--only`, `--also`, `--all`, `--list` |
 
 All take `-p`, `--workspace`, `--lib`, `--test` and `--jobs` as `finch test` does. `finchc test` runs property tests in a single file, and has no `fuzz` and no `mutate`.

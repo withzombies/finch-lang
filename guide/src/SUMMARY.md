@@ -38,6 +38,7 @@
 - [Testing, Formatting, and Editor Setup](testing-formatting-and-editors.md)
 - [Finding Untested Code](coverage.md)
 - [Finding Missing Tests](mutation-tests.md)
+- [Searching for Failures](fuzzing.md)
 
 # Part VI: Rust Interop
 
