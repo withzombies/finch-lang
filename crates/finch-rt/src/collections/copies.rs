@@ -28,5 +28,10 @@ pub(super) fn record(items: usize) {
 #[builtin("testing", Pure)]
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_copied_items() -> i64 {
+    // A place with changes can hold its collection for longer than the source
+    // says, so what such a program copies tells nothing about the source.
+    if crate::test_changes::is_changed_program() {
+        return 0;
+    }
     read_current_task(|task| task.copied_items.load(Relaxed)).unwrap_or(0)
 }

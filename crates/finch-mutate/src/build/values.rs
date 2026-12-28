@@ -19,7 +19,7 @@ impl Answers {
     }
 }
 
-/// A condition, a comparison for equality, `!a`, or a written `true`.
+/// A condition, a comparison for equality, or `!a`.
 pub(crate) fn answers(
     mut build: Build<'_>,
     expr: HirExpr,

@@ -1050,6 +1050,33 @@ impl HirFunction {
     }
 }
 
+impl HirExpr {
+    /// The values that a program with changes of itself can give in place of a
+    /// literal. Nothing but the question which one it is comes before them.
+    pub fn changed_literal(&self) -> Option<[&Self; 2]> {
+        let HirExprKind::If {
+            conditions,
+            then_branch,
+            else_branch: Some(rest),
+        } = &self.kind
+        else {
+            return None;
+        };
+        let asks = matches!(
+            conditions.as_slice(),
+            [HirCondition::Expr(Self {
+                kind: HirExprKind::Change { .. },
+                ..
+            })]
+        );
+        let rest = match &rest.kind {
+            HirExprKind::Block(block) => block.value_after_notes()?,
+            _ => rest,
+        };
+        asks.then_some([then_branch.value_after_notes()?, rest])
+    }
+}
+
 /// Typed block `{ stmts... }`.
 #[derive(Debug, Clone)]
 pub struct HirBlock {
@@ -1061,6 +1088,20 @@ pub struct HirBlock {
 }
 
 impl HirBlock {
+    fn value_after_notes(&self) -> Option<&HirExpr> {
+        let is_note = |stmt: &HirStmt| {
+            matches!(
+                stmt.kind,
+                HirStmtKind::Expr(HirExpr {
+                    kind: HirExprKind::Change { .. },
+                    ..
+                })
+            )
+        };
+        let value = self.tail_expr.as_deref()?;
+        self.stmts.iter().all(is_note).then_some(value)
+    }
+
     /// Whether the block starts a child with `par let`. It waits for its
     /// children after its value is known.
     pub fn has_par_let(&self) -> bool {

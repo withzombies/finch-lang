@@ -191,6 +191,10 @@ impl FnLowerer<'_, '_> {
             },
             HirExprKind::TupleIndex { receiver, .. } => self.is_settled(receiver),
             HirExprKind::Tuple(parts) => parts.iter().all(|part| self.is_settled(part)),
+            HirExprKind::If { .. } => {
+                let values = expr.changed_literal();
+                values.is_some_and(|values| values.into_iter().all(|value| self.is_settled(value)))
+            }
             _ => false,
         }
     }

@@ -262,6 +262,36 @@ pub func both(_ log: Log) -> Bool { say(log, \"a\", false) && say(log, \"b\", tr
     );
 }
 
+/// A place with changes can hold its collection longer than the source says. What
+/// that copies is no news about the source, so the check does not count it.
+#[test]
+fn a_test_for_work_in_place_passes_without_a_change() {
+    let source = "import sync
+import testing
+
+pub struct Page {
+    let rows: [Int]
+    let isFull: Bool
+}
+
+impl Page {
+    pub func adding(_ n: Int) -> Page {
+        self.copy(rows: self.rows.appending(n + 1), isFull: n > 7)
+    }
+}
+
+@Test func addsInPlace() {
+    let page: sync.Mutex<Page> = sync.Mutex(Page(rows: [], isFull: false))
+    testing.expectInPlace {
+        for n in 0..<300 { _ = page.withLock { old in (old.adding(n), n) } }
+    }
+}
+";
+    let app = package(&[("src/lib.finch", source)]);
+    let ran = mutate(app.path(), &["--only", "border"]);
+    assert_eq!(ran.code, Some(0), "{}{}", ran.out, ran.err);
+}
+
 /// A program with changes is another one. The usual one stays as it was.
 #[test]
 fn the_usual_tests_do_not_know_of_changes() {

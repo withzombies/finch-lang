@@ -56,6 +56,12 @@ fn run() -> &'static Run {
     })
 }
 
+/// Whether the program holds changes of itself, in use or not.
+pub(crate) fn is_changed_program() -> bool {
+    let run = run();
+    run.most.is_some() || !run.noted.is_empty()
+}
+
 /// Whether this process uses the change `number`. A test that came to ask has
 /// reached its place.
 #[unsafe(no_mangle)]

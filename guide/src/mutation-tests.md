@@ -29,6 +29,10 @@ folder and its dependencies stay as they are. Nothing is written to your
 source files. All changes are in one test program, and each run uses one of
 them, so your package is compiled once.
 
+This program does the same as yours while no change is in use, and can copy a
+collection where yours works in place. So `testing.expectInPlace` always passes
+in it.
+
 ## Read the report
 
 Each entry has a reason:

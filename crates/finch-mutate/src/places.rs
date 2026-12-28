@@ -234,6 +234,9 @@ impl Found {
         let mut literals = Vec::new();
         for (number, form) in self.forms {
             match (self.what, form) {
+                (What::Truth(_), Form::Truth(value)) => {
+                    literals.push((number, HirExprKind::BoolLit(value)));
+                }
                 (_, Form::Truth(value)) => answers.fixed.push((number, value)),
                 (_, Form::Reversed)
                 | (What::Binary(Operator::Eq | Operator::Ne), Form::Operator(_))
