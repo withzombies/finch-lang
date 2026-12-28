@@ -120,11 +120,27 @@ func aLinkToADirectoryIsRemovedWithoutItsTarget() {
         let root = folder
         plant(OsFs(), root)?
         #expect(symlink(target: "n", link: f"{root}/link").isOk)
+        #expect((OsFs().readDir(root)?).filter { entry in entry.isSymlink() }.map { entry in entry.name } == ["link"])
         #expect(OsFs().removeDirAll(f"{root}/link").isOk)
         #expect(treeOf(OsFs(), root) == ["d/", "f=file", "n/", "n/deep/", "n/deep/y=yyy", "n/x=xx"])
         return .ok(())
     }
     #expect(done.isOk)
+}
+
+func leftovers<F: FileSystem>(_ files: F, _ root: String) -> Result<[String], FsError> {
+    files.createDir(root)?
+    plant(files, root)?
+    files.removeDirAll(f"{root}/n")?
+    files.createDir(f"{root}/n")?
+    return .ok(treeOf(files, root))
+}
+
+/// A directory that was removed takes everything in it along.
+@Test
+func aNewDirectoryWithTheNameOfARemovedOneIsEmpty() {
+    let whole = ["d/", "f=file", "n/"]
+    #expect(leftovers(MemFs.empty(), "/r") == .ok(whole) && onDisk { folder in leftovers(OsFs(), f"{folder}/r") } == .ok(whole))
 }
 
 func doBelow(_ root: Root, _ what: String, _ name: String) -> String {
