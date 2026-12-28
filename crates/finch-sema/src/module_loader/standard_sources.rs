@@ -157,6 +157,7 @@ standard_modules! {
         "asn1/codec",
         "asn1/asn1_tests",
         "asn1/nesting_tests",
+        "asn1/refused_tests",
     ],
     "encoding" = 14 => STD_ENCODING [
         "encoding/encoding",

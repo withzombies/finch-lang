@@ -55,8 +55,8 @@ func encodeLeaf(_ value: Asn1Value) -> Result<[UInt8], Asn1Error> {
         case let .utf8String(s) => wrapTlv(Asn1Tag.utf8String, s.utf8.toArray())
         case let .printableString(s) => encodePrintableDer(s)
         case let .ia5String(s) => encodeIa5Der(s)
-        case let .utcTime(s) => wrapTlv(Asn1Tag.utcTime, s.utf8.toArray())
-        case let .generalizedTime(s) => wrapTlv(Asn1Tag.generalizedTime, s.utf8.toArray())
+        case let .utcTime(s) => encodeIa5Der(s, as: Asn1Tag.utcTime)
+        case let .generalizedTime(s) => encodeIa5Der(s, as: Asn1Tag.generalizedTime)
         case let .rawTlv(tag, body) => wrapTlv(tag, body)
         case _ => .err(.codec(.invalidValue("expected an ASN.1 leaf")))
     }
@@ -278,12 +278,12 @@ func encodePrintableDer(_ text: String) -> Result<[UInt8], Asn1Error> {
     return wrapTlv(Asn1Tag.printableString, bytes)
 }
 
-func encodeIa5Der(_ text: String) -> Result<[UInt8], Asn1Error> {
+func encodeIa5Der(_ text: String, as tag: Asn1Tag = Asn1Tag.ia5String) -> Result<[UInt8], Asn1Error> {
     let bytes = text.utf8.toArray()
     for b in bytes {
         if Int(b) >= 128 {
             return .err(.invalidUtf8)
         }
     }
-    return wrapTlv(Asn1Tag.ia5String, bytes)
+    return wrapTlv(tag, bytes)
 }

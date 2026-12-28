@@ -1,0 +1,160 @@
+// Bytes that are not DER, with the exact error. The rules are those of ITU-T X.690, and many
+// cases come from https://github.com/golang/go/blob/go1.22.0/src/encoding/asn1/asn1_test.go and
+// https://github.com/pyca/pyasn1/blob/v0.6.0/tests/codec/ber/test_decoder.py
+
+import encoding
+
+func wireOf(_ hex: String) -> [UInt8] { encoding.decodeHex(hex.replacing(" ", with: "")).unwrapOr([]) }
+
+// The kind of an error, or the value.
+func shown(_ result: Result<Asn1Value, Asn1Error>) -> String {
+    match result {
+        case let .ok(value) => f"{value!r}".replacing("Asn1Value.", with: "")
+        case let .err(.truncated(at)) => f"cut {at}"
+        case .err(.indefiniteLengthForbiddenInDer) => "indefinite"
+        case .err(.nonMinimalLength) => "long length"
+        case .err(.nonMinimalInteger) => "long integer"
+        case .err(.invalidOid(_)) => "oid"
+        case .err(.invalidUtf8) => "text"
+        case let .err(.invalidBitStringUnusedBits(n)) => f"bits {n}"
+        case let .err(.trailingBytes(n)) => f"rest {n}"
+        case let .err(.unexpectedTag(a, b)) => f"tag {a} {b}"
+        case let .err(.codec(.invalidValue(why))) => why
+        case let .err(.codec(why)) => f"{why!r}"
+    }
+}
+
+/// `(bytes, as DER, as BER)`. An empty text means the same as DER.
+// https://www.itu.int/rec/T-REC-X.690
+@Test(arguments: [
+    ("0101ff", "boolean(true)", ""), ("0100", "BOOLEAN length must be 1", ""), ("01020000", "BOOLEAN length must be 1", ""), ("010101", "DER BOOLEAN must be 0x00 or 0xFF", "boolean(true)"),
+    ("0200", "long integer", ""), ("020100", "integer(0x00)", ""), ("0202007f", "long integer", "integer(0x007F)"), ("02020080", "integer(0x0080)", ""), ("0202ff80", "long integer", "integer(0xFF80)"), ("0202ff7f", "integer(0xFF7F)", ""),
+    ("0300", "cut 2", ""), ("030100", "bitString(unused:0, 0x)", ""), ("030101", "bits 1", ""), ("03020080", "bitString(unused:0, 0x80)", ""), ("03020780", "bitString(unused:7, 0x80)", ""), ("03020740", "bits 7", "bitString(unused:7, 0x40)"),
+    ("03020880", "bits 8", ""), ("0302ff80", "bits 255", ""),
+    ("0500", "nullValue", ""), ("050100", "NULL must have zero length", ""), ("0402cafe", "octetString(0xCAFE)", ""), ("0c02c3a9", "utf8String(\"é\")", ""), ("0c01c3", "text", ""), ("0c02c080", "text", ""),
+    ("13024120", "printableString(\"A \")", ""), ("13012a", "invalid character in PrintableString", ""), ("130140", "invalid character in PrintableString", ""), ("130180", "text", ""),
+    ("160140", "ia5String(\"@\")", ""), ("160180", "text", ""), ("170180", "text", ""), ("180180", "text", ""), ("170130", "utcTime(0)", ""), ("180130", "generalizedTime(0)", ""),
+    // Object identifiers.
+    ("0600", "oid", ""), ("060100", "oid(0.0)", ""), ("060127", "oid(0.39)", ""), ("060128", "oid(1.0)", ""), ("06014f", "oid(1.39)", ""), ("060150", "oid(2.0)", ""), ("06028837", "oid(2.999)", ""), ("0601aa", "oid", ""),
+    ("06028001", "oid", "oid(0.1)"), ("06032a8001", "oid", "oid(1.2.1)"), ("06032a8648", "oid(1.2.840)", ""), ("06032a86c8", "oid", ""), ("060a2affffffffffffffff7f", "oid(1.2.9223372036854775807)", ""), ("060b2a81ffffffffffffffff7f", "oid", ""),
+    // Lengths. Go and OpenSSL refuse the same ones.
+    ("", "cut 0", ""), ("04", "cut 1", ""), ("0401", "cut 2", ""), ("0402aa", "cut 2", ""), ("0481", "cut 2", ""), ("04820001", "long length", "cut 4"), ("048101aa", "long length", "octetString(0xAA)"), ("04817faa", "long length", "cut 3"),
+    ("048180", "cut 3", ""), ("04820080", "long length", "cut 4"), ("0480", "indefinite", ""), ("04ff", "reserved ASN.1 length byte 0xFF", ""), ("04880000000000000001", "ASN.1 length exceeds supported size", ""), ("0487ffffffffffffff", "cut 9", ""),
+    ("30800201010000", "indefinite", "sequence([integer(0x01)])"), ("3080020101", "indefinite", "cut 5"), ("308002010100", "indefinite", "cut 5"), ("30030201", "cut 2", ""), ("300202010a", "cut 4", ""),
+    ("30803080000002010000 00", "indefinite", "sequence([sequence([]), integer(0x00)])"), ("30073080020101000004", "indefinite", "rest 1"),
+    ("050000", "rest 1", ""), ("30000500", "rest 2", ""),
+    // Tags.
+    ("1f", "cut 1", ""), ("1f00", "long length", "cut 2"), ("1f1e00", "long length", "rawTlv(Asn1Tag(tagClass: TagClass.universal, constructed: false, number: 30), 0x)"), ("1f1f00", "rawTlv(Asn1Tag(tagClass: TagClass.universal, constructed: false, number: 31), 0x)", ""),
+    ("df8001", "long length", "cut 3"), ("df8180", "cut 3", ""), ("df810000", "rawTlv(Asn1Tag(tagClass: TagClass.privateClass, constructed: false, number: 128), 0x)", ""), ("5fffffffffffffffff7f00", "rawTlv(Asn1Tag(tagClass: TagClass.application, constructed: false, number: 9223372036854775807), 0x)", ""),
+    ("5f81ffffffffffffffff7f00", "high-tag number overflow", ""), ("8000", "rawTlv(Asn1Tag(tagClass: TagClass.contextSpecific, constructed: false, number: 0), 0x)", ""), ("a1030101ff", "explicitContext[1]([boolean(true)])", ""), ("a10101", "cut 3", ""),
+])
+func bytesAreAValueOrAnError(_ hex: String, _ der: String, _ ber: String) {
+    #expect(shown(parseDer(wireOf(hex))) == der)
+    #expect(shown(parseBer(wireOf(hex))) == if ber.isEmpty { der } else { ber })
+}
+
+// A certificate request in small: every kind of value, one inside another.
+func everyKind() -> Asn1Value {
+    .sequence([
+        Asn1Value.explicit(0, .integer([2])), .set([.sequence([.oid(ObjectIdentifier.commonName()), .printableString("a")]), .boolean(false)]),
+        .sequence([.utcTime("260102030405Z"), .generalizedTime("20260102030405Z")]), .bitString(4, [0xf0]), .octetString([]), .nullValue, .utf8String("é"), .ia5String("a@b"),
+        .rawTlv(Asn1Tag.context(3, constructed: false), [1, 2]), .rawTlv(Asn1Tag(tagClass: .application, constructed: true, number: 200), [0]),
+    ])
+}
+
+/// No part of a value is a value, and what is read is written with the same bytes.
+@Test
+func aCutValueIsRefused() {
+    let der = #require(encodeDer(everyKind()))
+    for cut in 0..<der.count { #expect(parseDer(der.prefix(cut)).isErr && parseBer(der.prefix(cut)).isErr) }
+    let read = #require(parseDer(der))
+    #expect(encodeDer(read) == .ok(der) && parseBer(der) == .ok(read))
+    // DER puts the members of a set in order, so the value that comes back has them in order.
+    #expect(encoding.encodeHex(der.slice(2..<22)) == "a003020102310d01010030080603550403130161")
+}
+
+/// Two values are equal if all of their parts are.
+@Test
+func valuesDifferInOnePart() {
+    let values: [Asn1Value] = [
+        .boolean(true), .boolean(false), .integer([1]), .integer([2]), .bitString(0, [8]), .bitString(1, [8]), .bitString(0, [9]), .octetString([1]), .octetString([]), .nullValue, .oid(ObjectIdentifier.ed25519()), .oid(ObjectIdentifier.rsaEncryption()),
+        .utf8String("a"), .utf8String("b"), .printableString("a"), .printableString("b"), .ia5String("a"), .ia5String("b"), .utcTime("a"), .utcTime("b"), .generalizedTime("a"), .generalizedTime("b"),
+        .sequence([]), .sequence([.nullValue]), .sequence([.nullValue, .nullValue]), .set([]), .set([.nullValue]), .explicitContext(0, []), .explicitContext(0, [.nullValue]), .explicitContext(1, [.nullValue]),
+        .sequence([.sequence([]), .nullValue]), .sequence([.sequence([.nullValue])]), .rawTlv(Asn1Tag.context(0), [1]), .rawTlv(Asn1Tag.context(0), [2]), .rawTlv(Asn1Tag.context(1), [1]), .rawTlv(Asn1Tag.context(0, constructed: false), [1]),
+    ]
+    for i in 0..<values.count { for j in 0..<values.count { #expect((values[i] == values[j]) == (i == j)) } }
+    #expect(values.map { value in value.toInt().err() }.prefix(3) == [.some(.unexpectedTag(2, 1)), .some(.unexpectedTag(2, 1)), nil])
+    let tags = [Asn1Value.bitString(0, []), .octetString([]), .nullValue, .oid(ObjectIdentifier.ed25519()), .utf8String(""), .sequence([]), .set([]), .printableString(""), .ia5String(""), .utcTime(""), .generalizedTime(""), .explicitContext(77, []), .rawTlv(Asn1Tag.context(78), [])]
+    #expect(tags.map { value in value.toInt() } == [3, 4, 5, 6, 12, 16, 17, 19, 22, 23, 24, 77, 78].map { found in Result<Int, Asn1Error>.err(.unexpectedTag(2, found)) })
+    #expect(Asn1Value.integer([]).toInt() == .err(.nonMinimalInteger) && Asn1Value.integer([0, 1, 2, 3, 4, 5, 6, 7, 8]).toInt().isErr)
+    #expect(Asn1Value.explicit(3, .nullValue).unwrapExplicit().map { pair in pair.0 } == .some(3))
+    #expect(Asn1Value.explicitContext(3, []).unwrapExplicit().isNone && Asn1Value.explicitContext(3, [.nullValue, .nullValue]).unwrapExplicit().isNone && Asn1Value.nullValue.unwrapExplicit().isNone)
+}
+
+/// What cannot be read again is not written.
+@Test
+func aWrongValueIsNotWritten() {
+    let wrong: [(Asn1Value, String)] = [
+        (.integer([]), "long integer"), (.integer([0, 1]), "long integer"), (.integer([255, 128]), "long integer"), (.bitString(8, [0]), "bits 8"), (.bitString(-1, [0]), "bits -1"), (.bitString(1, []), "bits 1"), (.bitString(1, [1]), "bits 1"),
+        (.printableString("a*"), "non-PrintableString character"), (.printableString("é"), "non-PrintableString character"), (.ia5String("é"), "text"), (.utcTime("é"), "text"), (.generalizedTime("é"), "text"),
+        (.explicitContext(-1, []), "negative ASN.1 tag number"), (.rawTlv(Asn1Tag.context(-5), []), "negative ASN.1 tag number"), (.sequence([.set([.integer([])])]), "long integer"),
+        (.oid(ObjectIdentifier(arcs: [])), "oid"), (.oid(ObjectIdentifier(arcs: [1])), "oid"), (.oid(ObjectIdentifier(arcs: [3, 1])), "oid"), (.oid(ObjectIdentifier(arcs: [-1, 1])), "oid"), (.oid(ObjectIdentifier(arcs: [1, 40])), "oid"),
+        (.oid(ObjectIdentifier(arcs: [2, -1])), "oid"), (.oid(ObjectIdentifier(arcs: [2, 1, -1])), "oid"), (.oid(ObjectIdentifier(arcs: [2, Int.max])), "oid"),
+    ]
+    for (value, want) in wrong { #expect(shown(encodeDer(value).map { _ in .nullValue }) == want) }
+    #expect(encodeDer(.oid(ObjectIdentifier(arcs: [2, 40, 0, 128]))) == .ok(wireOf("0604780081 00".replacing(" ", with: ""))))
+}
+
+@Test(arguments: ["", "1", ".", "1.", ".1", "1..2", "1.2.", "3.0", "0.40", "1.40", "01.2", "1.02", "1.2.00", "-1.2", "1.-2", "1.+2", "1. 2", "1.a", "1.2.9223372036854775808", "1.99999999999999999999"])
+func anIdentifierHasNumbersAndPoints(_ text: String) {
+    guard case .err(.invalidOid(_)) = ObjectIdentifier.parse(text) else {
+        #expect(text == "refused")
+        return
+    }
+}
+
+@Test
+func identifiersReachTheirLimits() {
+    for (text, hex) in [("0.0", "00"), ("0.39", "27"), ("1.39", "4f"), ("2.40", "78"), ("2.47", "7f"), ("2.48", "8100"), ("1.2.127.128.16383.16384", "2a7f8100ff7f818000"), ("2.9223372036854775727", "ffffffffffffffff7f")] {
+        let oid = #require(ObjectIdentifier.parse(text))
+        #expect(oid.encodeBody() == .ok(wireOf(hex)) && ObjectIdentifier.decodeBody(wireOf(hex)) == .ok(oid) && f"{oid}" == text)
+    }
+}
+
+struct Note: Encode, Decode, Equatable, Debug {
+    let id: Int
+    let text: String? = nil
+    let isRead: Bool = false
+}
+
+/// A record is a sequence of pairs, and each pair is a name and a value.
+@Test
+func aRecordHasPairs() {
+    let read: ([Asn1Value]) -> Result<Note, CodecError> = { pairs in encodeDer(.sequence(pairs)).mapError(mapAsn1Error).andThen { der in decodeRecordDer(der) } }
+    let field = { (name: String, value: Asn1Value) in Asn1Value.sequence([.utf8String(name), value]) }
+    let id = field("id", .integer([5]))
+    #expect(read([id]) == .ok(Note(id: 5)) && read([field("isRead", .boolean(true)), field("text", .nullValue), id]) == .ok(Note(id: 5, isRead: true)))
+    #expect(read([id, .nullValue]) == .err(.invalidValue("Note")) && read([id, .sequence([.utf8String("text")])]) == .err(.invalidValue("Note")))
+    #expect(read([.sequence([.printableString("id"), .integer([5])])]) == .err(.invalidValue("Note")) && read([id, id]) == .err(.duplicateKey("id")))
+    #expect(read([field("id", .utf8String("5"))]) == .err(.invalidValue("Int")) && read([field("id", .integer([0, 128, 0, 0, 0, 0, 0, 0, 0]))]) == .err(.invalidValue("Int")))
+    #expect(read([id, field("isRead", .integer([1]))]) == .err(.invalidValue("Bool")) && read([id, field("more", .nullValue)]) == .err(.unknownKey("more")) && read([]) == .err(.missingKey("id")))
+    let other: Result<Note, CodecError> = decodeRecordDer(wireOf("3000 00".replacing(" ", with: "")))
+    #expect(other == .err(.asn1("unexpected bytes after the DER value: 1")))
+    let set: Result<Note, CodecError> = decodeRecordDer(wireOf("3100"))
+    #expect(set == .err(.invalidValue("Note")))
+    let bad: Result<Note, CodecError> = decodeRecordDer(wireOf("010101"))
+    #expect(bad == .err(.invalidValue("DER BOOLEAN must be 0x00 or 0xFF")))
+}
+
+@Test
+func eachErrorOfAsn1HasItsText() {
+    let errors: [(Asn1Error, String)] = [
+        (.truncated(3), "truncated DER at byte 3"), (.indefiniteLengthForbiddenInDer, "DER forbids an indefinite length"), (.nonMinimalLength, "DER length is not in its shortest form"), (.nonMinimalInteger, "DER integer is not in its shortest form"),
+        (.invalidOid("x"), "invalid object identifier: x"), (.invalidUtf8, "ASN.1 text is not valid UTF-8"), (.invalidBitStringUnusedBits(9), "invalid unused bits in a DER bit string: 9"), (.trailingBytes(2), "unexpected bytes after the DER value: 2"),
+        (.unexpectedTag(2, 5), "expected ASN.1 tag 2, found 5"), (.codec(.failed("x")), "encoding failed: x"), (.codec(.ambiguousNull), "nested optional has no unambiguous encoded form"), (.codec(.unsupportedName("a\nb")), "unsupported name \"a\\nb\""),
+        (.codec(.missingKey("a")), "missing key \"a\""), (.codec(.unknownKey("a")), "unknown key \"a\""), (.codec(.duplicateKey("a")), "duplicate key \"a\""), (.codec(.invalidValue("x")), "invalid value: x"), (.codec(.asn1("x")), "x"),
+    ]
+    for (error, text) in errors { #expect(error.description() == text) }
+    let encode: [EncodeError] = [.failed("x"), .ambiguousNull, .unsupportedName("a")]
+    #expect(encode.map(mapEncodeError) == [.failed("x"), .ambiguousNull, .unsupportedName("a")])
+}
