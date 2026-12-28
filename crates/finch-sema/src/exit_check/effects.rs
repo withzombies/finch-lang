@@ -272,10 +272,10 @@ impl<'a> Effects<'a> {
 
     fn implicit_calls(&mut self, calls: Implicit, receiver: Option<&Ty>, args: &[HirExpr]) {
         let item = match receiver {
-            Some(Ty::Array(item) | Ty::Set(item) | Ty::Dict(item, _)) => item.as_ref(),
-            Some(range) if let Some(item) = range.range_element() => item,
-            _ => return,
+            Some(Ty::Array(item) | Ty::Set(item) | Ty::Dict(item, _)) => Some(item.as_ref()),
+            other => other.and_then(Ty::range_element),
         };
+        let Some(item) = item else { return };
         match calls {
             Implicit::Lookup => self.lookup(item),
             Implicit::EqualItem => self.witness(item, WellKnown::EquatableEqualsMethod),
