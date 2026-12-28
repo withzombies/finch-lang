@@ -378,3 +378,48 @@ func traceIdsReachTheLogOfEveryTaskInASpan() {
     #expect(sink.records()[0].attrs == [log.Attr.str("trace_id", id)])
     #expect(sink.records()[1].attrs.isEmpty)
 }
+
+/// `(header, sampled)`. The cases are those of the W3C's own suite, in
+/// https://github.com/w3c/trace-context/blob/main/test/test.py.
+@Test(arguments: [
+    ("cc-12345678901234567890123456789012-1234567890123456-01", .ok(true)), ("cc-12345678901234567890123456789012-1234567890123456-01-what-the-future-will-be-like", .ok(true)),
+    ("cc-12345678901234567890123456789012-1234567890123456-01.what-the-future-will-be-like", .err(.invalidFlags)), ("00-12345678901234567890123456789012-1234567890123456-01-what", .err(.invalidFormat)),
+    ("ff-12345678901234567890123456789012-1234567890123456-01", .err(.unsupportedVersion("ff"))), ("FF-12345678901234567890123456789012-1234567890123456-01", .err(.invalidFormat)),
+    (".0-12345678901234567890123456789012-1234567890123456-01", .err(.invalidFormat)), ("000-12345678901234567890123456789012-1234567890123456-01", .err(.invalidFormat)), ("0-12345678901234567890123456789012-1234567890123456-01", .err(.invalidFormat)),
+    ("00-.2345678901234567890123456789012-1234567890123456-01", .err(.invalidHex)), ("00-1234567890123456789012345678901.-1234567890123456-01", .err(.invalidHex)), ("00-ABCDEF78901234567890123456789012-1234567890123456-01", .err(.invalidHex)),
+    ("00-123456789012345678901234567890123-1234567890123456-01", .err(.invalidLength)), ("00-1234567890123456789012345678901-1234567890123456-01", .err(.invalidLength)), ("00-é23456789012345678901234567890-1234567890123456-01", .err(.invalidLength)),
+    ("00-éé345678901234567890123456789012-1234567890123456-01", .err(.invalidLength)), ("00-123456789012345é6789012345678901-1234567890123456-01", .err(.invalidLength)), ("00-12345678901234é56789012345678901-1234567890123456-01", .err(.invalidLength)),
+    ("00-12345678901234567890123456789012-123456789012345.-01", .err(.invalidHex)), ("00-12345678901234567890123456789012-12345678901234567-01", .err(.invalidLength)), ("00-12345678901234567890123456789012-ABCDEF7890123456-01", .err(.invalidHex)),
+    ("00-12345678901234567890123456789012-1234567890123456-.0", .err(.invalidFlags)), ("00-12345678901234567890123456789012-1234567890123456-001", .err(.invalidFlags)), ("00-12345678901234567890123456789012-1234567890123456-1", .err(.invalidFlags)),
+    ("00-12345678901234567890123456789012-1234567890123456-FE", .err(.invalidFlags)), ("00-12345678901234567890123456789012-1234567890123456-fe", .ok(false)), ("00-12345678901234567890123456789012-1234567890123456-ff", .ok(true)),
+    (" 00-12345678901234567890123456789012-1234567890123456-01\t", .ok(true)), ("", .err(.invalidFormat)), ("00-0000000000000000123456789012345é-1234567890123456-01", .err(.invalidLength)),
+    ("00-000000000000000é000000000000001-1234567890123456-01", .err(.invalidHex)),
+])
+func aHeaderIsReadAsTheW3cSays(_ header: String, _ sampled: Result<Bool, TraceError>) {
+    #expect(SpanContext.parseTraceparent(header).map { context in context.sampled } == sampled)
+}
+
+@Test(arguments: [
+    (TraceError.invalidLength, "invalid hex length"), (.invalidHex, "invalid lowercase hexadecimal character"), (.zeroTraceId, "trace-id must not be all zeros"), (.zeroSpanId, "span-id must not be all zeros"),
+    (.invalidFormat, "malformed traceparent header"), (.unsupportedVersion("ff"), "unsupported traceparent version: ff"), (.invalidFlags, "invalid traceparent flags"),
+])
+func aTraceErrorSaysWhatIsWrong(_ error: TraceError, _ text: String) { #expect(error.description() == text) }
+
+@Test
+func aSpanThatIsNotSampledKeepsNothing() {
+    let output = InMemoryExporter.create()
+    let tracer = makeTracer(serviceName: "a", exporter: output, sampler: AlwaysOffSampler.create())
+    let answer = tracer.withSpan(name: "root") { span in
+        span.addAttr(TraceAttr.int("n", 1))
+        span.addEvent("e")
+        span.setStatus(.error("bad"))
+        // The children follow the root, and share its trace.
+        return tracer.withSpan(name: "child") { child in child.context.traceId == span.context.traceId && !child.context.sampled }
+    }
+    #expect(answer && output.count() == 0 && tracer.activeSpanCount() == 0 && tracer.currentContext() == nil)
+    let kept = makeTracer(serviceName: "a", exporter: output)
+    kept.withSpan(name: "one") { _ in }
+    kept.withSpan(name: "two") { span in kept.withSpan(name: "three") { _ in } }
+    let two = #require(output.findByName("two"))
+    #expect(output.spansForTrace(two.context.traceId).map { span in span.name } == ["three", "two"] && output.count() == 3)
+}

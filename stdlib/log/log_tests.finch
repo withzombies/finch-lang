@@ -394,3 +394,38 @@ func logSourcesAddOnlyMissingAttrsInTheTaskThatLogs() {
     base.info("parent")
     #expect(attrs("parent").isEmpty)
 }
+
+/// `(value, as text, as JSON)`. A list is written like its items.
+@Test
+func everyKindOfValueHasBothForms() {
+    let nan = 0.0 / 0.0
+    for (value, text, wire) in [
+        (AttrScalar.text("a b"), "\"a b\"", "\"a b\""), (.text(""), "\"\"", "\"\""), (.text("a\"b"), "\"a\\\"b\"", "\"a\\\"b\""), (.int(Int.min), "-9223372036854775808", "-9223372036854775808"), (.float(2.5), "2.5", "2.5"),
+        (.float(nan), "NaN", "null"), (.float(1.0 / 0.0), "inf", "null"), (.float(-1.0 / 0.0), "-inf", "null"), (.flag(true), "true", "true"), (.flag(false), "false", "false"), (.nullValue, "null", "null"),
+    ] {
+        let one = Attr(key: "k", value: value.asValue())
+        let list = Attr.list("k", [value, .int(1)])
+        #expect(one.description() == f"k={text}" && list.description() == f"k=[{text},1]")
+        let record = LogRecord(level: .info, target: "t", message: "m", attrs: [one, list.copy(key: "l")], sequence: 1, elapsedMicros: 2)
+        #expect(JsonLogFormatter.compact().format(record) == f"{{\"level\":\"INFO\",\"target\":\"t\",\"msg\":\"m\",\"attrs\":{{\"k\":{wire},\"l\":[{wire},1]}}}}")
+    }
+    #expect(f"{AttrScalar.text("a b")} {AttrScalar.flag(true)} {AttrValue.list([.nullValue, .text("a")])}" == "a b true [null, a]" && formatJsonObject([]) == "{}")
+}
+
+@Test
+func anOperationBelowTheLevelRunsWithoutARecord() {
+    let (logger, sink) = memoryLogger(target: "t", minLevel: .warn)
+    #expect(logger.withLoggedOperation("work") { logger.activeOperationCount() } == 1 && sink.count() == 0 && logger.activeOperationCount() == 0)
+}
+
+/// `copy` can change the keys, which the sink then has to look up again.
+@Test
+func aRedactingSinkFollowsItsKeys() {
+    let memory = MemorySink.create()
+    let sink = makeRedactingSink(memory, keys: ["Token"])
+    let record = LogRecord(level: .info, target: "t", message: "m", attrs: [Attr.str("TOKEN", "a"), Attr.str("Email", "b")], sequence: 1, elapsedMicros: 2)
+    sink.emit(record)
+    sink.copy(sensitiveKeys: ["Email"]).emit(record)
+    sink.copy(sensitiveKeys: []).emit(record)
+    #expect(memory.records().map { record in record.attrs.map { attr in attr.value == .redacted } } == [[true, false], [false, true], [false, false]])
+}

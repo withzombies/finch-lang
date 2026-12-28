@@ -302,3 +302,50 @@ func streamingSha256SealsTheSharedWriter() {
     #expect(writer.writeAll(input).isErr)
     #expect(writer.finalizeHex() == sha256Hex(input))
 }
+
+func everyLength(_ most: Int, _ digest: ([UInt8]) -> [UInt8]) -> String {
+    let all = Sha256.streaming()
+    var data: [UInt8] = []
+    for n in 0...most {
+        #expect(all.writeAll(digest(data)).isOk)
+        data = data.appending(UInt8((n * 7 + 3) % 256))
+    }
+    return all.finalizeHex()
+}
+
+/// The SHA-256 of all digests of 0 to 300 bytes, one after the other, from Python's `hashlib`.
+/// Each length around the end of a block counts.
+@Test
+func everyLengthUpToSeveralBlocksHasItsDigest() {
+    #expect(everyLength(300) { data in Sha1.new().digest(data) } == "67888d6b2a15b4bc43c5788ce28aaa0a241369a940ef796d976aac3bbd00740e")
+    #expect(everyLength(300) { data in Sha256.new().digest(data) } == "7d917fbd2cf49ddff9ad0a8706bba32d204e92e71d2e369c5a03d6af29278c9f")
+    #expect(everyLength(300) { data in Sha384.new().digest(data) } == "62039f7bb4f7b6c675871fa001ccdba5223d520e59109074a975dc858d67a6b4")
+    #expect(everyLength(300) { data in Sha512.new().digest(data) } == "60aaa3762fae9f89010087979a48af59703cbdd193aa92fd1ffe54f969edc0e7")
+    #expect(everyLength(300) { data in Sha3_256.new().digest(data) } == "ac15a8eb775dd64930b26c001622f58699df1c5a9e002d1a6edc936c075ae5cf")
+    #expect(everyLength(300) { data in Sha3_384.new().digest(data) } == "40bec92cbc45d40198d83c9e288fe16adb65299eaa7a8f9c3af365f68c449d05")
+    #expect(everyLength(300) { data in Sha3_512.new().digest(data) } == "01b5903a44a78166720f0557c63a0241728f817388e6e9a25406654922466edf")
+    #expect(Sha3_384.new().algorithmName() == "sha3-384" && Sha3_512.new().algorithmName() == "sha3-512")
+}
+
+/// The hashes of 0 to 100 bytes, folded into one number, from the same algorithms in Python.
+/// xxHash64 has other steps for 32, 8, 4 and single bytes, and a seed for each length here.
+@Test
+func everyLengthOfAFastHashIsRight() {
+    var data: [UInt8] = []
+    var (seeded, plain, seed) = (UInt64(0), UInt64(0), UInt64(0))
+    for n in 0...100 {
+        seeded = rotl64(seeded, by: 5) ^ XxHash64.withSeed(seed).hash64(data)
+        plain = rotl64(plain, by: 5) ^ Fnv1a64.standard().hash64(data) ^ UInt64(Crc32.ieee().checksum(data))
+        seed &+= makeU64(hi: 0x12345678, lo: 0x90ABCDEF)
+        data = data.appending(UInt8((n * 7 + 3) % 256))
+    }
+    #expect(seeded == makeU64(hi: 0x5d0916c5, lo: 0x74fb2f88) && plain == makeU64(hi: 0x07a26db7, lo: 0x642450e0))
+}
+
+@Test
+func noKeyShowsItsBytes() {
+    let raw: [UInt8] = "0123456789abcdef0123456789abcdef".utf8.toArray()
+    let (long, blake) = (HmacSha512Key.fromBytes(raw), #require(Blake3Key.fromBytes(raw)))
+    #expect(f"{long} {long!r} {blake} {blake!r}" == "HmacSha512Key([REDACTED]) HmacSha512Key([REDACTED]) Blake3Key([REDACTED]) Blake3Key([REDACTED])")
+    #expect(Blake3Key.fromBytes(raw.dropLast(1)).err() == .some("a BLAKE3 key has 32 bytes, not 31"))
+}

@@ -232,3 +232,14 @@ func lineBreaksAndNulAreAlwaysErrors() {
         case .ok(_) => precondition(false)
     }
 }
+
+/// The text has the reason and the place, and never the line itself.
+@Test(arguments: [
+    ("a 'b", "unterminated quote at byte 2\n..^"), ("a\\", "missing character after backslash at byte 1\n.^"), ("\0", "an argument cannot contain NUL at byte 0\n^"),
+    ("ab;", "shell syntax requires an explicit shell call at byte 2\n..^"), ("'é'|", "shell syntax requires an explicit shell call at byte 4\n....^"),
+    ("0123456789012345678901234567890123456789012345|", "shell syntax requires an explicit shell call at byte 46\n........................................^"),
+])
+func aSplitErrorShowsThePlace(_ line: String, _ text: String) { #expect(split(line).err().map { error in error.description() } == .some(text)) }
+
+@Test
+func anEmptyCommandNeedsAProgram() { #expect(SplitReason.missingProgram.description() == "expected a nonempty executable name") }

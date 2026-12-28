@@ -370,3 +370,21 @@ func byteSizeComparableHashableAndArithmetic() {
     #expect((s2 - s1).asBytes() == 1024 && s1 - s1 == ByteSize.zero())
     #expect([s1, s2, s1].sum() == ByteSize.kib(4))
 }
+
+@Test(arguments: [(1023, "1023 B"), (1029, "1.00 KiB"), (1030, "1.01 KiB"), (1048575, "1024 KiB"), (1048576, "1 MiB"), (1073741823, "1024 MiB"), (1610612736, "1.50 GiB"), (0, "0 B")])
+func aSizeIsRoundedToTheNearestHundredth(_ count: Int, _ text: String) { #expect(ByteSize.bytes(count).description() == text) }
+
+@Test
+func aPoolLendsTheSmallestBufferThatFits() {
+    let pool = BytePool.create(maxPooled: 3, maxBufferSize: 100)
+    // It keeps nothing empty or too large, and no more than three.
+    for size in [101, 0, 50, 20, 30, 40] { pool.checkin("a".repeating(size).utf8.toArray()) }
+    #expect(pool.availableCount() == 3 && pool.totalCheckins() == 3 && pool.poolHits() == 0)
+    #expect(pool.checkout(minCapacity: -1).count == 20 && pool.checkout(minCapacity: 21).count == 30 && pool.checkout(minCapacity: 51).count == 51)
+    #expect(pool.checkout(minCapacity: 50).filter { byte in byte != 0 }.isEmpty && pool.availableCount() == 0 && pool.poolHits() == 3)
+}
+
+@Test
+func everySizeIsAlignedToOne() {
+    #expect(ByteSize.bytes(7).alignUp(to: 1) == ByteSize.bytes(7) && ByteSize.bytes(7).alignDown(to: 1) == ByteSize.bytes(7) && ByteSize.bytes(7).isAligned(to: 1) && !ByteSize.bytes(7).isAligned(to: 0))
+}

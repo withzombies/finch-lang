@@ -234,3 +234,23 @@ func codecReadsAnSqlRow() {
     let read: Result<UuidRecord, SqlError> = sql.decodeRow(row)
     #expect(read == .ok(UuidRecord(id: id, parent: nil)))
 }
+
+@Test(arguments: [
+    (UuidError.invalidText, "expected a UUID in 8-4-4-4-12 hexadecimal form"), (.invalidByteCount(15), "expected 16 UUID bytes, received 15"), (.timestampOutOfRange, "Unix milliseconds do not fit in a UUIDv7 timestamp"),
+    (.entropy(.invalidParameter("a")), "OS randomness unavailable: invalid cryptographic parameter: a"),
+])
+func anIdentifierErrorSaysWhatIsWrong(_ error: UuidError, _ text: String) { #expect(error.description() == text) }
+
+/// Every place of the text, with a character on each side of a range of digits.
+@Test
+func aUuidHasOnlyHexadecimalDigits() {
+    let text = "f81d4fae-7dec-11d0-a765-00a0c91e6bf6"
+    for at in 0..<36 {
+        let before = text.slice(utf8: 0..<at) ?? ""
+        let after = text.slice(utf8: (at + 1)..<36) ?? ""
+        for wrong in ["/", ":", "@", "G", "`", "g", " "] { #expect(Uuid.parse(before + wrong + after) == .err(.invalidText)) }
+        #expect(Uuid.parse(before + "-" + after).isOk == [8, 13, 18, 23].contains(at))
+    }
+    #expect(Uuid.parse(text + "0") == .err(.invalidText) && Uuid.parse(text.dropLast(1)) == .err(.invalidText) && Uuid.parse("") == .err(.invalidText))
+    #expect(Uuid.parse("00112233-4455-6677-8899-aabbccddeeff").map { id in id.bytes() } == .ok([0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255]))
+}
