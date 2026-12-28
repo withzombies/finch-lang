@@ -63,6 +63,83 @@ func aProtocolNameFitsIntoOneByte() {
     #expect(tlsTestInMemoryAlpn(clientAlpn: [long], serverAlpn: [long]) == .ok((.some(long), .some(long))))
 }
 
+/// A key that somebody prints by accident would end up in a log.
+@Test
+func aPrivateKeyIsNeverPrinted() {
+    let id = SelfSignedIdentity(certPem: "CERT", keyPem: "PRIVATE")
+    #expect(f"{id!r}" == "SelfSignedIdentity(certPem: \"CERT\", keyPem: [REDACTED])")
+    #expect(f"{TlsAcceptor.fromPem(certPem: "CERT", keyPem: "PRIVATE")!r}" ==
+        "TlsAcceptor(config: TlsServerConfig(certPem: \"CERT\", keyPem: [REDACTED], alpnProtocols: []))")
+    #expect(f"{TlsServerConfig.fromPem(certPem: "", keyPem: "").withAlpn(["h2"])!r}" == "TlsServerConfig(certPem: \"\", keyPem: \"\", alpnProtocols: [\"h2\"])")
+    let trust = TlsConnector.defaultWebpki().config
+        .withRootCaPem("CA")
+        .insecureSkipVerify()
+    let start = "TlsClientConfig(useWebpkiRoots: true, dangerAcceptInvalidCerts: true, alpnProtocols: [], rootCaPem: \"CA\", clientCertPem: "
+    #expect(f"{trust!r}" == start + "\"\", clientKeyPem: \"\")")
+    #expect(f"{trust.withClientIdentity(certPem: "CERT", keyPem: "PRIVATE")!r}" == start + "\"CERT\", clientKeyPem: [REDACTED])")
+}
+
+@Test
+func aClosedSessionSaysSo() {
+    let (session, hello) = #require(TlsSession.client(serverName: "localhost", config: TlsClientConfig.defaultWebpki()))
+    #expect(!hello.isEmpty && session.writePlaintext([]) == .ok([]) && session.negotiatedAlpn() == nil)
+    for _ in 0..<2 { session.close() }
+    #expect(session.isClosed() && session.feedCiphertext([22]) == .err(.closed) && session.writePlaintext([1]) == .err(.closed))
+    #expect(session.writePlaintext([]) == .err(.closed) && session.info() == .err(.closed) && session.serverEndPointBinding() == .err(.closed))
+    #expect(session.sendCloseNotify() == .ok([]) && session.negotiatedVersion() == .unknown && session.negotiatedAlpn() == nil)
+}
+
+@Test
+func aClosedStreamSaysSo() {
+    let keys = #require(agreed())
+    let (near, far) = io.MemoryDuplexTransport.pair()
+    par let server = TlsConnection.server(over: far, config: keys.server).map { link in link.read(10) }
+    let stream = #require(upgradeTransportClient(near, serverName: "127.0.0.1", config: keys.trust))
+    #expect(stream.writer().isNone && stream.writeAll([]) == .ok(()) && !near.isClosed())
+    // The end of one direction, as often as anybody asks for it.
+    for _ in 0..<2 { #expect(stream.shutdown() == .ok(())) }
+    #expect(stream.writeAll([1]) == .err(.closed) && server == .ok(.ok([])))
+    for _ in 0..<2 { stream.close() }
+    #expect(near.isClosed() && stream.read(1) == .err(.closed) && stream.readExact(1) == .err(.closed) && stream.readLine() == .err(.closed))
+    #expect(stream.writeAll([]) == .err(.closed) && stream.finish() == .err(.closed) && stream.shutdown() == .ok(()))
+}
+
+/// A shared connection ends for every task at once, and its link stays with the owner.
+@Test
+func aSharedConnectionEndsForAll() {
+    let ends = #require(inMemory())
+    #expect(ends.server.writeAll([1, 2]) == .ok(()) && ends.client.isQuiet())
+    #expect(ends.client.read(0) == .err(.other("read size must be positive")))
+    #expect(ends.client.read(1) == .ok([1]) && !ends.client.isQuiet() && ends.client.read(1) == .ok([2]) && ends.client.isQuiet())
+    #expect(ends.client.use { link in link.writeAll([3]) } == .ok(()))
+    #expect(ends.client.isClosed() && !ends.client.isQuiet() && ends.client.read(1) == .err(.closed))
+    #expect(ends.client.writeAll([]) == .err(.closed) && ends.client.writeAll([1]) == .err(.closed) && ends.client.finish() == .err(.closed))
+    // The other side reads all of it, and knows that nothing is missing.
+    #expect(ends.server.read(10) == .ok([3]) && ends.server.read(10) == .ok([]) && !ends.server.wasCutOff())
+    #expect(ends.near.writeAll([9]) == .ok(()) && !ends.near.isClosed())
+    let cut = #require(inMemory())
+    cut.client.abort()
+    cut.near.close()
+    #expect(cut.client.isClosed() && cut.server.read(1).isErr && cut.server.wasCutOff())
+}
+
+/// The other side gets the reason also over a link that is no socket.
+@Test
+func aBrokenRecordEndsAStreamInMemory() {
+    let keys = #require(agreed())
+    let (near, far) = io.MemoryDuplexTransport.pair()
+    par let answer = acceptTransportServer(far, config: keys.server).map { stream in
+        #expect(stream.writeAll([1]) == .ok(()))
+        return stream.read(10)
+    }
+    let client = #require(TlsConnection.client(over: near, serverName: "127.0.0.1", config: keys.trust))
+    #expect(client.read(1) == .ok([1]))
+    #expect(near.writeAll([UInt8(23), UInt8(3), UInt8(3), UInt8(0), UInt8(20)].appending(contentsOf: "x".repeating(20).utf8.toArray())) == .ok(()))
+    let told = client.read(1).err().map { e in e.description() } ?? ""
+    #expect(told.contains("BadRecordMac"))
+    #expect(answer.map { got in got.isErr } == .ok(true))
+}
+
 /// Whatever comes after the end is ignored, also if one read brings all of it.
 // https://www.rfc-editor.org/rfc/rfc8446#section-6.1
 @Test
@@ -76,6 +153,93 @@ func nothingFollowsTheEnd() {
     #expect(got == data && ends.client.read(1) == .ok([]) && !ends.client.wasCutOff())
 }
 
+/// A peer can stop the handshake in several ways, and none of them is a success.
+// https://www.rfc-editor.org/rfc/rfc8446#section-6
+@Test
+func aPeerCanStopTheHandshake() {
+    let config = TlsClientConfig.defaultWebpki()
+    let ends: ([UInt8]) -> Result<Void, TlsError> = { answer in
+        let (near, far) = io.MemoryDuplexTransport.pair()
+        #expect(far.writeAll(answer).isOk && far.finish().isOk)
+        return TlsConnection.client(over: near, serverName: "localhost", config: config).map { _ in () }
+    }
+    #expect(ends([]) == .err(.handshakeFailed("unexpected EOF during TLS handshake")))
+    #expect(ends([22, 3, 3, 0, 50, 2]) == .err(.handshakeFailed("unexpected EOF during TLS handshake")))
+    // Anybody can send this before the keys are known, so it does not count as an end.
+    #expect(ends([21, 3, 3, 0, 2, 1, 0]) == .err(.handshakeFailed("unexpected EOF during TLS handshake")))
+    let refused = ends([21, 3, 3, 0, 2, 2, 40])
+    #expect(refused == .err(.handshakeFailed("tls protocol error: received fatal alert: HandshakeFailure")))
+    guard case .err(.handshakeFailed(_)) = ends("HTTP/1.1 400 Bad Request\r\n\r\n".utf8.toArray()) else { #expect(false); return }
+}
+
+/// A client that gets no valid answer closes its socket.
+@Test
+func aFailedConnectClosesItsSocket() {
+    let result: Result<Void, IOError> = io.withListener("127.0.0.1:0") { listener in
+        par let client = TlsStream.connect(f"127.0.0.1:{listener.localPort()}", serverName: "localhost").map { _ in () }
+        let stream = io.SocketTransport.wrap(listener.accept()?)
+        #expect(stream.readExact(1) == .ok([22]))
+        stream.writeAll([99, 3, 1, 0, 4, 9, 9, 9, 9])?
+        guard case .err(.handshakeFailed(_)) = client else { #expect(false); return .ok(()) }
+        // The rest of the greeting, the reason, and then the end.
+        while !(stream.read(1000)?).isEmpty {}
+        return .ok(())
+    }
+    #expect(result == .ok(()))
+    for port in [-1, 65536] { #expect(connect("localhost", port: port).map { _ in () } == .err(.invalidConfig("invalid host or port"))) }
+}
+
+@Test
+func aConnectorAndAnAcceptorMeet() {
+    let passed = withSockets { near, far, keys in
+        par let server = TlsAcceptor.fromPem(certPem: keys.server.certPem, keyPem: keys.server.keyPem).accept(far).map { stream in
+            (stream.readLine(), stream.read(1), stream.writeString("answer"), stream.serverEndPointBinding())
+        }
+        let client = TlsConnector(config: keys.trust)
+            .upgrade(near, serverName: "127.0.0.1")
+            .mapError(tlsTransportError)?
+        client.writeString("ask\n")?
+        #expect(client.shutdown() == .ok(()) && client.writeAll([1]) == .err(.closed) && client.read(100) == .ok("answer".utf8.toArray()))
+        let (line, end, sent, binding) = server.mapError(tlsTransportError)?
+        #expect((line, end, sent) == (.ok("ask"), .ok([]), .ok(())))
+        return .ok(binding.isOk && binding == client.serverEndPointBinding())
+    }
+    #expect(passed)
+}
+
+/// A link that is reset looks broken to the other side, and a closed one looks finished.
+@Test
+func aResetIsNoEnd() {
+    for isReset in [true, false] {
+        let passed = withSockets { near, far, _ in
+            let link = SocketLink.plain(near)
+            #expect(link.isQuiet() && f"{(link.peerAddress()?).address()}" == "127.0.0.1")
+            if isReset {
+                link.reset()
+            } else {
+                link.abort()
+            }
+            return .ok(far.read(maxBytes: 1).isErr == isReset && link.read(maxBytes: 1).isErr)
+        }
+        #expect(passed)
+    }
+}
+
+/// The answers of the runtime are read with every length checked.
+@Test
+func aCutAnswerOfTheRuntimeIsAnError() {
+    let long: [UInt8] = [0, 0, 0, 2, 8, 9]
+    #expect(tlsReadLenU32Bytes(long, 0) == .ok(([8, 9], 6)) && tlsReadLenU16Bytes(long, 2) == .ok(([8, 9], 6)))
+    #expect(tlsReadLenU32Bytes(long.prefix(3), 0) == .err(.protocolError("truncated u32 in TLS wire response")))
+    #expect(tlsReadLenU32Bytes(long.prefix(5), 0) == .err(.protocolError("truncated length-prefixed slice in TLS wire response")))
+    #expect(tlsReadLenU16Bytes(long.prefix(3), 2) == .err(.protocolError("truncated u16 in TLS wire response")))
+    #expect(tlsReadLenU16Bytes(long.prefix(5), 2) == .err(.protocolError("truncated u16 length-prefixed slice in TLS wire response")))
+    #expect(tlsReadI64BE([0, 0, 0, 0, 0, 0, 1, 0], 0) == .ok((256, 8)) && tlsReadI64BE([0, 0, 0, 0, 0, 0, 1], 0) == .err(.protocolError("truncated i64 in TLS wire response")))
+    #expect(tlsCheckWireOk([1, 9]) == .ok([9]) && tlsCheckWireOk([]) == .err(.protocolError("empty response from TLS runtime")))
+    #expect(tlsCheckWireOk([0, 7, 255]) == .err(.handshakeFailed("TLS runtime error code 7")))
+    #expect([12, 13, 0, 11].map(tlsVersionFromCode) == [.tls1_2, .tls1_3, .unknown, .unknown])
+}
+
 /// Only what the certificate of the peer says is a certificate error. The peer cannot cause an
 /// error of the configuration.
 @Test(arguments: [
@@ -84,4 +248,14 @@ func nothingFollowsTheEnd() {
 ])
 func anErrorOfTheHandshakeHasAKind(_ message: String, _ isCertificate: Bool) {
     #expect(tlsClassifyError(message) == if isCertificate { .certificateError(message) } else { .handshakeFailed(message) })
+}
+
+@Test
+func tlsErrorsSayWhatHappened() {
+    let errors: [TlsError] = [.invalidConfig("a"), .handshakeFailed("a"), .certificateError("a"), .io("a"), .closed, .protocolError("a")]
+    #expect(errors.map { error in f"{error}" } == [
+        "tls invalid config: a", "tls handshake failed: a", "tls certificate error: a", "tls io error: a", "tls session closed", "tls protocol error: a",
+    ])
+    #expect((tlsTransportError(.closed), tlsTransportError(.io("a"))) == (.closed, .other("tls io error: a")))
+    #expect([TlsVersion.tls1_2, .tls1_3, .unknown].map { version in f"{version}" } == ["TLSv1.2", "TLSv1.3", "TLS(unknown)"])
 }
