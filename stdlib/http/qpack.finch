@@ -27,7 +27,7 @@ pub func qpackEncode(_ fields: [HeaderField]) -> [UInt8] {
                 // Literal Field Line with Name Reference (static): 0 1 N 1 NameIdx(4+)
                 let flags = if field.isSecret { 112 } else { 80 }
                 out = out.appending(contentsOf: hpackEncodeInt(idx, prefixBits: 4, flags: flags))
-                out = out.appending(contentsOf: hpEncodeString(value))
+                out = out.appending(contentsOf: hpEncodeBytes(field.bytes()))
             }
             case .missing => {
                 // Literal Field Line with Literal Name (H=0): 0 0 1 N 0 NameLen(3+)
@@ -35,7 +35,7 @@ pub func qpackEncode(_ fields: [HeaderField]) -> [UInt8] {
                 let nameBytes = name.utf8.toArray()
                 out = out.appending(contentsOf: hpackEncodeInt(nameBytes.count, prefixBits: 3, flags: flags))
                 out = out.appending(contentsOf: nameBytes)
-                out = out.appending(contentsOf: hpEncodeString(value))
+                out = out.appending(contentsOf: hpEncodeBytes(field.bytes()))
             }
         }
     }
@@ -87,8 +87,8 @@ pub func qpackDecode(_ block: [UInt8]) -> Result<[HeaderField], HttpError> {
             if huffman.isNone && p2 < block.count && (Int(block[p2]) & 128) != 0 {
                 huffman = .some(buildHuffmanTables())
             }
-            let (value, p3) = hpDecodeString(block, offset: p2, tables: huffman)?
-            out = out.appending(HeaderField(name: entry.name, value: value, isSecret: (b & 32) != 0))
+            let (value, p3) = hpDecodeBytes(block, offset: p2, tables: huffman)?
+            out = out.appending(hpField(entry.name, value, isSecret: (b & 32) != 0)?)
             pos = p3
         } else if (b & 224) == 32 {
             // Literal Field Line with Literal Name: 0 0 1 N H NameLen(3+)
@@ -101,9 +101,9 @@ pub func qpackDecode(_ block: [UInt8]) -> Result<[HeaderField], HttpError> {
             if huffman.isNone && (isHuffman || (valPos < block.count && (Int(block[valPos]) & 128) != 0)) {
                 huffman = .some(buildHuffmanTables())
             }
-            let name = hpText(block.slice(p2..<valPos), isHuffman: isHuffman, tables: huffman)?
-            let (value, p3) = hpDecodeString(block, offset: valPos, tables: huffman)?
-            out = out.appending(HeaderField(name: name, value: value, isSecret: (b & 16) != 0))
+            let name = hpBytesToString(hpPlain(block.slice(p2..<valPos), isHuffman: isHuffman, tables: huffman)?)?
+            let (value, p3) = hpDecodeBytes(block, offset: valPos, tables: huffman)?
+            out = out.appending(hpField(name, value, isSecret: (b & 16) != 0)?)
             pos = p3
         } else if (b & 240) == 16 {
             return .err(.protocolError("QPACK post-base indexed references are not supported"))

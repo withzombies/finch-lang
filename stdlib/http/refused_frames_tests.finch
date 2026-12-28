@@ -90,7 +90,7 @@ func aPackedNumberCannotRunOver() {
     // Huffman: "a" is 00011, and then only ones may follow, at most seven.
     ("00811800", "invalid Huffman padding bits"), ("00821fff00", "Huffman padding exceeds 7 bits"), ("0081ff00", "Huffman padding exceeds 7 bits"),
     ("0084fffffffc00", "invalid Huffman code or unexpected EOS"),
-    ("0001e900", "non-ASCII byte in header field string"),
+    ("0001e900", "non-ASCII byte in header field string"), ("0001610200e9", "invalid value for HTTP header \"a\""),
 ])
 func aPackedHeaderIsComplete(_ hex: String, _ message: String) {
     #expect(isRefused(hpackDecode(h2FromHex(hex)), message))

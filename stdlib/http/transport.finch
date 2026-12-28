@@ -372,8 +372,7 @@ func httpDecodeNativeResponseWire(_ wire: [UInt8]) -> Result<Response, HttpError
         let kBytes = httpMapPackErr(reader.readLengthPrefixedU32BE(), "truncated HTTP response header name")?
         let vBytes = httpMapPackErr(reader.readLengthPrefixedU32BE(), "truncated HTTP response header value")?
         let k = String.fromUtf8(kBytes) ?? ""
-        let v = String.fromUtf8(vBytes) ?? ""
-        fields = fields.appending(HeaderField(name: k, value: v))
+        fields = fields.appending(httpReceivedField(k, vBytes)?)
         i += 1
     }
     let body = httpMapPackErr(reader.readLengthPrefixedU32BE(), "truncated HTTP response body")?

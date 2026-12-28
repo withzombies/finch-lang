@@ -83,13 +83,18 @@ impl HttpBufReader {
         return .ok(true)
     }
 
-    func readHeaderLine() -> Result<String, HttpError> {
-        let line = self.readLine(limit: self.headerBytesLeft)?
-        self.headerBytesLeft -= line.utf8.count + 2
+    // The first line of a message, which has to be text.
+    func readHeaderLine() -> Result<String, HttpError> { httpLineText(self.readHeaderBytes()?) }
+
+    func readHeaderBytes() -> Result<[UInt8], HttpError> {
+        let line = self.readLineBytes(limit: self.headerBytesLeft)?
+        self.headerBytesLeft -= line.count + 2
         return .ok(line)
     }
 
-    func readLine(limit: Int = 65536) -> Result<String, HttpError> {
+    func readLine(limit: Int) -> Result<String, HttpError> { httpLineText(self.readLineBytes(limit: limit)?) }
+
+    func readLineBytes(limit: Int) -> Result<[UInt8], HttpError> {
         var scanned = 0
         while true {
             let available = self.unread()
@@ -101,10 +106,7 @@ impl HttpBufReader {
                 }
                 let line = self.buf.slice(self.offset..<(i - 1))
                 self.advance(to: i + 1)
-                guard let text = String.fromUtf8(line) else {
-                    return .err(.protocolError("invalid UTF-8 in HTTP line"))
-                }
-                return .ok(text)
+                return .ok(line)
             }
             if available >= limit { return .err(.protocolError("header limit exceeded")) }
             scanned = available
@@ -158,13 +160,17 @@ func http1ReadHeaders(_ reader: HttpBufReader) -> Result<Headers, HttpError> {
     var fields: [HeaderField] = []
     var count = 0
     while true {
-        let line = reader.readHeaderLine()?
-        if line.isEmpty {
+        let raw = reader.readHeaderBytes()?
+        if raw.isEmpty {
             break
         }
         count += 1
         if count > 512 {
             return .err(.protocolError("too many HTTP headers"))
+        }
+        guard let line = String.fromUtf8(raw) else {
+            fields = fields.appending(http1OpaqueHeader(raw)?)
+            continue
         }
         guard let colon = line.byteOffset(of: ":") else {
             return .err(.protocolError(f"malformed HTTP header line '{line}'"))
@@ -177,6 +183,22 @@ func http1ReadHeaders(_ reader: HttpBufReader) -> Result<Headers, HttpError> {
         fields = fields.appending(HeaderField(name: name, value: httpTrimmed(value)))
     }
     return .ok(Headers(entries: fields))
+}
+
+// A header line that is not UTF-8.
+func http1OpaqueHeader(_ raw: [UInt8]) -> Result<HeaderField, HttpError> {
+    guard let colon = raw.firstIndex(of: 58), let name = String.fromUtf8(raw.slice(0..<colon)), isToken(name) else {
+        return .err(.protocolError("invalid HTTP header name or value"))
+    }
+    var (start, end) = (colon + 1, raw.count)
+    while start < end && httpIsBlank(raw[start]) { start += 1 }
+    while end > start && httpIsBlank(raw[end - 1]) { end -= 1 }
+    return httpReceivedField(name, raw.slice(start..<end))
+}
+
+func httpLineText(_ line: [UInt8]) -> Result<String, HttpError> {
+    guard let text = String.fromUtf8(line) else { return .err(.protocolError("invalid UTF-8 in HTTP line")) }
+    return .ok(text)
 }
 
 // The same parser frames buffered messages, streaming downloads and
@@ -333,7 +355,7 @@ func http1Body(_ reader: HttpBufReader, _ head: ResponseHead, isHead: Bool, limi
 func http1AppendHeader(_ out: [UInt8], _ field: HeaderField) -> [UInt8] {
     var next = out.appending(contentsOf: field.name.utf8.toArray())
     next = next.appending(58).appending(32)
-    next = next.appending(contentsOf: field.value.utf8.toArray())
+    next = next.appending(contentsOf: field.bytes())
     return next.appending(13).appending(10)
 }
 

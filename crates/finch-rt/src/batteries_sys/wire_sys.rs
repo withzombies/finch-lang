@@ -658,7 +658,7 @@ pub struct HttpRequestSpec<'wire> {
     pub follow_redirects: bool,
     pub timeout_ms: i64,
     pub max_response_bytes: Option<usize>,
-    pub headers: Vec<(&'wire str, &'wire str)>,
+    pub headers: Vec<(&'wire str, &'wire [u8])>,
     pub body: &'wire [u8],
 }
 
@@ -708,7 +708,8 @@ pub fn validate_http_url(url: &str) -> Result<&str, &'static str> {
 }
 
 /// Validates a single HTTP header `(name, value)` pair against CRLF / NUL injection.
-pub fn validate_http_header_pair(name: &str, value: &str) -> Result<(), &'static str> {
+/// A value that somebody passes on may have bytes that are not UTF-8.
+pub fn validate_http_header_pair(name: &str, value: &[u8]) -> Result<(), &'static str> {
     if name.is_empty() {
         return Err("HTTP header name must not be empty");
     }
@@ -718,7 +719,7 @@ pub fn validate_http_header_pair(name: &str, value: &str) -> Result<(), &'static
     {
         return Err("invalid character in HTTP header name");
     }
-    if value.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n') {
+    if value.iter().any(|b| matches!(b, 0 | b'\r' | b'\n')) {
         return Err("invalid control character in HTTP header value");
     }
     Ok(())
@@ -755,7 +756,7 @@ pub fn parse_http_request_wire(wire: &[u8]) -> Result<HttpRequestSpec<'_>, &'sta
     let mut headers = Vec::with_capacity(header_count.min(32));
     for _ in 0..header_count {
         let k = r.read_len_prefixed_str()?;
-        let v = r.read_len_prefixed_str()?;
+        let v = r.read_len_prefixed_bytes()?;
         validate_http_header_pair(k, v)?;
         headers.push((k, v));
     }
@@ -797,7 +798,8 @@ fn trim_ascii_ows(mut bytes: &[u8]) -> &[u8] {
 /// Parses a single `Name: Value\r\n` HTTP response header line received from libcurl.
 /// Returns `None` for the blank line at the end. The error says why a line is not a
 /// header. The caller must report it, since a header that is only missing misleads.
-pub fn parse_http_header_line(raw: &[u8]) -> Result<Option<(String, String)>, &'static str> {
+/// A value can have bytes that are not UTF-8, and the library decides about them.
+pub fn parse_http_header_line(raw: &[u8]) -> Result<Option<(String, Vec<u8>)>, &'static str> {
     let mut trimmed = raw;
     while let Some(&last) = trimmed.last() {
         if last == b'\r' || last == b'\n' {
@@ -815,12 +817,9 @@ pub fn parse_http_header_line(raw: &[u8]) -> Result<Option<(String, String)>, &'
         return Err("a response header has no name");
     }
     let val_bytes = trim_ascii_ows(&trimmed[colon.saturating_add(1)..]);
-    let text = |bytes| {
-        core::str::from_utf8(bytes)
-            .map(str::to_owned)
-            .map_err(|_| "a response header is not valid UTF-8")
-    };
-    Ok(Some((text(name_bytes)?, text(val_bytes)?)))
+    let name = core::str::from_utf8(name_bytes)
+        .map_err(|_| "the name of a response header is not valid UTF-8")?;
+    Ok(Some((name.to_owned(), val_bytes.to_vec())))
 }
 
 /// Encodes a successful HTTP exchange response directly into one RC=1 Finch
@@ -829,7 +828,7 @@ pub fn parse_http_header_line(raw: &[u8]) -> Result<Option<(String, String)>, &'
 pub fn encode_http_response_wire_handle(
     status: u16,
     negotiated_ver: u8,
-    headers: &[(String, String)],
+    headers: &[(String, Vec<u8>)],
     body: &[u8],
 ) -> Result<*mut ObjHeader, &'static str> {
     let hdr_count =
@@ -872,7 +871,7 @@ pub fn encode_http_response_wire_handle(
             write_slice(out, &mut pos, k.as_bytes())?;
             let v_len = u32::try_from(v.len()).map_err(|_| "wire payload exceeds u32 length")?;
             write_slice(out, &mut pos, &v_len.to_be_bytes())?;
-            write_slice(out, &mut pos, v.as_bytes())?;
+            write_slice(out, &mut pos, v)?;
         }
         write_slice(out, &mut pos, &body_len.to_be_bytes())?;
         write_slice(out, &mut pos, body)?;
@@ -885,7 +884,7 @@ pub fn encode_http_response_wire_handle(
 pub fn encode_http_response_wire(
     status: u16,
     negotiated_ver: u8,
-    headers: &[(String, String)],
+    headers: &[(String, Vec<u8>)],
     body: &[u8],
 ) -> Result<Vec<u8>, &'static str> {
     let hdr_count =
@@ -897,7 +896,7 @@ pub fn encode_http_response_wire(
     w.push_u32_be(hdr_count);
     for (k, v) in headers {
         w.push_len_prefixed_str(k)?;
-        w.push_len_prefixed_str(v)?;
+        w.push_len_prefixed_bytes(v)?;
     }
     w.push_len_prefixed_bytes(body)?;
     Ok(w.into_vec())

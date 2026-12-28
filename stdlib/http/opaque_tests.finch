@@ -1,0 +1,180 @@
+// Header values with bytes that are not UTF-8. RFC 9110 section 5.5 calls bytes above 127 opaque.
+// The text of each is what Python's `bytes.decode("utf-8", "replace")` gives.
+
+func line(_ name: String, _ value: [UInt8]) -> [UInt8] {
+    f"{name}: ".utf8.toArray()
+        .appending(contentsOf: value)
+        .appending(contentsOf: "\r\n".utf8.toArray())
+}
+
+func requestWith(_ fields: [UInt8]) -> Result<Request, HttpError> {
+    let start = "GET / HTTP/1.1\r\nHost: b\r\n".utf8.toArray()
+    return http1ReadRequestFromReader(wireReader(start.appending(contentsOf: fields).appending(contentsOf: [13, 10]), size: 7))
+}
+
+func replyWith(_ fields: [UInt8]) -> Result<Headers, HttpError> {
+    let start = "HTTP/1.1 200 OK\r\n".utf8.toArray()
+    return http1ReadHead(wireReader(start.appending(contentsOf: fields).appending(contentsOf: [13, 10]))).map { head in head.headers }
+}
+
+// A reply as the runtime gives it, for all three versions.
+func nativeWith(_ name: String, _ value: [UInt8]) -> Result<Headers, HttpError> {
+    let w = bytes.ByteWriter.empty()
+    w.writeU8(1)
+    w.writeU16BE(200)
+    w.writeU8(2)
+    w.writeU32BE(1)
+    w.writeLengthPrefixedU32BE(name.utf8.toArray())
+    w.writeLengthPrefixedU32BE(value)
+    w.writeLengthPrefixedU32BE([])
+    return httpDecodeNativeResponseWire(w.toBytes()).map { reply in reply.headers }
+}
+
+// One literal field, without a table and without Huffman codes.
+func packed(_ name: String, _ value: [UInt8]) -> [UInt8] {
+    h2FromHex("00")
+        .appending(contentsOf: hpEncodeBytes(name.utf8.toArray()))
+        .appending(contentsOf: hpEncodeBytes(value))
+}
+
+func qpacked(_ name: String, _ value: [UInt8]) -> [UInt8] {
+    h2FromHex("0000").appending(contentsOf: hpackEncodeInt(name.utf8.count, prefixBits: 3, flags: 32))
+        .appending(contentsOf: name.utf8.toArray()).appending(contentsOf: hpEncodeBytes(value))
+}
+
+// What each version makes of a field.
+func everywhere(_ name: String, _ value: [UInt8]) -> [Result<Headers, HttpError>] {
+    let list = { (read: Result<[HeaderField], HttpError>) -> Result<Headers, HttpError> in read.map { fields in Headers(entries: fields) } }
+    return [
+        requestWith(line(name, value)).map { request in request.headers }, replyWith(line(name, value)), nativeWith(name, value),
+        list(hpackDecode(packed(name, value))), list(qpackDecode(qpacked(name, value)))
+    ]
+}
+
+@Test(arguments: [
+    ("636166e9", "caf\u{FFFD}"), ("f09f9878", "\u{FFFD}x"), ("c0af", "\u{FFFD}\u{FFFD}"), ("eda080", "\u{FFFD}\u{FFFD}\u{FFFD}"),
+    ("61fffe62", "a\u{FFFD}\u{FFFD}b"), ("c3a9e9", "é\u{FFFD}"), ("c3a9", "é"), ("f09f9a80", "🚀"), ("61", "a"),
+])
+func everyVersionKeepsTheBytesOfAValue(_ hex: String, _ text: String) {
+    let raw = h2FromHex(hex)
+    for read in everywhere("x-name", raw) {
+        let headers = #require(read)
+        #expect(headers.get("X-Name") == .some(text) && headers.getAll("x-name") == [text] && headers.items("x-name") == [text])
+        #expect(headers.getBytes("X-Name") == .some(raw) && headers.validate().isOk && headers.getBytes("x") == nil)
+        let field = #require(headers.entries.last)
+        #expect(field.value == text && f"{field!r}" == f"HeaderField(name: \"x-name\", value: {text!r})")
+        // Passed on, it has the same bytes in each version.
+        #expect(http1AppendHeader([], field) == line("x-name", raw))
+        #expect(hpackEncode([field]) == packed("x-name", raw) && qpackEncode([field]) == qpacked("x-name", raw))
+        let sent = Request.get("https://b/")
+            .copy(headers: Headers(entries: [field]))
+            .encodeNativeWire()
+        let part = bytes.ByteWriter.empty()
+        part.writeLengthPrefixedU32BE(raw)
+        #expect(sent.slice((sent.count - 8 - raw.count)..<(sent.count - 4)) == part.toBytes())
+    }
+}
+
+@Test
+func aFieldThatIsPassedOnSurvivesTheBuilders() {
+    let raw: [UInt8] = [99, 0xE9]
+    let request = #require(requestWith(line("X-Name", raw).appending(contentsOf: line("X-Other", raw))))
+    let sent = http1SerializeRequest(
+        request.withHeader("X-Other", "plain").addingHeader("X-New", "é").withBearerToken("t"), #require(Url.parse("http://b/")))
+    let text = String.fromUtf8Lossy(sent)
+    #expect(text.contains("X-Name: c\u{FFFD}\r\n") && text.contains("X-Other: plain\r\nX-New: é\r\n"))
+    #expect(sent.contains(0xE9) && !sent.contains(0xBD))
+    // Another value has other bytes, and a copy with the same value still has these.
+    let field = #require(replyWith(line("X-Name", raw))).entries[0]
+    #expect(field.copy(value: "red").bytes() == "red".utf8.toArray() && field.copy(name: "Y").bytes() == raw)
+}
+
+@Test
+func twoValuesWithTheSameTextAreNotEqual() {
+    let read = { (raw: [UInt8]) -> Headers in requireHeaders(replyWith(line("X-Key", raw))) }
+    let (first, second) = (read([0xE9]), read([0xE8]))
+    #expect(first.get("x-key") == second.get("x-key") && first.getBytes("x-key") != second.getBytes("x-key"))
+    #expect(first != second && first == read([0xE9]))
+    // Somebody can write U+FFFD, and that is another value again.
+    #expect(first != Headers.of([("X-Key", "\u{FFFD}")]))
+}
+
+func requireHeaders(_ read: Result<Headers, HttpError>) -> Headers { #require(read) }
+
+/// A program decides something by these, so a damaged one still ends the message.
+@Test(arguments: [
+    "Host", "Content-Length", "Transfer-Encoding", "Connection", "Upgrade", "Expect", "TE", "Trailer", "Authorization", "Proxy-Authorization",
+    "Cookie", "Set-Cookie", "Origin", "Forwarded", "X-Forwarded-For", "X-Real-IP", "WWW-Authenticate", "Location", "Content-Type",
+    "Content-Encoding", "Content-Range", "Range", "If-None-Match", "If-Range", "ETag", "Last-Modified", "Cache-Control", "Vary",
+    "Sec-WebSocket-Key", "Sec-WebSocket-Protocol", "Sec-Fetch-Site", "Access-Control-Allow-Origin", "Proxy-Authenticate",
+])
+func aHeaderThatDecidesHasToBeText(_ name: String) {
+    let small = name.lowercased()
+    for read in [everywhere(name, [97, 0xE9]), everywhere(small, [0xFF])].flatMap({ list in list }) {
+        #expect(read.err() == .some(.protocolError(f"the value of the HTTP header {name!r} is not valid UTF-8")) ||
+            read.err() == .some(.protocolError(f"the value of the HTTP header {small!r} is not valid UTF-8")))
+    }
+    #expect(requestWith(line(name, [0xFF])).mapError(httpRefusalStatus).err() == .some(400))
+}
+
+@Test
+func namesAndControlCharactersAreRefusedAsBefore() {
+    for read in everywhere("x-n\u{E9}", [97]).prefix(2) { #expect(read.isErr) }
+    let controls: [[UInt8]] = [[0xE9, 0], [0xE9, 13], [10, 0xE9], [0x7F, 0xE9], [0xE9, 31]]
+    for raw in controls {
+        for read in everywhere("x-name", raw) { #expect(read.isErr) }
+    }
+    #expect(#require(replyWith(line("X", [0xE9, 9, 0xE9]))).getBytes("x") == .some([0xE9, 9, 0xE9]))
+    // Only blanks around a value go, and never the bytes that are a space in Latin-1.
+    #expect(#require(replyWith(line("X", [32, 9, 0xA0, 97, 0xA0, 9]))).getBytes("x") == .some([0xA0, 97, 0xA0]))
+    // The first line of a message and the pseudo-headers are not header values.
+    #expect(http1ReadHead(wireReader([72, 84, 0xE9, 13, 10, 13, 10])).isErr)
+    for value in ["/é".utf8.toArray(), [47, 0xE9]] {
+        for read in [hpackDecode(packed(":path", value)), qpackDecode(qpacked(":path", value))] {
+            #expect(read == .err(.protocolError("non-ASCII byte in header field string")))
+        }
+    }
+}
+
+/// Both sides count the bytes that were sent, not those of U+FFFD.
+@Test
+func theTableCountsTheBytesThatArrived() {
+    let decoder = HpackDecoder.new()
+    let field: [UInt8] = [0x40, 1, 97, 2, 0xE9, 0xE8]
+    let first = #require(decoder.decode(field))
+    #expect(decoder.dynamicTableSize() == 32 + 1 + 2)
+    #expect(decoder.decode([0xBE]) == .ok(first) && Headers(entries: first).getBytes("a") == .some([0xE9, 0xE8]))
+    decoder.setMaxTableSize(35)
+    #expect(decoder.dynamicTableCount() == 1)
+    decoder.setMaxTableSize(34)
+    #expect(decoder.dynamicTableCount() == 0)
+}
+
+// Gives the header that it got back to the client, with its bytes.
+func sendsTheNameBack(_ link: tls.SocketLink, _ socket: io.Socket, _ done: sync.Gate) -> Bool {
+    guard let request = http1ReadRequestFromReader(HttpBufReader.create({ size in link.read(maxBytes: size) })).ok() else { return false }
+    let kept = Headers(entries: request.headers.entries.filter { field in field.name.lowercased() == "x-name" })
+    let reply = Response.ok("ok").copy(headers: kept)
+    guard let wire = http1SerializeResponse(reply, chunked: false).ok() else { return false }
+    let sent = link.writeBytes(wire).isOk
+    done.wait()
+    return sent
+}
+
+@Test
+func bothClientsSendAndReadTheSameBytes() {
+    let raw: [UInt8] = [99, 97, 102, 0xE9, 32, 0xFF]
+    let field = #require(replyWith(line("X-Name", raw))).entries[0]
+    for (secure, isNative) in [(false, false), (true, false), (false, true)] {
+        let passed = withRawServer(secure: secure, sendsTheNameBack) { site in
+            let request = Request.get(site.url).copy(headers: Headers(entries: [field]))
+            let reply = if isNative {
+                NativeHttpTransport().send(request)
+            } else {
+                site.client.send(request)
+            }
+            return reply.map { r in r.headers.getBytes("x-name") } == .ok(.some(raw))
+        }
+        #expect(passed)
+    }
+}

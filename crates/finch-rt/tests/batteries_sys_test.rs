@@ -311,7 +311,8 @@ fn http_upload_borrows_validated_headers_and_binary_body_from_the_request() {
     let payload = b"\x00\r\n\xff";
     let wire = build_http_req_wire(HTTP_VER_1_1, false, 800, &headers, payload);
     let spec = parse_http_request_wire(&wire).unwrap();
-    assert_eq!(spec.headers, headers);
+    let sent = headers.map(|(key, value)| (key, value.as_bytes()));
+    assert_eq!(spec.headers, sent);
     for (key, value) in spec.headers {
         assert!(wire.as_ptr_range().contains(&key.as_ptr()));
         assert!(wire.as_ptr_range().contains(&value.as_ptr()));
@@ -496,7 +497,7 @@ fn miri_real_unsafe_http_and_sqlite_kernels() {
     );
     assert_eq!(
         hdr_acc.headers,
-        vec![("Content-Type".to_owned(), "application/json".to_owned())]
+        vec![("Content-Type".to_owned(), b"application/json".to_vec())]
     );
 
     // Directly exercise the real production `unsafe` SQLite column marshaling & statement splitter.

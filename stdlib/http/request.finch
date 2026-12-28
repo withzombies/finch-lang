@@ -241,7 +241,7 @@ impl Request {
         w.writeU32BE(UInt32(self.headers.entries.count))
         for field in self.headers.entries {
             w.writeLengthPrefixedU32BE(field.name.utf8.toArray())
-            w.writeLengthPrefixedU32BE(field.value.utf8.toArray())
+            w.writeLengthPrefixedU32BE(field.bytes())
         }
         w.writeLengthPrefixedU32BE(self.body)
         return w.toBytes()

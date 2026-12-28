@@ -276,7 +276,9 @@ func theDefaultClientNeverLosesAHeaderInSilence() {
     #expect(defaultClientReads(f"{text}é\r\n".utf8.toArray()).map { h in h.get("x-name") } == .ok(.some("café")))
     // The same letter in Latin-1 is not UTF-8.
     let latin = text.utf8.toArray().appending(0xE9).appending(contentsOf: "\r\n".utf8.toArray())
-    #expect(defaultClientReads(latin) == .err(.transport("a response header is not valid UTF-8")))
+    let read = defaultClientReads(latin)
+    #expect(read.map { h in h.get("x-name") } == .ok(.some("caf\u{FFFD}")))
+    #expect(read.map { h in h.getBytes("x-name") } == .ok(.some([99, 97, 102, 0xE9])))
     let few = "X: y\r\n".repeating(4_094).utf8.toArray()
     #expect(defaultClientReads(few).map { h in h.count() } == .ok(4_096))
     #expect(defaultClientReads(few.appending(contentsOf: "X: y\r\n".utf8.toArray())) == .err(.transport("too many response headers")))

@@ -105,7 +105,7 @@ impl BodyAccumulator {
 #[derive(Debug, Default)]
 pub struct HeaderAccumulator {
     /// Parsed `(name, value)` header pairs for the final response (reset on redirects).
-    pub headers: Vec<(String, String)>,
+    pub headers: Vec<(String, Vec<u8>)>,
     /// Why a header of the final response is not in `headers`.
     pub fault: Option<&'static str>,
 }
@@ -763,10 +763,9 @@ mod os_impl {
         // Build request header slist (kept alive by the exchange).
         let mut slist = CurlSlistGuard(core::ptr::null_mut());
         for (k, v) in &spec.headers {
-            let line = if v.is_empty() {
-                format!("{k};")
-            } else {
-                format!("{k}: {v}")
+            let line = match v.is_empty() {
+                true => [k.as_bytes(), b";"].concat(),
+                false => [k.as_bytes(), b": ", v].concat(),
             };
             let c_line = CString::new(line).map_err(|_| {
                 (

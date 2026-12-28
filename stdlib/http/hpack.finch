@@ -27,12 +27,12 @@ pub func hpackEncode(_ fields: [HeaderField]) -> [UInt8] {
             }
             case let .exact(row) | .nameOnly(row) => {
                 out = out.appending(contentsOf: hpackEncodeInt(row + 1, prefixBits: 4, flags: literal))
-                out = out.appending(contentsOf: hpEncodeString(value))
+                out = out.appending(contentsOf: hpEncodeBytes(field.bytes()))
             }
             case .missing => {
                 out = out.appending(UInt8(literal))
-                out = out.appending(contentsOf: hpEncodeString(name))
-                out = out.appending(contentsOf: hpEncodeString(value))
+                out = out.appending(contentsOf: hpEncodeBytes(name.utf8.toArray()))
+                out = out.appending(contentsOf: hpEncodeBytes(field.bytes()))
             }
         }
     }
@@ -124,12 +124,12 @@ impl HpackDecoder {
                 let indexed = (b & 192) == 64
                 let (idx, p1) = hpackDecodeInt(block, offset: pos, prefixBits: if indexed { 6 } else { 4 })?
                 let (name, p2) = if idx == 0 {
-                    self.decodeString(block, offset: p1)?
+                    self.decodeName(block, offset: p1)?
                 } else {
                     ((self.lookupIndex(idx)?).name, p1)
                 }
-                let (value, p3) = self.decodeString(block, offset: p2)?
-                let field = HeaderField(name: name, value: value, isSecret: (b & 240) == 16)
+                let (value, p3) = self.decodeBytes(block, offset: p2)?
+                let field = hpField(name, value, isSecret: (b & 240) == 16)?
                 if indexed { self.insertDynamic(field) }
                 out = out.appending(field)
                 pos = p3
@@ -181,18 +181,14 @@ impl HpackDecoder {
         return tables
     }
 
-    func decodeString(_ bytes: [UInt8], offset: Int) -> Result<(String, Int), HttpError> {
-        if offset < 0 || offset >= bytes.count {
-            return .err(.protocolError("truncated HPACK string header"))
-        }
-        let isHuffman = (Int(bytes[offset]) & 128) != 0
-        let (strLen, dataStart) = hpackDecodeInt(bytes, offset: offset, prefixBits: 7)?
-        if strLen < 0 || strLen > bytes.count - dataStart {
-            return .err(.protocolError("truncated HPACK string payload"))
-        }
-        let tables: HuffmanTables? = if isHuffman { .some(self.getHuffmanTables()) } else { nil }
-        let s = hpText(bytes.slice(dataStart..<(dataStart + strLen)), isHuffman: isHuffman, tables: tables)?
-        return .ok((s, dataStart + strLen))
+    func decodeName(_ bytes: [UInt8], offset: Int) -> Result<(String, Int), HttpError> {
+        let (raw, end) = self.decodeBytes(bytes, offset: offset)?
+        return .ok((hpBytesToString(raw)?, end))
+    }
+
+    func decodeBytes(_ bytes: [UInt8], offset: Int) -> Result<([UInt8], Int), HttpError> {
+        let isHuffman = offset >= 0 && offset < bytes.count && (Int(bytes[offset]) & 128) != 0
+        return hpDecodeBytes(bytes, offset: offset, tables: if isHuffman { .some(self.getHuffmanTables()) } else { nil })
     }
 
     func lookupIndex(_ index: Int) -> Result<HeaderField, HttpError> {
@@ -317,9 +313,16 @@ func buildHuffmanTables() -> HuffmanTables {
     )
 }
 
-func hpText(_ raw: [UInt8], isHuffman: Bool, tables: HuffmanTables? = nil) -> Result<String, HttpError> {
-    if !isHuffman { return hpBytesToString(raw) }
-    return hpBytesToString(hpDecodeHuffman(raw, tables: tables ?? buildHuffmanTables())?)
+func hpPlain(_ raw: [UInt8], isHuffman: Bool, tables: HuffmanTables? = nil) -> Result<[UInt8], HttpError> {
+    if isHuffman { hpDecodeHuffman(raw, tables: tables ?? buildHuffmanTables()) } else { .ok(raw) }
+}
+
+// Names and the pseudo-headers, such as `:path`, are ASCII. They are no header values.
+func hpField(_ name: String, _ raw: [UInt8], isSecret: Bool) -> Result<HeaderField, HttpError> {
+    let ascii = hpBytesToString(raw)
+    if ascii.isOk || name.hasPrefix(":") { return ascii.map { text in HeaderField(name: name, value: text, isSecret: isSecret) } }
+    if raw.contains(where: httpIsControl) { return .err(.protocolError(f"invalid value for HTTP header {name!r}")) }
+    return httpReceivedField(name, raw, isSecret: isSecret)
 }
 
 func hpBytesToString(_ bytes: [UInt8]) -> Result<String, HttpError> {
@@ -369,13 +372,12 @@ func hpDecodeHuffman(_ data: [UInt8], tables: HuffmanTables) -> Result<[UInt8], 
     return .ok(out)
 }
 
-func hpEncodeString(_ s: String) -> [UInt8] {
-    let raw = s.utf8.toArray()
+func hpEncodeBytes(_ raw: [UInt8]) -> [UInt8] {
     let lenBytes = hpackEncodeInt(raw.count, prefixBits: 7, flags: 0)
     return lenBytes.appending(contentsOf: raw)
 }
 
-func hpDecodeString(_ bytes: [UInt8], offset: Int, tables: HuffmanTables? = nil) -> Result<(String, Int), HttpError> {
+func hpDecodeBytes(_ bytes: [UInt8], offset: Int, tables: HuffmanTables? = nil) -> Result<([UInt8], Int), HttpError> {
     if offset < 0 || offset >= bytes.count {
         return .err(.protocolError("truncated HPACK string header"))
     }
@@ -384,8 +386,8 @@ func hpDecodeString(_ bytes: [UInt8], offset: Int, tables: HuffmanTables? = nil)
     if strLen < 0 || strLen > bytes.count - dataStart {
         return .err(.protocolError("truncated HPACK string payload"))
     }
-    let s = hpText(bytes.slice(dataStart..<(dataStart + strLen)), isHuffman: isHuffman, tables: tables)?
-    return .ok((s, dataStart + strLen))
+    let plain = hpPlain(bytes.slice(dataStart..<(dataStart + strLen)), isHuffman: isHuffman, tables: tables)?
+    return .ok((plain, dataStart + strLen))
 }
 
 /// The static table of RFC 7541 Appendix A. HPACK numbers its entries from 1.
@@ -474,6 +476,7 @@ func findStaticHeader(
     return .missing
 }
 
+// The other side counts the bytes that it sent, and both tables have to stay the same.
 func hpEntrySize(_ field: HeaderField) -> Int {
-    return 32 + field.name.utf8.count + field.value.utf8.count
+    return 32 + field.name.utf8.count + (field.received?.count ?? field.value.utf8.count)
 }

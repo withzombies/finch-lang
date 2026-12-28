@@ -17,17 +17,28 @@ import mem
 pub struct HeaderField {
     /// Header field name.
     pub let name: String
-    /// Header field value.
+    /// Header field value. In a received one, bytes that are not UTF-8 became U+FFFD.
     pub let value: String
     /// Whether the value was given as a `mem.Secret`, or arrived in HTTP/2 or
     /// HTTP/3 with the mark that forbids indexing it. Debug output hides it.
     pub let isSecret: Bool = false
+    // The bytes that arrived, if they are not UTF-8. Two of them can have one `value`.
+    let received: [UInt8]? = nil
+}
+
+impl HeaderField {
+    // What goes on the wire. A copy with another value no longer has the received bytes.
+    func bytes() -> [UInt8] {
+        if let raw = self.received, String.fromUtf8Lossy(raw) == self.value { return raw }
+        return self.value.utf8.toArray()
+    }
 }
 
 impl Equatable for HeaderField {
-    /// Compares the name and the value. The mark does not change the header.
+    /// Compares the name and the exact bytes of the value. The mark does not change the header.
     func equals(_ other: HeaderField) -> Bool {
-        self.name == other.name && self.value == other.value
+        if self.name != other.name || self.value != other.value { return false }
+        return self.received.isNone && other.received.isNone || self.bytes() == other.bytes()
     }
 }
 
@@ -109,6 +120,14 @@ impl Headers {
             }
         }
         return nil
+    }
+
+    /// The exact bytes of the first value matching `name` (case-insensitive), or `nil`.
+    /// They differ from `get` only if a received value is not UTF-8. Then `get` has
+    /// U+FFFD for each part that cannot be read. Compare these bytes, because two such
+    /// values can look the same as text.
+    pub func getBytes(_ name: String) -> [UInt8]? {
+        self.entries.first(where: { field in httpSameName(field.name, name) }).map { field in field.bytes() }
     }
 
     /// Returns all values matching `name` (case-insensitive) in insertion order.
@@ -246,9 +265,35 @@ func httpIsBlank(_ byte: UInt8) -> Bool { byte == 32 || byte == 9 }
 
 func httpFieldValue(_ text: String) -> Bool {
     for c in text.utf8 {
-        if (c < 32 && c != 9) || c == 127 { return false }
+        if httpIsControl(c) { return false }
     }
     return true
+}
+
+func httpIsControl(_ c: UInt8) -> Bool { (c < 32 && c != 9) || c == 127 }
+
+// RFC 9110 section 5.5 allows bytes above 127 and calls them opaque. Text in UTF-8 stays
+// as it is. Other bytes give no reason to refuse the message, unless a program could
+// decide something by a value that it did not get whole.
+func httpReceivedField(_ name: String, _ raw: [UInt8], isSecret: Bool = false) -> Result<HeaderField, HttpError> {
+    if let text = String.fromUtf8(raw) { return .ok(HeaderField(name: name, value: text, isSecret: isSecret)) }
+    if httpNeedsText(name.lowercased()) {
+        return .err(.protocolError(f"the value of the HTTP header {name!r} is not valid UTF-8"))
+    }
+    if raw.contains(where: httpIsControl) { return .err(.protocolError(f"invalid value for HTTP header {name!r}")) }
+    return .ok(HeaderField(name: name, value: String.fromUtf8Lossy(raw), isSecret: isSecret, received: .some(raw)))
+}
+
+// Headers that say where a message ends, whom it is for, who sent it, what its body is,
+// where to go next, and whether a stored answer still holds.
+func httpNeedsText(_ name: String) -> Bool {
+    match name {
+        case "connection" | "content-length" | "expect" | "te" | "trailer" | "transfer-encoding" | "upgrade" => true
+        case "authorization" | "cookie" | "forwarded" | "host" | "origin" | "set-cookie" | "www-authenticate" | "x-real-ip" => true
+        case "content-encoding" | "content-range" | "content-type" | "location" | "range" => true
+        case "cache-control" | "etag" | "last-modified" | "vary" => true
+        case _ => ["access-control-", "if-", "proxy-", "sec-", "x-forwarded-"].contains(where: { start in name.hasPrefix(start) })
+    }
 }
 
 // Built-in transports encode a known byte count. Never advertise a

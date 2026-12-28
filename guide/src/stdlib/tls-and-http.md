@@ -446,10 +446,36 @@ func oldPrinterClient() -> http.Client<http.GreenHttp1Transport> {
 Such a reply can be too short without an error. Bodies with a length or chunks are still
 checked. Without TLS nobody can tell a cut from an end.
 
-### Headers that cannot be read
+### Header values that are not UTF-8
 
-Header values are text in UTF-8. If a reply has a header with other bytes, or more headers
-than the client keeps, you get an error. No header is left out without one.
+A header value is a `String`. Text in UTF-8 arrives as it was sent, in every version of
+HTTP. Some old programs send other bytes, such as `caf\xE9` in Latin-1. Each part of such a
+value that cannot be read becomes `\u{FFFD}`. Finch does not guess the encoding.
+`headers.getBytes(name)` gives the exact bytes.
+
+```finch
+import http
+
+func main() {
+    let headers = http.Headers.of([("X-Name", "café")])
+    precondition(headers.get("x-name") == .some("café"))
+    precondition(headers.getBytes("x-name") == .some([99, 97, 102, 0xC3, 0xA9]))
+}
+```
+
+- **Two different values can have the same text.** `caf\xE9` and `caf\xE8` are both
+  `caf\u{FFFD}`. Compare the bytes if something depends on the value, such as a key of your
+  own. Two `HeaderField` values are equal only if their bytes are.
+- **Pass a field on, not its text.** A proxy that copies the fields of `headers.entries`
+  sends the bytes that it got. `headers.set(name, text)` sends the text, with `\u{FFFD}`.
+- **Reject** a damaged value in a header that decides something. The whole message is then
+  an error, and a server answers `400`. This holds for the length and the framing, `Host`,
+  `Connection`, `Upgrade`, `Location`, `Origin`, `Range`, `ETag`, `Cache-Control`, `Vary`,
+  logins, cookies, the type and the encoding of the body, `Forwarded`, and names that begin
+  with `If-`, `Proxy-`, `Sec-`, `Access-Control-` or `X-Forwarded-`.
+
+A name is always ASCII, and control characters are an error in every value. If a reply has
+more headers than the client keeps, you get an error too. No header is left out without one.
 
 ### A server that answers early
 

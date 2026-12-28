@@ -405,6 +405,7 @@ standard_modules! {
         "http/replies_tests",
         "http/requests_tests",
         "http/refused_tests",
+        "http/opaque_tests",
         "http/refused_frames_tests",
         "http/forms_tests",
         "http/closing_tests",

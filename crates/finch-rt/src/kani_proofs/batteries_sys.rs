@@ -576,8 +576,8 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
     assert!(validate_http_method("G\r\n").is_err());
     assert!(validate_http_url("http://a").is_ok());
     assert!(validate_http_url("file:///x").is_err());
-    assert!(validate_http_header_pair("X-A", "ok").is_ok());
-    assert!(validate_http_header_pair("X\r\n", "ok").is_err());
+    assert!(validate_http_header_pair("X-A", b"ok\xe9").is_ok());
+    assert!(validate_http_header_pair("X\r\n", b"ok").is_err());
 
     // Exactly two bytes follow the length. Reject both truncation and
     // trailing bytes for every other declared length.
@@ -736,7 +736,24 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
     );
     assert_eq!(hdr_acc.headers.len(), 1);
     assert!(hdr_acc.fault.is_none());
-    let odd = [b'X', b':', 0xe9];
+    // Bytes that are not UTF-8 are a value. A line without a name is no header.
+    let opaque = [b'X', b':', 0xe9];
+    // SAFETY: `opaque` is valid for reads of 3 bytes and `hdr_acc` is uniquely borrowed.
+    let taken = unsafe {
+        header_write_cb(
+            opaque.as_ptr(),
+            1,
+            opaque.len(),
+            core::ptr::addr_of_mut!(hdr_acc).cast(),
+        )
+    };
+    assert_eq!(taken, opaque.len());
+    assert!(
+        hdr_acc.headers.len() == 2 && hdr_acc.fault.is_none(),
+        "a value keeps its bytes"
+    );
+    assert!(hdr_acc.headers[1].1.len() == 1 && hdr_acc.headers[1].1[0] == 0xe9);
+    let odd = [b':', b'x', b'y'];
     // SAFETY: `odd` is valid for reads of 3 bytes and `hdr_acc` is uniquely borrowed.
     let taken = unsafe {
         header_write_cb(
@@ -748,7 +765,7 @@ pub(super) fn proof_batt_sys_http_wire_and_headers() {
     };
     assert_eq!(taken, odd.len());
     assert!(
-        hdr_acc.headers.len() == 1 && hdr_acc.fault.is_some(),
+        hdr_acc.headers.len() == 2 && hdr_acc.fault.is_some(),
         "a header that is left out is reported"
     );
     let redir = *b"HTTP/1.1";
