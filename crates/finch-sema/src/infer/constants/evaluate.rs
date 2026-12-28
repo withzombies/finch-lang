@@ -233,20 +233,20 @@ impl Evaluator<'_> {
         let Some(info) = self.ctx.module_lets.get(&id) else {
             return Err(Fault::Reported);
         };
-        let name = self.ctx.binding_name(id);
-        if info.is_var {
-            return refuse(
-                span,
-                format!("cannot reference mutable binding `{name}` in a constant expression"),
-            );
+        // Each of these bindings gets its own error, which is the one to fix.
+        // `check_module_level_state` reports it after all modules are checked.
+        if info.is_var || info.const_error.is_some() {
+            return Err(Fault::Reported);
         }
+        let name = self.ctx.binding_name(id);
         match &info.const_val {
             Some(ConstValue::ModuleAtomic { .. } | ConstValue::ModuleService { .. }) => refuse(
                 span,
                 format!("`{name}` is state of the process, and a constant cannot hold it"),
             ),
             Some(value) => self.reuse(value, level, span),
-            None if info.failed_dependency() => Err(Fault::Reported),
+            // Only a binding without a recorded reason gets here, such as one
+            // of another package.
             None => refuse(
                 span,
                 format!("binding `{name}` does not have a compile-time constant value"),

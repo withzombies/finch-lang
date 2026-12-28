@@ -487,3 +487,64 @@ func main() {
          limits: [Limit(most: 5), Limit(most: 1)], shade: Shade.gray(3), more: []))\n"
     );
 }
+
+/// Every place that takes a constant, all of them behind one cause.
+const BEHIND_A_FAILURE: &[&str] = &[
+    "let sum = cause + 1",
+    "let more = sum * 2 + cause",
+    "struct Nest { let eggs: Int = sum; let twigs: Int = 2 }",
+    "let nest = Nest()",
+    "let list = [nest, Nest(eggs: more)]",
+    "enum Move { case fly(to: Int = cause) }",
+    "let move: Move = .fly()",
+    "func count(_ n: Int = more, nest: Nest = Nest()) -> Int { n + cause }",
+    "func all(_ move: Move = .fly()) -> Int { count() }",
+    "class Tree { var height: Int = sum }",
+    "impl Nest { static let usual = sum; static let large = Nest.usual + cause }",
+    "let total = Atomic(sum)",
+    "let chosen = false && more > 1",
+    "@Test func adds() { assert(count() == sum) }",
+];
+
+#[test]
+fn a_constant_behind_a_failed_one_has_no_error_of_its_own() {
+    for (cause, code, part) in [
+        ("let cause = 1 / 0", "E0405", "1 / 0"),
+        ("let cause: Int = [1, 2].count", "E0405", "[1, 2].count"),
+        ("var cause = 1", "E0402", "var cause = 1"),
+        ("let cause = missing", "E0337", "missing"),
+        ("let cause: Int = more", "E0302", "more"),
+    ] {
+        let mut lines: Vec<_> = [cause].iter().chain(BEHIND_A_FAILURE).copied().collect();
+        // The cause stands first, last and between the others.
+        for _ in 0..lines.len() {
+            lines.rotate_left(1);
+            for source in [
+                lines.join("\n"),
+                lines.iter().rev().copied().collect::<Vec<_>>().join("\n"),
+            ] {
+                let checked = finch_sema::check_source("behind.finch", &source);
+                let errors = checked.diagnostics.diagnostics();
+                assert_eq!(errors.len(), 1, "{source}\n{errors:?}");
+                let found = errors[0].code.map(|c| c.to_string());
+                assert_eq!(found.as_deref(), Some(code), "{source}\n{errors:?}");
+                let span = errors[0].labels[0].span.range();
+                // A cycle can be shown at any of its references.
+                if code != "E0302" {
+                    assert_eq!(source.get(span), Some(part), "{source}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_second_cause_keeps_its_error() {
+    let source = "func now() -> Int { 1 }\nlet first = 1 / 0\nlet second = first + 1\n\
+                  let third = [now(), first]\nlet fourth = [Int8.max + 1]\n";
+    let checked = finch_sema::check_source("causes.finch", source);
+    let parts: Vec<_> = (checked.diagnostics.diagnostics().iter())
+        .map(|error| source.get(error.labels[0].span.range()).unwrap())
+        .collect();
+    assert_eq!(parts, ["1 / 0", "now()", "Int8.max + 1"]);
+}

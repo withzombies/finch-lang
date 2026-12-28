@@ -732,6 +732,9 @@ error[E0405]: module-level `let strict` must be a compile-time constant, `Atomic
   | `measured` is a function, and a constant cannot run code
 ```
 
+Only the constant with the cause gets an error. Those that use it, also in defaults and in other
+modules, get none of their own.
+
 Texts join with `+`, also with constants of other modules, and `??` replaces a missing value:
 
 ```finch

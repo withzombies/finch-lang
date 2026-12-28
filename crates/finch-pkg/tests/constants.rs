@@ -178,3 +178,63 @@ func main() { print(f"{birds.Bird.heaviest!r} {birds.Move.fly()!r} {Nest()!r}") 
         "{error}"
     );
 }
+
+/// The cause can stand in a module that is checked before or after the others,
+/// in a dependency, or in a test. Each command shows it, and only it.
+#[test]
+fn one_error_is_shown_wherever_the_cause_is() {
+    const FINE: &str = "pub let root = 1\n";
+    const FAILS: &str = "pub let root = 1 / 0\n";
+    for (cause, commands) in [
+        (
+            "birds/src/lib.finch",
+            &["check", "build", "test", "lint"][..],
+        ),
+        ("app/src/aa/root.finch", &["check", "build", "test", "lint"]),
+        ("app/src/zz/root.finch", &["check", "build", "test", "lint"]),
+        ("app/src/root_tests.finch", &["test"]),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        packages(root);
+        for file in [
+            "birds/src/lib.finch",
+            "app/src/aa/root.finch",
+            "app/src/zz/root.finch",
+            "app/src/root_tests.finch",
+        ] {
+            write(root, file, if file == cause { FAILS } else { FINE });
+        }
+        write(
+            root,
+            "app/src/mm/sums.finch",
+            "import app.aa\nimport app.zz\nimport birds\n\
+             pub let sum = aa.root + zz.root + birds.root\n",
+        );
+        write(
+            root,
+            "app/src/main.finch",
+            "import app.mm\nstruct Nest { let eggs: Int = mm.sum }\n\
+             func count(_ n: Int = mm.sum, nest: Nest = Nest()) -> Int { n + nest.eggs }\n\
+             func main() { print(count()) }\n",
+        );
+        write(
+            root,
+            "app/src/main_tests.finch",
+            "@Test import app.mm\nlet twice = root * 2 + mm.sum\n\
+             @Test func adds() { assert(count() == twice) }\n",
+        );
+        for command in commands {
+            let out = finch(&root.join("app"), &[command]);
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{cause} {command}");
+            assert_eq!(
+                error.matches("error[").count(),
+                1,
+                "{cause} {command}\n{error}"
+            );
+            assert!(error.contains("constant expression: `1 / 0`"), "{error}");
+            assert!(error.contains(&format!("{cause}:1:16")), "{error}");
+        }
+    }
+}

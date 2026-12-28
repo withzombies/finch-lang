@@ -532,7 +532,8 @@ fn a_text_that_doubles_reaches_the_limit() {
     source = joined(&source);
     let checked = finch_sema::check_source("doubles.finch", &source);
     let errors = checked.diagnostics.diagnostics();
-    // 16 bytes doubled 16 times are 1 MiB. The later bindings have no value.
+    // 16 bytes doubled 16 times are 1 MiB. The later bindings only depend on it.
+    assert_eq!(errors.len(), 1, "{errors:?}");
     let label = &errors[0].labels[0];
     assert_eq!(source.get(label.span.range()), Some("t16 + t16"));
     assert_eq!(
