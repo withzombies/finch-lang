@@ -1,0 +1,40 @@
+import term
+import testing
+import time
+
+@Test
+func centerPaddingCountsClustersAcrossJoins() {
+    #expect(padCenter("\u{301}", width: 3) == "  \u{301} ")
+    #expect(padCenter("🇮", width: 3, fill: "🇪").count == 3)
+    #expect(padCenter("a", width: 3, fill: "\u{301}") == "a")
+    #expect(padCenter("a", width: 3, fill: "\u{600}") == "a")
+    #expect(padCenter("a", width: 4, fill: "xy") == "xaxy")
+    #expect(column("\u{301}", width: 3, align: .center).count == 3)
+}
+
+@Test
+func centeredColumnsHaveTheirRequestedWidth(_ draw: testing.Draw) {
+    let text = draw.text(upTo: 10, of: ["a", "鳥", "🇮", "🇪", "\u{301}", "👩", "\u{200d}", "🐦"])
+    let width = draw.int(in: 0...14)
+    let fill = draw.pick([" ", "🇮", "ab", "鳥"])
+    let padded = padCenter(text, width: width, fill: fill)
+    if text.count >= width { #expect(padded == text) } else {
+        #expect(padded.count == width)
+        #expect(padded.contains(text) || text.isEmpty)
+    }
+    #expect(column(text, width: width, align: .center).count == width)
+}
+
+@Test
+func unitsChangeAtTheirExactThresholds() {
+    #expect(bytes(-1024) == "-1.0 KB" && bytes(1024) == "1.0 KB")
+    #expect(duration(time.Duration.milliseconds(1000)) == "1.00s")
+}
+
+@Test
+func terminalCellsDefaultToLeftAlignment() {
+    let cell = term.Line.from([term.Span.text("鳥")])
+    let rows = terminalTable(headers: ["name"], rows: [[cell]], alignments: [])
+    #require(rows.count == 3)
+    #expect(rows[2].plain() == "鳥  ")
+}

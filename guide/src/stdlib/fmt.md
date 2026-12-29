@@ -40,7 +40,7 @@ pub enum Alignment: Equatable, Debug {
 | `repeatGlyph` | `pub func repeatGlyph(_ glyph: String, count: Int) -> String` | Repeats `glyph` `count` times (`""` when `count <= 0`). |
 | `padLeft` | `pub func padLeft(_ text: String, width: Int, fill: String = " ") -> String` | Pads `text` on the left until its grapheme count reaches `width`. |
 | `padRight` | `pub func padRight(_ text: String, width: Int, fill: String = " ") -> String` | Pads `text` on the right until its grapheme count reaches `width`. |
-| `padCenter` | `pub func padCenter(_ text: String, width: Int, fill: String = " ") -> String` | Centers `text` inside `width` grapheme clusters using `fill`. |
+| `padCenter` | `pub func padCenter(_ text: String, width: Int, fill: String = " ") -> String` | Counts graphemes after joining the fill to the text. An odd extra cluster goes on the right. If the fill cannot reach the width, the original text is returned. |
 | `truncate` | `pub func truncate(_ text: String, width: Int, ellipsis: String = "...") -> String` | Truncates `text` to at most `width` grapheme clusters, appending `ellipsis` when shortened. |
 | `column` | `pub func column(_ text: String, width: Int, ellipsis: String = "...") -> String` | Left-aligned fixed-width column (truncates if longer, pads if shorter). |
 | `column` | `pub func column(_ text: String, width: Int, align: Alignment, ellipsis: String = "...") -> String` | Fixed-width column with explicit `.left`, `.right`, or `.center` alignment. |
@@ -94,6 +94,7 @@ func main() {
     assert(fmt.padLeft("42", width: 5, fill: "0") == "00042")
     assert(fmt.padRight("hi", width: 5) == "hi   ")
     assert(fmt.padCenter("ok", width: 6, fill: "-") == "--ok--")
+    assert(fmt.padCenter("🇮", width: 3, fill: "🇪").count == 3)
     assert(fmt.truncate("hello world", width: 8) == "hello...")
     assert(fmt.column("hi", width: 5, align: .right) == "   hi")
     assert(fmt.column("abcdefg", width: 5) == "ab...")

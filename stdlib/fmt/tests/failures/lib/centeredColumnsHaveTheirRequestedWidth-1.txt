@@ -1,0 +1,6 @@
+finch failure 1
+list 1: item
+int 0...7: 4
+list 1: end
+int 0...14: 3
+int 0...3: 1

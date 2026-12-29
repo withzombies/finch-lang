@@ -57,6 +57,7 @@ func stringsPadLeftAndPadRight() {
     #expect(padRight("ok", toLength: 5, with: ".") == "ok...")
     #expect(padRight("hello", toLength: 2, with: ".") == "hello")
     #expect(padRight("a", toLength: 4, with: "xy") == "axyx")
+    #expect(padLeft("\u{301}", toLength: 2, with: "🇮") == "🇮🇮🇮\u{301}")
     #expect(padLeft("x", toLength: 5, with: "🇺").count == 5)
     #expect(padRight("x", toLength: 5, with: "🇺").count == 5)
     #expect(padRight("🇺", toLength: 2, with: "🇺") == "🇺🇺🇺")

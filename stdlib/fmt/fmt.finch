@@ -46,15 +46,16 @@ pub func padLeft(_ text: String, width: Int, fill: String = " ") -> String {
 
 /// Centers `text` inside `width` grapheme clusters using `fill`.
 pub func padCenter(_ text: String, width: Int, fill: String = " ") -> String {
-    if text.count >= width || fill.isEmpty {
-        return text
-    }
-    let total = width - text.count
-    let leftPad = total / 2
-    let rightPad = total - leftPad
-    let leftStr = strings.padRight("", toLength: leftPad, with: fill)
-    let rightStr = strings.padRight("", toLength: rightPad, with: fill)
-    return leftStr + text + rightStr
+    let size = text.count
+    if size >= width || fill.isEmpty { return text }
+    // A join can absorb the first cluster of the text or of the fill.
+    // Count each side with its neighbour, keeping the odd cluster on the right.
+    let leftWidth = size + (width - size) / 2
+    if leftWidth == size { return strings.padRight(text, toLength: width, with: fill) }
+    let left = strings.padLeft(text, toLength: leftWidth, with: fill)
+    if left.utf8.count == text.utf8.count { return text }
+    let result = strings.padRight(left, toLength: width, with: fill)
+    return if result.utf8.count == left.utf8.count { text } else { result }
 }
 
 /// Truncates `text` to at most `width` grapheme clusters, appending `ellipsis` when shortened.

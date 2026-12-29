@@ -631,7 +631,7 @@ standard_modules! {
     ],
     "uri" = 37 => STD_URI ["uri/uri", "uri/paths", "uri/percent", "uri/parser", "uri/standard_tests", "uri/uri_tests", "uri/properties_tests"],
     "cli" = 38 => STD_CLI ["cli/cli", "cli/arguments", "cli/cli_tests", "cli/usage_tests", "cli/properties_tests"],
-    "fmt" = 39 => STD_FMT ["fmt/fmt"],
+    "fmt" = 39 => STD_FMT ["fmt/fmt", "fmt/properties_tests"],
     "term" = 40 => STD_TERM ["term/term", "term/style", "term/layout", "term/term_tests", "term/styles_tests"],
     /// Bit operations on machine integers.
     "bits" = 42 => STD_BITS ["bits/bits"],

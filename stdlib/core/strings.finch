@@ -173,18 +173,18 @@ func padded(_ text: String, width: Int, pattern: String, left: Bool) -> String {
     if previous >= width || pattern.isEmpty { return text }
     let period = pattern.count
     var needed = width - previous
-    var stalled = false
+    var stalled = 0
     while true {
         let fill = pattern.repeating(needed / period) + pattern.prefix(needed % period)
         let result = if left { fill + text } else { text + fill }
         let actual = result.count
         if actual >= width { return result }
 
-        // Graphemes can merge across a join. A pair of regional indicators
-        // forms one flag, so a single retry can make no progress. A fill
-        // made solely of combining marks may never add a cluster.
-        if stalled && actual <= previous { return text }
-        stalled = actual <= previous
+        // A leading combining mark can join the first regional indicator,
+        // and the second indicator can pair with the first. Give the third
+        // a chance to start a cluster before giving up on a non-growing fill.
+        stalled = if actual <= previous { stalled + 1 } else { 0 }
+        if stalled == 3 { return text }
         previous = actual
         needed += width - actual
     }
