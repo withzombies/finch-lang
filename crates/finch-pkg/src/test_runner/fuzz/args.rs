@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn it_takes_no_options_that_do_nothing() {
-        let args = read(&["--seed", "7", "-j2", "--tries", "9"]).unwrap();
+        let args = read(&["--seed", "7", "-j", "2", "--tries", "9"]).unwrap();
         assert_eq!(
             (args.seed, args.jobs, args.tries),
             (Some(7), Some(2), Some(9))
