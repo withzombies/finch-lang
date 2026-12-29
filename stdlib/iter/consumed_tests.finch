@@ -1,5 +1,7 @@
 // How far each adapter moves the cursor that it shares.
 
+import testing
+
 // The results, then the next item of the source.
 func ran<U: Equatable>(_ adapted: (PullSource<Int>) -> PullSource<U>, take: Int) -> ([U], Int?) {
     let source = pullFromArray([1, 2, 3, 4, 5, 6])
@@ -15,6 +17,7 @@ func anAdapterReadsNoFurtherThanItSays() {
     #expect(ran({ s in pullDropWhile(s) { n in n % 2 == 1 } }, take: 3) == ([2, 3, 4], .some(5)))
     #expect(ran({ s in pullStepBy(s, 3) }, take: 2) == ([1, 4], .some(5)))
     #expect(ran({ s in pullStepBy(s, 0) }, take: 2) == ([], .some(1)))
+    #expect(ran({ s in pullWindows(s, size: 0) }, take: 1) == ([], .some(1)))
     #expect(ran({ s in pullWindows(s, size: 3) }, take: 2) == ([[1, 2, 3], [2, 3, 4]], .some(5)))
     #expect(ran({ s in pullWindows(s, size: 7) }, take: 1) == ([], nil))
     #expect(ran({ s in pullCompactMap(s) { n in if n % 2 == 0 { .some(n * 10) } else { nil } } }, take: 2) == ([20, 40], .some(5)))
@@ -48,4 +51,42 @@ func aWindowKeepsItsItemsWhenTheNextOneMoves() {
 func aSideSaysWhichInputHadTheItem() {
     #expect(f"{zipLongest([1, 2], ["a"])!r} {zipLongest([1], ["a", "b"])!r}" ==
         "[PairOrSide.both(1, \"a\"), PairOrSide.leftOnly(2)] [PairOrSide.both(1, \"a\"), PairOrSide.rightOnly(\"b\")]")
+}
+
+@Test
+func emptyStreamAdaptersLeaveTheSourceUnopened() {
+    let opened = Opened()
+    let source = asStream(lazyIterable {
+        opened.times += 1
+        return pullFromArray([1, 2, 3, 4])
+    })
+    for n in [-1, 0] {
+        #expect(streamTake(source, count: n).toArray().isEmpty)
+        #expect(streamChunked(source, size: n).toArray().isEmpty)
+        #expect(streamWindows(source, size: n).toArray().isEmpty)
+        #expect(streamStepBy(source, n).toArray().isEmpty)
+    }
+    #expect(opened.times == 0)
+    #expect(streamWindows(source, size: 2).toArray() == [[1, 2], [2, 3], [3, 4]])
+    #expect(streamStepBy(source, 2).toArray() == [1, 3])
+    #expect(opened.times == 2)
+}
+
+@Test
+func stridesAndWindowsMatchArrayPositions(_ draw: testing.Draw) {
+    let items = draw.list(upTo: 16) { draw.int(in: -9...9) }
+    let size = draw.int(in: -1...17)
+    var sampled: [Int] = []
+    var windows: [[Int]] = []
+    if size > 0 {
+        for i in 0..<items.count {
+            if i % size == 0 { sampled = sampled.appending(items[i]) }
+            if i + size <= items.count {
+                windows = windows.appending(items.slice(i..<(i + size)))
+            }
+        }
+    }
+    #expect(stepBy(items, step: size) == sampled)
+    #expect(streamStepBy(asStream(items), size).toArray() == sampled)
+    #expect(streamWindows(asStream(items), size: size).toArray() == windows)
 }

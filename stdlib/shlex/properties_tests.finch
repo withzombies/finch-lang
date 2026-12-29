@@ -18,3 +18,9 @@ func anAcceptedLineCanBeWritten(_ draw: testing.Draw) {
     guard case let .ok(words) = split(draw.text(upTo: 14, of: shellPieces)) else { return }
     if case let .ok(line) = join(words) { #expect(split(line) == .ok(words)) }
 }
+
+@Test
+func simpleWordsNeedNoQuotes() {
+    let word = "AZaz09-./:=@_+"
+    #expect(quote(word) == .ok(word))
+}

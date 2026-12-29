@@ -1,0 +1,24 @@
+import testing
+
+@Test
+func stridesStartAtTheFirstIncludedElementInEitherDirection(_ draw: testing.Draw) {
+    let low = draw.int(in: -12...12)
+    let high = draw.int(in: -12...12)
+    let stride = draw.int(in: -1...26)
+
+    // Select by distance from each end, independently of the view's stepping logic.
+    var forward: [Int] = []
+    var backward: [Int] = []
+    if stride > 0 {
+        for value in low...high {
+            if (value - low) % stride == 0 { forward = forward.appending(value) }
+            if (high - value) % stride == 0 { backward = backward.appending(value) }
+        }
+    }
+    // Ask for one extra item to detect a view that never stops.
+    let limit = forward.count + 1
+    #expect(closedView(low...high).stepBy(stride).take(limit).toArray() == forward)
+    #expect(reverseClosed(low...high).stepBy(stride).take(limit).toArray() == backward.reversed())
+    #expect(halfOpenView(low..<(high + 1)).stepBy(stride).take(limit).toArray() == forward)
+    #expect(reverseHalfOpen(low..<(high + 1)).stepBy(stride).take(limit).toArray() == backward.reversed())
+}
