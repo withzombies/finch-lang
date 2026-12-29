@@ -939,6 +939,7 @@ fn check_insert(values: [u8; 2], index: isize, full: bool) {
 /// Removing from a unique buffer releases only the removed element. Copying
 /// a shared one retains only those that remain. A missing index does neither.
 #[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::solver(minisat))]
 #[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(
     kani,
