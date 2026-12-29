@@ -118,9 +118,12 @@ fn every_call_that_stays_exists_in_the_library() {
             continue;
         } else {
             let folder = library.join(call.module);
-            let files = std::fs::read_dir(folder).unwrap();
-            files
-                .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
+            // Running the library tests can leave a .finch-cache beside the sources.
+            std::fs::read_dir(folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "finch") && path.is_file())
+                .map(|path| std::fs::read_to_string(path).unwrap())
                 .collect::<String>()
         };
         let name = format!("pub func {}", call.function);
