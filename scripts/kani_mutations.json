@@ -4559,11 +4559,19 @@
     "expect": "an empty result has no table"
   },
   {
+    "id": "set-subtract-keeps-shared-claim",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "        }\n        rt_rc_dec(lhs.cast());\n        rest",
+    "after": "        } else {\n            rt_rc_dec(lhs.cast());\n        }\n        rest",
+    "harness": "kani_proofs::set::algebra::proof_set_subtracting_shared",
+    "expect": "release the consumed claim once"
+  },
+  {
     "id": "set-difference-skips-right",
     "path": "crates/finch-rt/src/collections/set.rs",
     "before": "[[lhs, rhs], [rhs, lhs]]",
     "after": "[[lhs, rhs], [rhs, rhs]]",
-    "harness": "kani_proofs::set::algebra::proof_set_symmetric_difference",
+    "harness": "kani_proofs::set::algebra::proof_set_symmetric_difference_shared",
     "expect": "the result has exactly its elements"
   },
   {

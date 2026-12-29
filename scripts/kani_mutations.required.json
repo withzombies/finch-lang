@@ -894,9 +894,14 @@
     "set-fold-reads-result",
     "set-subtract-replaces-table"
   ],
+  "kani_proofs::set::algebra::proof_set_subtracting_shared": [
+    "set-subtract-keeps-shared-claim"
+  ],
   "kani_proofs::set::algebra::proof_set_symmetric_difference": [
-    "set-difference-skips-right",
     "set-keep-common-members"
+  ],
+  "kani_proofs::set::algebra::proof_set_symmetric_difference_shared": [
+    "set-difference-skips-right"
   ],
   "kani_proofs::set::algebra::proof_set_union": [
     "set-ignore-right-input"
