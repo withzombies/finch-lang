@@ -46,11 +46,9 @@ func collectionsWindowedNormalAndBounds() {
 
 @Test
 func collectionsPartitionedPreservesOrder() {
-    let split = partitioned([1, 2, 3, 4, 5, 6], by: { n in n % 2 == 0 })
-    #expect(split.0.count == 3)
-    #expect(split.0[0] == 2 && split.0[1] == 4 && split.0[2] == 6)
-    #expect(split.1.count == 3)
-    #expect(split.1[0] == 1 && split.1[1] == 3 && split.1[2] == 5)
+    let (even, odd) = partitioned([3, 6, 2, 1, 2, 5, 3], by: { n in n % 2 == 0 })
+    #expect(even == [6, 2, 2])
+    #expect(odd == [3, 1, 5, 3])
 }
 
 @Test
