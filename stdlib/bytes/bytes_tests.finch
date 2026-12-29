@@ -394,3 +394,19 @@ func zigZagVarintEncodingAndDecoding() {
     }
     #expect(r.isAtEnd())
 }
+
+@Test
+func aReaderCanSeekToEitherEndAndSkipExactlyWhatRemains() {
+    let reader = ByteReader.fromBytes([10, 20])
+    #expect(reader.seek(2).isOk && reader.isAtEnd())
+    #expect(reader.skip(0).isOk && reader.isAtEnd())
+    #expect(reader.seek(0).isOk && reader.remaining() == 2)
+    #expect(reader.skip(2).isOk && reader.isAtEnd())
+}
+
+@Test
+func aFullHexRowHasNoEmptyRowAfterIt() {
+    let row = "0123456789abcdef".utf8.toArray()
+    #expect(!hexdump(row).contains("\n"))
+    #expect(hexdump(row.appending(0)).contains("\n00000010"))
+}

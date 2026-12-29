@@ -1,5 +1,7 @@
 // Examples of styles, column widths, color policies and progress indicators.
 
+import testing
+
 @Test
 func termStylesAndShorthands() {
     let plain = Style.new().paint("hi")
@@ -141,4 +143,28 @@ func styledWidgetsJoinBeforeChoosingColor() {
     ])
     #expect(line.plain() == "[ok]--.#.##--")
     #expect(stripAnsi(line.render(mode: .always)) == line.plain())
+}
+
+@Test
+func progressIsClampedAndRoundedDown(_ draw: testing.Draw) {
+    let width = draw.int(in: 0...32)
+    let total = draw.int(in: -1...100)
+    let done = draw.int(in: -1...101)
+    var expected = ""
+    for column in 1...width {
+        let filled = total > 0 && column * total <= done * width
+        expected += if filled { "#" } else { "-" }
+    }
+    #expect(progressBar(completed: done, total: total, width: width, useUnicode: false) == expected)
+}
+
+@Test
+func emptySpansAndPaddingPreserveWholeCells() {
+    #expect(Line.from([Span.text("")]) == Line.from([]))
+    let line = Line.from([Span.text("鳥")])
+    #expect(line.paddedLeft(to: 1) == line && line.paddedRight(to: 1) == line)
+    #expect(line.paddedLeft(to: 3).render(mode: .never) == " 鳥")
+    #expect(line.paddedRight(to: 3).render(mode: .never) == "鳥 ")
+    #expect(line.truncated(to: 0) == Line.from([]))
+    #expect(line.truncated(to: 1, ellipsis: "…").render(mode: .never) == "…")
 }

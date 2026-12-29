@@ -74,3 +74,18 @@ func aCoinIsTheHighestBit() {
     let words = ScriptedWords(words: [1, UInt64(1) << 63, (UInt64(1) << 63) - 1])
     #expect(!words.coin() && words.coin() && !words.coin())
 }
+
+@Test
+func emptyDrawsAndOversizedRequestsHaveDefinedResults() {
+    let empty: [Int] = []
+    #expect(choice(empty) == .err(.emptyPopulation))
+    #expect(shuffled(empty) == .ok([]))
+    #expect(sample(empty, count: 0) == .ok([]))
+    #expect(sample([1], count: 0) == .ok([]))
+    #expect(sample(empty, count: 1) == .err(.invalidSampleCount(1, 0)))
+    #expect(bytes(0) == .ok([]))
+    let tooMany = 64 * 1024 * 1024 + 1
+    #expect(bytes(tooMany) == .err(.invalidByteCount(tooMany)))
+    #expect(int(in: Int.min..<(Int.min + 1)) == .ok(Int.min))
+    #expect(int(through: Int.max...Int.max) == .ok(Int.max))
+}
