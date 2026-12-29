@@ -107,7 +107,8 @@ impl ParamSig {
 }
 
 /// Bodies live only for the checking passes. All parsed blocks borrow the
-/// loader's syntax tree. The only owned blocks are generated test wrappers.
+/// loader's syntax tree. Generated test wrappers and trait property readers
+/// own their blocks.
 /// Keeping this table outside the signatures also lets the editor retain
 /// symbol information without retaining a second copy of the syntax tree.
 #[derive(Default)]

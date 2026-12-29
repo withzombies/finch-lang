@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use finch_diagnostics::Span;
-use finch_syntax::ast::{BinaryOp, Block};
+use finch_syntax::ast::{BinaryOp, Block, NodeId};
 
 use super::FnChecker;
 use super::methods::supports_operator;
@@ -23,6 +23,11 @@ impl FnChecker<'_> {
         let Some(rewriter) = self.ctx.rewriter.clone() else {
             return;
         };
+        // A generated trait property reader points at its impl for
+        // diagnostics. Only a parsed body has source to rewrite.
+        if syntax.id == NodeId::DUMMY {
+            return;
+        }
         if sig.is_test || self.ctx.in_test_file(sig.span) || self.bag.has_errors() {
             return;
         }

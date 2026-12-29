@@ -190,5 +190,10 @@ as they are:
 `while true`, the constants of a module and the default values of fields and
 parameters stay too.
 
+Only code you write can change. When an array's `last` property satisfies
+a trait, the compiler supplies the getter for `impl<T> HasLast for [T] {}`.
+There is no change on that line. If you write a getter that reads
+`self.cells.last`, the `collections` kind can try `first` there.
+
 **Reject** a kind that does not exist. `finch mutate --only borders` says that
 `--only` expects the names of kinds, and `finch help mutate` lists them.

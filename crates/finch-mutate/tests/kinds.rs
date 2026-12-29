@@ -84,6 +84,25 @@ func f(_ p: Point) -> Bool {
 }
 
 #[test]
+fn a_trait_property_changes_only_where_its_reader_was_written() {
+    let source = "trait HasLast {
+    associatedtype Item
+    var last: Self.Item?
+}
+impl<T> HasLast for [T] {}
+struct Row { let cells: [Int] }
+impl HasLast for Row {
+    var last: Int? { self.cells.last }
+}
+func tail<S: HasLast>(_ items: S) -> S.Item? { items.last }
+";
+    assert_eq!(
+        of(Kind::named("collections").unwrap(), source),
+        ["self.cells.last: first"]
+    );
+}
+
+#[test]
 fn tests_and_text_for_people_stay_as_they_are() {
     let source = "import log
 import streams
