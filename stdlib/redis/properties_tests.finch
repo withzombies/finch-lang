@@ -42,8 +42,6 @@ func anAcceptedReplyIsWrittenAndReadAgain(_ draw: testing.Draw) {
     let wire = draw.text(upTo: 14, of: respPieces).utf8.toArray()
     guard case let .complete(value, end) = parseResp(wire, from: 0) else { return }
     #expect(end <= wire.count)
-    // The writer leaves out the sign of a negative zero.
-    if f"{value!r}".contains("double(-0)") { return }
     guard case let .ok(again) = encodeResp(value) else { return }
     guard case let .complete(back, _) = parseResp(again, from: 0) else { #expect(false); return }
     #expect(f"{back!r}" == f"{value!r}")

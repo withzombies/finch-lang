@@ -12,7 +12,6 @@ import strings
 
 /// Formats a double the way RESP3 expects: `1.5`, `3`, `-0.25`, `1.25e20`, `inf`, `-inf`, `nan`.
 pub func formatDouble(_ value: Float64) -> String {
-    if value == 0.0 { return "0" }
     if !value.isFinite { return f"{value}" }
     let compact = f"{value:.15g}"
     let text = if Float64.parse(compact) == .ok(value) { compact } else { f"{value:.17g}" }

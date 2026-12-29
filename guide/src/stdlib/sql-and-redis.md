@@ -1488,7 +1488,9 @@ or a trigger body belongs to the original statement.
 Use `redis.parseResp` to read one RESP2 or RESP3 value from a buffer.
 On success it returns the offset immediately after the value. Keep any
 remaining bytes for the next call. A partial frame returns `.incomplete`.
-A malformed frame returns `.invalid`.
+A malformed frame returns `.invalid`. RESP3 doubles preserve the sign of
+zero. For example, `redis.formatDouble(-0.0)` returns `"-0"` and
+`redis.encodeResp(.double(-0.0))` writes `,-0` followed by CRLF.
 
 ```finch
 import redis
