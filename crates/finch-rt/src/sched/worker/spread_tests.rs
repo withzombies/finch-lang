@@ -81,8 +81,8 @@ impl Gate {
 
 impl Waiting {
     /// One task starts all others, as the accept loop of a server does.
-    /// `pause` runs in it after each start.
-    fn start(&mut self, rt: &Runtime, count: usize, pause: impl Fn() + Send + 'static) {
+    /// `pause` runs in it after each start. Return the worker of the starter.
+    fn start(&mut self, rt: &Runtime, count: usize, pause: impl Fn() + Send + 'static) -> usize {
         let (send, started) = std::sync::mpsc::channel();
         let starter = rt
             .spawn(move || {
@@ -98,6 +98,7 @@ impl Waiting {
         assert_eq!(starter.join_blocking(), TaskTerminal::Completed);
         self.0.extend(started);
         wait_until("some task never started", || rt.all_asleep());
+        Self::on(&starter)
     }
 
     /// Sleep until every other worker sleeps too, so that any could take the
@@ -144,10 +145,26 @@ impl Waiting {
     }
 }
 
-/// What `may_start` promises for tasks of one kind.
-fn assert_even(counts: &[usize]) {
-    let (least, most) = (counts.iter().min().unwrap(), counts.iter().max().unwrap());
-    assert!(*most <= least + least / 8 + 2, "{counts:?}");
+/// A worker still running the starter can miss a new task each time another
+/// worker claims it first. Use the least of the free workers as the lower
+/// bound, but check the upper bound on every worker, including the starter.
+fn spread_is_even(counts: &[usize], starter: Option<usize>) -> bool {
+    let least = counts
+        .iter()
+        .enumerate()
+        .filter_map(|(worker, &count)| (Some(worker) != starter).then_some(count))
+        .min()
+        .unwrap();
+    counts.iter().all(|&count| count <= least + least / 8 + 2)
+}
+
+#[test]
+fn only_the_starter_may_have_fewer_quiet_tasks() {
+    let quiet = [9, 9, 0, 9, 9, 8, 8, 8];
+    assert!(spread_is_even(&quiet, Some(2)));
+    assert!(!spread_is_even(&quiet, Some(0)));
+    assert!(!spread_is_even(&quiet, None));
+    assert!(!spread_is_even(&[7, 7, 11, 7, 7, 7, 7, 7], Some(2)));
 }
 
 #[test]
@@ -157,7 +174,7 @@ fn tasks_that_start_one_by_one_are_spread_evenly() {
     tasks.one_by_one(&rt, 50);
     let counts = tasks.spread(&rt);
     println!("{counts:?}");
-    assert_even(&counts);
+    assert!(spread_is_even(&counts, None), "{counts:?}");
     tasks.end(&rt, |_| true);
     assert_eq!(rt.live(), [0; WORKERS]);
 }
@@ -264,19 +281,38 @@ fn busy_tasks_do_not_make_up_for_missing_quiet_ones() {
     assert!(*counts.iter().max().unwrap() <= 8, "{counts:?}");
 }
 
-/// Clients that come one after the other and then stay quiet. Their start is
-/// soon forgotten, so every worker looks free, but none may collect them all.
+/// The starter is a task on one of the workers, as in an accept loop.
 #[test]
 fn quiet_tasks_that_come_slowly_do_not_gather_on_one_worker() {
     let rt = runtime(WORKERS);
     let mut tasks = Waiting::default();
-    tasks.start(&rt, 60, || {
+    let starter = tasks.start(&rt, 60, || {
         sleep_current_task(Duration::from_millis(30));
     });
     let counts = tasks.spread(&rt);
-    println!("{counts:?}");
-    assert_even(&counts);
     tasks.end(&rt, |_| true);
+    assert!(
+        spread_is_even(&counts, Some(starter)),
+        "{counts:?}, starter {starter}"
+    );
+}
+
+/// When the host starts the same clients, every worker can take a turn.
+#[test]
+fn quiet_tasks_from_outside_are_spread_evenly() {
+    let rt = runtime(WORKERS);
+    let mut tasks = Waiting::default();
+    for _ in 0..60 {
+        let gate = Arc::new(Gate::default());
+        let inside = Arc::clone(&gate);
+        let task = rt.spawn(move || inside.wait()).unwrap();
+        tasks.0.push((task, gate));
+        thread::sleep(Duration::from_millis(30));
+    }
+    wait_until("some task never started", || rt.all_asleep());
+    let counts = tasks.spread(&rt);
+    tasks.end(&rt, |_| true);
+    assert!(spread_is_even(&counts, None), "{counts:?}");
 }
 
 /// Wait until all others are forgotten, start tasks that run every 5 ms and
