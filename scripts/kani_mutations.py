@@ -148,7 +148,7 @@ def classify(case, code, output):
     return "caught"
 
 
-def prove(work, package, names, log, timeout, *, output="terse"):
+def prove(work, package, names, log, timeout, *, output="terse", peaks=None):
     args = ["cargo", "kani", "-p", package, "--lib", "--output-format", output, "--exact",
             "-Z", "unstable-options", "--harness-timeout", str(timeout),
             "-Z", "stubbing", "-Z", "function-contracts", "-Z", "mem-predicates"]
@@ -165,7 +165,10 @@ def prove(work, package, names, log, timeout, *, output="terse"):
             print("Revision", os.environ["GITHUB_SHA"], file=out)
         print("Command", *args, file=out, flush=True)
         # A changed proof can need far more memory than the proof itself.
-        watched = [sys.executable, "-I", str(Path(__file__).with_name("kani_memory.py")), "--", *args]
+        watched = [sys.executable, "-I", str(Path(__file__).with_name("kani_memory.py"))]
+        if peaks is not None:
+            watched += ["--peaks", str(peaks)]
+        watched += ["--", *args]
         result = subprocess.run(watched, cwd=work, env=env, stdout=out, stderr=subprocess.STDOUT)
     return result.returncode
 

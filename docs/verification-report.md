@@ -418,6 +418,9 @@ the code moves. Each example changes one implementation decision.
 
 | Injected change | Why the earlier proof missed it | What the check now observes |
 | --- | --- | --- |
+| `array-remove-retains-missing` | After a missed removal, cleanup reset the owner count before checking it. | The [removal proof](../crates/finch-rt/src/kani_proofs/array/edit.rs) checks that both owners remain when it retires the snapshot. |
+| `array-pop-shrinks-capacity`, `array-slice-keeps-source-capacity` | The elements and lengths were correct even with the wrong capacities. | The [array proofs](../crates/finch-rt/src/kani_proofs/array.rs) check that an in-place pop preserves capacity and a copied range has exactly the requested capacity. |
+| `table-remove-other-key`, `table-replace-keeps-old-value` | Removing the wrong key or putting the old value back gave the expected length and claim counts. | After counting retains and releases, the [table proof](../crates/finch-rt/src/kani_proofs/table.rs) looks up the edited key in the original storage. With one owner it checks the new value or absence. With two owners it checks the snapshot. |
 | `worker-toggle-permit` | The permit bit always started opposite the requested value. A toggle looked like a store. | The old and requested values vary independently. Repeating the same assignment preserves the worker's current task. |
 | `wire-read-swap` | Checking that a slice had eight bytes said nothing about their significance. | The [word proof](../crates/finch-rt/src/kani_proofs/batteries_crypto_regex.rs) reconstructs the number with shifts and checks the encoded bytes independently. |
 | `wire-write-inserts` | The length check covered reads. A writer could keep the entire old word as well as the new one. | The prefix, new word and remaining suffix must cover exactly the original length. |
@@ -549,8 +552,38 @@ member's descriptor before returning the known address. The
 [header proof](../crates/finch-abi/src/kani_proofs/headers.rs) checks
 `ObjHeader::desc_ptr` itself with two different descriptors.
 
-Run `FINCH_KANI_PEAKS=target/peaks.tsv ./scripts/verify-kani.sh runtime`
-to record peak memory for each runtime proof.
+The [byte array fixture](../crates/finch-rt/src/kani_proofs/array/fixtures.rs)
+can use local storage in Kani when the original array must survive the
+call. This keeps the types of the element callbacks visible to the solver.
+The fixture checks the alignment, offsets and exact allocation size.
+Even one byte of trailing padding could hide a write past the last slot.
+Buffers that can move and new results use the runtime allocator. Native
+tests and Miri use it for the inputs too.
+
+On macOS arm64, six array proofs took 87.7 seconds at `91bf56c1c` and
+37.4 seconds at `d08120b6b`. These are sums of Kani verification times
+averaged over two runs in opposite revision order. The largest solver
+RSS sample fell from 5,576 to 970 MiB. The runs used Kani 0.68.0 and
+CBMC 6.11.0 with the 8 GiB limit and one solver at a time. The removal
+proof uses MiniSat. All 17 required witnesses passed, up from 14.
+
+To measure those six proofs and the dictionary edit on the current tree,
+run the [measurement script](../scripts/kani_measure.py).
+
+```sh
+python3 -I scripts/kani_measure.py \
+  proof_array_append_alias proof_array_insert_copy proof_array_remove_claims \
+  proof_array_pop_transfer proof_array_set_snapshot proof_array_slice_claims \
+  proof_table_edit_claims
+```
+
+Each run builds a fresh copy, resolves full paths or unique names from the
+runtime proof inventory and checks that each selected proof ran once and
+reached its required cover goals. The default memory limit is 8 GiB and
+each proof has ten minutes. The script saves the log and `measurements.tsv`
+under `target/`. It samples solver RSS every half second. A blank peak
+means no sample could be assigned to that proof. For the full runtime
+group, run `FINCH_KANI_PEAKS=target/peaks.tsv ./scripts/verify-kani.sh runtime`.
 
 ### Cancellation during a join
 

@@ -5,6 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from kani_measure import measurements, select
 from kani_results import REQUIRED, validate
 
 
@@ -86,6 +87,45 @@ class ProofGate(unittest.TestCase):
                     report().replace("cover properties satisfied", "unknown format") + summary()):
             with self.subTest(log=log), self.assertRaises(ValueError):
                 validate(log, "example", ["one"])
+
+
+class FocusedMeasurements(unittest.TestCase):
+    def test_only_scheduled_runtime_names_resolve(self):
+        rows = [("runtime", "array::proof_read"), ("scheduler", "task::proof_read"),
+                ("streams", "cursor::proof_next"), ("finchc", "compiler::proof_other")]
+        self.assertEqual(select(rows, ["task::proof_read", "proof_next"]),
+                         ["task::proof_read", "cursor::proof_next"])
+        for requested, message in [
+            ([], "at least one"), (["proof_read"], "ambiguous"),
+            (["proof_re"], "unknown"), (["compiler::proof_other"], "unknown"),
+            (["proof_next", "cursor::proof_next"], "repeated"),
+        ]:
+            with self.subTest(requested=requested), self.assertRaisesRegex(ValueError, message):
+                select(rows, requested)
+
+    def test_selected_proofs_still_owe_every_required_witness(self):
+        name = "kani_proofs::array::edit::proof_array_remove_claims"
+        with self.assertRaisesRegex(ValueError, "expected at least 5"):
+            measurements(report(name, 4, 4) + summary(), [name], {})
+        with self.assertRaisesRegex(ValueError, "selection"):
+            measurements(report("other") + summary(), [name], {})
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            measurements(report(name, 5, 5) * 2 + summary(2), [name], {})
+
+    def test_each_proof_needs_one_time(self):
+        field = "Verification Time: 5.1s\n"
+        invalid = "Verification Time: unknown\n"
+        for replacement in ("", field * 2, invalid, field + invalid):
+            text = report().replace(field, replacement) + summary()
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(ValueError, "time"):
+                measurements(text, ["one"], {})
+
+    def test_unavailable_or_ambiguous_memory_samples_stay_blank(self):
+        names = ["a::read", "b::read", "a::write", "b::fast"]
+        text = "".join(report(name) for name in names) + summary(4)
+        result = measurements(text, names[::-1], {"read": 999, "write": 123})
+        self.assertEqual(result, (4, 16, [("a::read", 5.1, None), ("b::read", 5.1, None),
+                                          ("a::write", 5.1, 123), ("b::fast", 5.1, None)]))
 
 
 if __name__ == "__main__":
