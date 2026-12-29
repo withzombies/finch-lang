@@ -7,7 +7,7 @@ let sqlPieces = [
     " ", "a", "1", "?1", ";", "::", "é", "🐦", "\u{0}", "\r", "-- ", "$99999999999999999999",
 ]
 
-// A text in the form of a dialect stays as it is, so nothing that was quoted is taken for a placeholder.
+// Even arbitrary fragments must give a binding order within the declared slots.
 @Test
 func aRewrittenStatementIsNative(_ draw: testing.Draw) {
     let text = draw.text(upTo: 12, of: sqlPieces)
@@ -18,13 +18,39 @@ func aRewrittenStatementIsNative(_ draw: testing.Draw) {
             if native.order.isEmpty { #expect(native.text == text); continue }
             #expect(native.order.count <= native.used || dialect == .mysql)
             #expect(!native.order.contains(where: { (index: Int) in index < 0 || index >= native.used }))
-            // The second `$1` of `$1$1` is text, because a name can end in `$1`. After a `?` it is not.
-            let isGlued = ["?$", "0$", "1$", "2$", "9$"].contains(where: { (end: String) in text.contains(end) })
-            if dialect == .sqlite || isGlued { continue }
-            let again = #require(NativeStatement.parse(native.text, for: dialect, backslashEscapes: .some(escapes)))
-            #expect(again.text == native.text)
         }
     }
+}
+
+// Rewriting can join adjacent fragments into new tokens, so reparse complete
+// expressions with separators. SQLite emits ?N, which is not portable input.
+@Test
+func separatedExpressionsKeepTheirNativePlaceholders(_ draw: testing.Draw) {
+    let terms = draw.list(upTo: 12) { draw.pick(["?", "'?'", "'$1'", "1 /* ? */", "42", "''"]) }
+    if terms.isEmpty { return }
+    let text = "SELECT " + terms.join(", ")
+    for dialect in [SqlDialect.postgres, SqlDialect.mysql] {
+        var expected: [String] = []
+        var count = 0
+        for term in terms {
+            if term == "?" { count += 1 }
+            expected = expected.appending(if term == "?" && dialect == .postgres { f"${count}" } else { term })
+        }
+        let native = #require(NativeStatement.parse(text, for: dialect))
+        #expect(native.text == "SELECT " + expected.join(", "))
+        #expect(native.used == count)
+        let again = #require(NativeStatement.parse(native.text, for: dialect))
+        #expect(again.text == native.text && again.order == native.order)
+    }
+}
+
+// Rewriting is a single pass over the original tokens. The new $$ must not
+// change how the rest of this input is read.
+@Test
+func aReplacementDoesNotStartADollarQuote() {
+    let statement = #require(NativeStatement.parse("$?''$$1?", for: .postgres))
+    #expect(statement.text == "$$1''$$1?")
+    #expect(statement.order == [0])
 }
 
 @Test

@@ -1,0 +1,14 @@
+finch failure 1
+list 1: item
+int 0...35: 4
+list 1: item
+int 0...35: 0
+list 1: item
+int 0...35: 9
+list 1: item
+int 0...35: 4
+list 1: item
+int 0...35: 1
+list 1: item
+int 0...35: 0
+list 1: end
