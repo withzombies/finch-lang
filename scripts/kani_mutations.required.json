@@ -555,6 +555,9 @@
   "kani_proofs::mutex_abi::proof_mutex_c_abi_multi": [
     "mutex-abi-forget-one-unlock"
   ],
+  "kani_proofs::mutex_abi::proof_mutex_c_abi_multi_cancel": [
+    "mutex-abi-cancel-is-success"
+  ],
   "kani_proofs::mutex_abi::proof_mutex_c_abi_multi_refusals": [
     "mutex-abi-skip-null"
   ],

@@ -93,20 +93,24 @@ fn unexpected_trap(_: &crate::sync::mutex::MutexError) -> ! {
     panic!("a valid call never traps")
 }
 
-/// Takes the locks in array order, or none if the task is cancelled. The real
-/// function has no unsafe code. Its tests cover order, duplicates and cleanup.
+/// Take the locks in array order. The real function has no unsafe code.
+/// Its tests cover order, duplicates and cleanup.
 #[cfg(kani)]
 fn acquire<'a>(
     cores: &[&'a RawMutexCore],
     site: &'static str,
 ) -> Result<MultiMutexGuard<'a>, MutexError> {
-    if kani::any() {
-        return Err(MutexError::Interrupted(Interruption::Cancelled));
-    }
     for core in cores {
         assert!(core.lock_at(site).is_ok());
     }
     Ok(MultiMutexGuard::holding(cores))
+}
+
+// The other outcome of acquisition leaves no lock held. Giving each
+// outcome a proof keeps the two possible owner states separate.
+#[cfg(kani)]
+fn cancel<'a>(_: &[&'a RawMutexCore], _: &'static str) -> Result<MultiMutexGuard<'a>, MutexError> {
+    Err(MutexError::Interrupted(Interruption::Cancelled))
 }
 
 /// Room for as many mutexes, as in the objects of a program. No lock is made.
@@ -165,7 +169,7 @@ pub(super) fn proof_mutex_c_abi_single() {
 }
 
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(kani, kani::unwind(3))]
 #[cfg_attr(kani, kani::stub(crate::sync::bridge::scheduler_hooks, one_task))]
 #[cfg_attr(
     kani,
@@ -185,17 +189,37 @@ pub(super) fn proof_mutex_c_abi_single() {
     kani::stub(crate::sync::multi_lock::acquire_multi_cores, acquire)
 )]
 pub(super) fn proof_mutex_c_abi_multi() {
-    let mut objects = objects::<3>();
-    let [first, second, other] = objects.each_mut().map(MaybeUninit::as_mut_ptr);
+    check_multi(CallStatus::Ok);
+    #[cfg(kani)]
+    kani::cover!(true, "both locks were taken and released");
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(3)]
+#[kani::stub(crate::sync::bridge::scheduler_hooks, one_task)]
+#[kani::stub(crate::trap::mutex, unexpected_trap)]
+#[kani::stub(crate::sync::multi_lock::acquire_multi_cores, cancel)]
+pub(super) fn proof_mutex_c_abi_multi_cancel() {
+    check_multi(CallStatus::Cancel);
+    kani::cover!(true, "a cancelled call");
+}
+
+fn check_multi(expected: CallStatus) {
+    // Keep the three locks in distinct allocations. Only the two pointers
+    // passed across the ABI need to be contiguous.
+    let [mut a, mut b, mut c] = objects::<3>();
+    let (first, second, other) = (a.as_mut_ptr(), b.as_mut_ptr(), c.as_mut_ptr());
     let pair = [second, first];
     // SAFETY: The array and its locks outlive every call. Each lock is made
     // and ended once.
     unsafe {
-        for lock in [first, second, other] {
-            rt_mutex_init(lock);
-        }
+        rt_mutex_init(first);
+        rt_mutex_init(second);
+        rt_mutex_init(other);
         let status = rt_mutex_lock_multi(pair.as_ptr(), 2, SITE.as_ptr(), SITE.len());
-        if status == CallStatus::Ok.as_u8() {
+        assert!(status == expected.as_u8(), "return the acquisition status");
+        if expected == CallStatus::Ok {
             assert!(
                 held(first) && held(second) && !held(other),
                 "take exactly the locks in the array"
@@ -205,17 +229,14 @@ pub(super) fn proof_mutex_c_abi_multi() {
                 "keep the line of the call"
             );
             rt_mutex_unlock_multi(pair.as_ptr(), 2);
-            #[cfg(kani)]
-            kani::cover!(true, "both locks were taken and released");
-        } else {
-            assert!(status == CallStatus::Cancel.as_u8());
-            #[cfg(kani)]
-            kani::cover!(true, "a cancelled call");
         }
-        assert!(!held(first) && !held(second), "the caller owes no unlock");
-        for lock in [first, second, other] {
-            rt_mutex_destroy(lock);
-        }
+        assert!(
+            !held(first) && !held(second) && !held(other),
+            "the caller owes no unlock"
+        );
+        rt_mutex_destroy(first);
+        rt_mutex_destroy(second);
+        rt_mutex_destroy(other);
     }
 }
 

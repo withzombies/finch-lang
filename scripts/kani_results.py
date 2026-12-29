@@ -55,7 +55,8 @@ REQUIRED = {
         "kani_proofs::proof_obj_header_3bit_tag_roundtrip": 4,
     },
     "runtime": {
-        "kani_proofs::mutex_abi::proof_mutex_c_abi_multi": 2,
+        "kani_proofs::mutex_abi::proof_mutex_c_abi_multi": 1,
+        "kani_proofs::mutex_abi::proof_mutex_c_abi_multi_cancel": 1,
         "kani_proofs::mutex_abi::proof_mutex_c_abi_multi_refusals": 1,
         "kani_proofs::mutex_abi::proof_mutex_c_abi_single": 1,
         "kani_proofs::task_contracts::proof_first_dispatch_contract": 2,

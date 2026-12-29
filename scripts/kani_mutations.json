@@ -475,6 +475,14 @@
     "expect": "do not visit fields during a turn"
   },
   {
+    "id": "mutex-abi-cancel-is-success",
+    "path": "crates/finch-rt/src/sync/mutex.rs",
+    "before": "guard.disarm();\n            CallStatus::Ok.as_u8()\n        }\n        Err(MutexError::Interrupted(_)) => CallStatus::Cancel.as_u8(),",
+    "after": "guard.disarm();\n            CallStatus::Ok.as_u8()\n        }\n        Err(MutexError::Interrupted(_)) => CallStatus::Ok.as_u8(),",
+    "harness": "kani_proofs::mutex_abi::proof_mutex_c_abi_multi_cancel",
+    "expect": "return the acquisition status"
+  },
+  {
     "id": "mutex-abi-forget-one-unlock",
     "path": "crates/finch-rt/src/sync/mutex.rs",
     "before": "    for core in cores {\n        core.unlock();",
