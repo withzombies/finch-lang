@@ -79,6 +79,7 @@ DIRECT = {
     "finch-syntax": {
         "lexer::contracts::proof_cursor_byte_offset": "super::cursor::Cursor::peek_byte_at",
         "lexer::contracts::proof_closing_hashes": "super::strings::has_hashes",
+        "lexer::contracts::proof_closing_hashes_of_three_quotes": "super::strings::has_hashes",
     },
     # Runs only in build scripts, has no unsafe code and is tested in full.
     "finch-stamp": {},

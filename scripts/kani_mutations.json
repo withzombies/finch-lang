@@ -4755,7 +4755,7 @@
     "path": "crates/finch-rt/src/sched/callers.rs",
     "before": "self.frame = waiting.map_or(std::ptr::null(), |waiting| waiting.frame);",
     "after": "self.frame = std::ptr::null();",
-    "harness": "kani_proofs::scope_and_sync::proof_trap_caller_outside_the_library",
+    "harness": "kani_proofs::scope_and_sync::proof_trap_caller_below_a_new_stack",
     "expect": "the walk names the first caller outside the library"
   },
   {
@@ -5173,5 +5173,37 @@
     "after": "        answer(signal, Answer::Note)?;",
     "harness": "kani_proofs::signals::proof_an_ignored_signal_stays_ignored",
     "expect": "a signal stays ignored, and any other is noted"
+  },
+  {
+    "id": "atomic-add-gives-old",
+    "path": "crates/finch-rt/src/sync/atomic.rs",
+    "before": "self.inner.try_add(delta)\n    }",
+    "after": "self.inner.try_fetch_add(delta)\n    }",
+    "harness": "kani_proofs::scope_and_sync::proof_atomic_checked_overflow",
+    "expect": "an addition returns the sum or its operands"
+  },
+  {
+    "id": "syntax-triple-quote-offset",
+    "path": "crates/finch-syntax/src/lexer/strings.rs",
+    "before": "cursor.peek_byte_at(offset.saturating_add(i))",
+    "after": "cursor.peek_byte_at(offset.min(2).saturating_add(i))",
+    "harness": "lexer::contracts::proof_closing_hashes_of_three_quotes",
+    "expect": "|result: &bool| *result == super::contracts::hashes_follow(cursor, offset, count)"
+  },
+  {
+    "id": "array-full-loses-start",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "insert_at(buf, insertion_index(index, (*buf).len), elem_ptr)",
+    "after": "insert_at(buf, insertion_index(index.max(1), (*buf).len), elem_ptr)",
+    "harness": "kani_proofs::array::edit::proof_array_insert_full_start",
+    "expect": "insert lost the order"
+  },
+  {
+    "id": "array-full-loses-end",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "insert_at(buf, insertion_index(index, (*buf).len), elem_ptr)",
+    "after": "insert_at(buf, insertion_index(index.min(1), (*buf).len), elem_ptr)",
+    "harness": "kani_proofs::array::edit::proof_array_insert_full_end",
+    "expect": "insert lost the order"
   }
 ]

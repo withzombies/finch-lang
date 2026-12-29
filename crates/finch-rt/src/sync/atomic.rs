@@ -198,11 +198,11 @@ pub extern "C" fn rt_atomic_new(initial: i64) -> *mut RtAtomic {
 /// # Safety
 /// The caller holds a live counter for the duration of the returned borrow.
 // SAFETY: Callers hold a pin on a counter created by rt_atomic_new.
-// KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+// KANI: proof_atomic_c_abi_lifecycle
 #[inline]
 unsafe fn counter<'a>(atomic: *const RtAtomic) -> &'a AtomicSlot {
     // SAFETY: The caller holds the allocation alive, including its payload.
-    // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+    // KANI: proof_atomic_c_abi_lifecycle
     match unsafe { handle_ref::<AtomicSlot>(atomic, &ATOMIC_DESC) } {
         Some(counter) => counter,
         None => std::process::abort(),
@@ -232,11 +232,11 @@ pub unsafe extern "C" fn rt_module_atomic(
 ///
 /// # Safety
 /// `atomic` must be a valid non-null pointer returned by `rt_atomic_new`.
-// KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+// KANI: proof_atomic_c_abi_lifecycle
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_atomic_read(atomic: *const RtAtomic) -> i64 {
     // SAFETY: Caller guarantees `atomic` is a valid live `RtAtomic` pointer.
-    // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+    // KANI: proof_atomic_c_abi_lifecycle
     unsafe { counter(atomic).read() }
 }
 
@@ -245,11 +245,11 @@ pub unsafe extern "C" fn rt_atomic_read(atomic: *const RtAtomic) -> i64 {
 ///
 /// # Safety
 /// `atomic` must be a valid non-null pointer returned by `rt_atomic_new`.
-// KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+// KANI: proof_atomic_c_abi_lifecycle
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_atomic_store(atomic: *mut RtAtomic, value: i64) {
     // SAFETY: Caller guarantees `atomic` is a valid live `RtAtomic` pointer.
-    // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+    // KANI: proof_atomic_c_abi_lifecycle
     unsafe { counter(atomic).store(value) };
 }
 
@@ -259,12 +259,12 @@ pub unsafe extern "C" fn rt_atomic_store(atomic: *mut RtAtomic, value: i64) {
 ///
 /// # Safety
 /// `atomic` must be a valid non-null pointer returned by `rt_atomic_new`.
-// KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+// KANI: proof_atomic_c_abi_lifecycle
 #[runtime(names_caller)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_atomic_add(atomic: *mut RtAtomic, delta: i64) -> i64 {
     // SAFETY: Caller guarantees `atomic` is a valid live `RtAtomic` pointer.
-    // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+    // KANI: proof_atomic_c_abi_lifecycle
     match unsafe { counter(atomic).try_add(delta) } {
         Ok(next) => next,
         Err(err) => crate::trap::atomic_overflow("add", err.current, err.delta),
@@ -277,12 +277,12 @@ pub unsafe extern "C" fn rt_atomic_add(atomic: *mut RtAtomic, delta: i64) -> i64
 ///
 /// # Safety
 /// `atomic` must be a valid non-null pointer returned by `rt_atomic_new`.
-// KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+// KANI: proof_atomic_c_abi_lifecycle
 #[runtime(names_caller)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_atomic_fetch_add(atomic: *mut RtAtomic, delta: i64) -> i64 {
     // SAFETY: Caller guarantees `atomic` is a valid live `RtAtomic` pointer.
-    // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+    // KANI: proof_atomic_c_abi_lifecycle
     match unsafe { counter(atomic).try_fetch_add(delta) } {
         Ok(prev) => prev,
         Err(err) => crate::trap::atomic_overflow("fetchAdd", err.current, err.delta),
@@ -293,10 +293,10 @@ pub unsafe extern "C" fn rt_atomic_fetch_add(atomic: *mut RtAtomic, delta: i64) 
 ///
 /// # Safety
 /// `atomic` must be null or a live handle, with one claim transferred to this call.
-// KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+// KANI: proof_atomic_c_abi_lifecycle
 pub unsafe fn rt_atomic_free(atomic: *mut RtAtomic) {
     // SAFETY: The caller transfers one live claim or null.
-    // KANI: proof_atomic_c_abi_lifecycle_and_checked_overflow
+    // KANI: proof_atomic_c_abi_lifecycle
     unsafe { rt_rc_dec_acyclic(atomic) };
 }
 

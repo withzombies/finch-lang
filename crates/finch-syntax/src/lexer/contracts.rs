@@ -94,44 +94,37 @@ fn proof_raw_string_opener() {
     }
 }
 
-// Check the whole suffix as a slice, independently of the lexer's
-// byte-by-byte loop and saturating offset arithmetic.
+// Check that the whole range fits before reading a byte. The lexer instead
+// uses saturating offsets for individual lookups.
 pub(super) fn hashes_follow(cursor: &Cursor<'_>, offset: usize, count: usize) -> bool {
-    count == 0
-        || cursor
-            .rest()
-            .as_bytes()
-            .get(offset..)
-            .and_then(|rest| rest.get(..count))
-            .is_some_and(|suffix| suffix.iter().all(|&byte| byte == b'#'))
+    if count == 0 {
+        return true;
+    }
+    let bytes = cursor.rest().as_bytes();
+    if offset > bytes.len() || count > bytes.len() - offset {
+        return false;
+    }
+    let mut i = offset;
+    while i < offset + count {
+        if bytes[i] != b'#' {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
+/// Every truncation of an ordinary string's end after a multibyte character.
 #[cfg_attr(kani, kani::proof_for_contract(super::strings::has_hashes))]
+#[cfg_attr(kani, kani::stub_verified(super::cursor::Cursor::peek_byte_at))]
 #[cfg_attr(kani, kani::unwind(4))]
 #[cfg_attr(not(kani), test)]
 fn proof_closing_hashes() {
     #[cfg(kani)]
     {
-        // Exercise every truncation of both delimiter forms after a
-        // multibyte character.
-        let triple: bool = kani::any();
-        let source = if !triple { "é\"##x\n" } else { "é\"\"\"##" };
-        let end = 2 + usize::from(kani::any::<u8>() % 6);
-        let mut cursor = Cursor::new(FileId::new(0), &source[..end]);
-        cursor.bump();
-        let quote = match kani::any::<u8>() {
-            0 => 1,
-            1 => 3,
-            _ => usize::MAX,
-        };
-        let count: usize = kani::any();
-        let closes = has_hashes(&cursor, quote, count);
+        let (end, quote, count, closes) = check_truncated("é\"##x\n");
         kani::cover!(
-            triple && quote == 3 && count == 2 && closes,
-            "two hashes after a triple quote"
-        );
-        kani::cover!(
-            !triple && end == 4 && quote == 1 && count == 2 && !closes,
+            end == 4 && quote == 1 && count == 2 && !closes,
             "incomplete closing delimiter"
         );
         kani::cover!(count == 0 && closes, "ordinary string");
@@ -141,7 +134,51 @@ fn proof_closing_hashes() {
         );
     }
     #[cfg(not(kani))]
-    for source in ["", "\"", "\"#", "\"##x", "\"#é", "\"\"\"##"] {
+    check_all(&["", "\"", "\"#", "\"##x", "\"#é"]);
+}
+
+/// The same for the end of a multiline string.
+#[cfg_attr(kani, kani::proof_for_contract(super::strings::has_hashes))]
+#[cfg_attr(kani, kani::stub_verified(super::cursor::Cursor::peek_byte_at))]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(not(kani), test)]
+fn proof_closing_hashes_of_three_quotes() {
+    #[cfg(kani)]
+    {
+        let (end, quote, count, closes) = check_truncated("é\"\"\"##");
+        kani::cover!(
+            quote == 3 && count == 2 && closes,
+            "two hashes after a triple quote"
+        );
+        kani::cover!(
+            end == 6 && quote == 3 && count == 2 && !closes,
+            "one hash is missing"
+        );
+    }
+    #[cfg(not(kani))]
+    check_all(&["\"\"\"", "\"\"\"#", "\"\"\"##"]);
+}
+
+/// Calls `has_hashes` behind the first character of `source`, which ends
+/// after two to seven bytes. One symbolic slice keeps a single call to the
+/// contract in each proof.
+#[cfg(kani)]
+fn check_truncated(source: &str) -> (usize, usize, usize, bool) {
+    let quote = match kani::any::<u8>() {
+        0 => 1,
+        1 => 3,
+        _ => usize::MAX,
+    };
+    let count: usize = kani::any();
+    let end = 2 + usize::from(kani::any::<u8>() % 6);
+    let mut cursor = Cursor::new(FileId::new(0), &source[..end]);
+    cursor.bump();
+    (end, quote, count, has_hashes(&cursor, quote, count))
+}
+
+#[cfg(not(kani))]
+fn check_all(sources: &[&str]) {
+    for source in sources {
         let cursor = Cursor::new(FileId::new(0), source);
         for quote in [1, 3, usize::MAX] {
             for count in [0, 1, 2, usize::MAX] {

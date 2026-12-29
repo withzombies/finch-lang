@@ -33,6 +33,8 @@ pub(super) fn run_smoke_proofs() {
     proof_array_append_shared();
     proof_array_insert_order();
     proof_array_insert_full();
+    proof_array_insert_full_start();
+    proof_array_insert_full_end();
     proof_array_insert_copy();
     proof_array_remove_claims();
     proof_array_shared_edit();
@@ -654,17 +656,27 @@ fn check_append_shared(private: bool) {
 pub(in crate::kani_proofs) fn proof_array_insert_order() {
     // A constant index keeps the size of each shift concrete.
     // `proof_insertion_index_contract` checks every other one.
+    let check = |index| {
+        check_insert(kani::any(), index, false);
+        #[cfg(kani)]
+        {
+            kani::cover!(index < 0, "clamp to the start");
+            kani::cover!(index == 1, "insert between two elements");
+            kani::cover!(index == 3, "clamp to the end");
+        }
+    };
     both_choices(|start| {
         if start {
-            check_insert(kani::any(), -1, false);
+            check(-1);
         } else {
-            both_choices(|end| check_insert(kani::any(), if end { 3 } else { 1 }, false));
+            both_choices(|end| check(if end { 3 } else { 1 }));
         }
     });
 }
 
-/// A full array is enlarged before the elements move. The proof is separate
-/// so that the solver sees one allocation path at a time.
+/// A full array is enlarged before the elements move. Each position has a
+/// proof of its own, because three moves in new storage at once took more than
+/// 8 GB. `proof_insertion_index_contract` checks every other index.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(4))]
 #[cfg_attr(
@@ -697,15 +709,85 @@ pub(in crate::kani_proofs) fn proof_array_insert_order() {
     kani::stub(crate::collections::array::enlarge, fixtures::enlarge_bytes)
 )]
 pub(in crate::kani_proofs) fn proof_array_insert_full() {
-    // A constant index keeps the size of each shift concrete.
-    // `proof_insertion_index_contract` checks every other one.
-    both_choices(|start| {
-        if start {
-            check_insert(kani::any(), -1, true);
-        } else {
-            both_choices(|end| check_insert(kani::any(), if end { 3 } else { 1 }, true));
-        }
-    });
+    check_insert(kani::any(), 1, true);
+    #[cfg(kani)]
+    kani::cover!(true, "insert between two elements");
+}
+
+/// The same before the first element, where both others move.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::destroy::destroy_object_iterative,
+        fixtures::reject_nested_drop
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::read_array_meta, fixtures::byte_meta)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::array::with_aligned_temp,
+        crate::kani_proofs::table::byte_temp
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::enlarge, fixtures::enlarge_bytes)
+)]
+pub(in crate::kani_proofs) fn proof_array_insert_full_start() {
+    check_insert(kani::any(), -1, true);
+    #[cfg(kani)]
+    kani::cover!(true, "clamp to the start");
+}
+
+/// The same behind the last element, where none moves.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::destroy::destroy_object_iterative,
+        fixtures::reject_nested_drop
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::read_array_meta, fixtures::byte_meta)
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(
+        crate::collections::array::with_aligned_temp,
+        crate::kani_proofs::table::byte_temp
+    )
+)]
+#[cfg_attr(
+    kani,
+    kani::stub(crate::collections::array::enlarge, fixtures::enlarge_bytes)
+)]
+pub(in crate::kani_proofs) fn proof_array_insert_full_end() {
+    check_insert(kani::any(), 3, true);
+    #[cfg(kani)]
+    kani::cover!(true, "clamp to the end");
 }
 
 /// A shared array lends its elements to the copy, which takes a claim for
@@ -809,12 +891,6 @@ fn check_insert(values: [u8; 2], index: isize, full: bool) {
         retire(next);
     }
     no_leak();
-    #[cfg(kani)]
-    {
-        kani::cover!(index < 0, "clamp to the start");
-        kani::cover!(index == 1, "insert between two elements");
-        kani::cover!(index == 3, "clamp to the end");
-    }
 }
 
 /// Removing from a unique buffer releases only the removed element. Copying

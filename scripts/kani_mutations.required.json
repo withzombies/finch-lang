@@ -124,6 +124,12 @@
   "kani_proofs::array::edit::proof_array_insert_full": [
     "array-insert-keeps-old-buffer"
   ],
+  "kani_proofs::array::edit::proof_array_insert_full_end": [
+    "array-full-loses-end"
+  ],
+  "kani_proofs::array::edit::proof_array_insert_full_start": [
+    "array-full-loses-start"
+  ],
   "kani_proofs::array::edit::proof_array_insert_order": [
     "array-insert-ignores-index",
     "array-insert-short-shift"
@@ -817,6 +823,9 @@
     "worker-no-task",
     "worker-toggle-permit"
   ],
+  "kani_proofs::scope_and_sync::proof_atomic_checked_overflow": [
+    "atomic-add-gives-old"
+  ],
   "kani_proofs::scope_and_sync::proof_child_has_one_runner": [
     "claim-keep-queued-task"
   ],
@@ -1202,6 +1211,9 @@
   ],
   "lexer::contracts::proof_closing_hashes": [
     "syntax-miss-first-hash"
+  ],
+  "lexer::contracts::proof_closing_hashes_of_three_quotes": [
+    "syntax-triple-quote-offset"
   ],
   "lexer::contracts::proof_cursor_byte_offset": [
     "syntax-byte-offset-wrap"
