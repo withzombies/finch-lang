@@ -1860,6 +1860,14 @@
     "expect": "count each once"
   },
   {
+    "id": "set-intersection-merges-into-right",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "unsafe { select([[lhs, rhs]], true) }",
+    "after": "unsafe {\n        let common = select([[lhs, rhs]], true);\n        rt_set_union(rhs.cast_mut(), lhs);\n        common\n    }",
+    "harness": "kani_proofs::set::algebra::proof_set_intersection",
+    "expect": "intersection preserves the borrowed right set"
+  },
+  {
     "id": "set-invert-intersection",
     "path": "crates/finch-rt/src/collections/set.rs",
     "before": "select([[lhs, rhs]], true)",

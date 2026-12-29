@@ -336,7 +336,11 @@ pub(in crate::kani_proofs) fn proof_set_intersection() {
             assert!(bits == common, "keep the common elements");
             assert!(out != lhs && out != rhs && claims(out) == 1);
             assert!(claims(lhs) == 1 && elements(lhs) == 6);
-            assert!(claims(rhs) == 1);
+            let original = if equal { 6 } else { 12 };
+            assert!(
+                claims(rhs) == 1 && elements(rhs) == original,
+                "intersection preserves the borrowed right set"
+            );
             #[cfg(kani)]
             {
                 kani::cover!(equal && bits == 6, "same elements in opposite order");
@@ -592,6 +596,7 @@ fn native_algebra_all_three_key_subsets() {
             }
             let common = rt_set_intersection(l, r);
             assert_eq!(elements(common), a & b);
+            assert_eq!((elements(l), elements(r)), (a, b));
             release(common);
             assert_eq!(rt_set_is_subset(l, r), a & !b == 0);
             assert_eq!(rt_set_is_disjoint(l, r), a & b == 0);

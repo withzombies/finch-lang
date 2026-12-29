@@ -876,6 +876,7 @@
     "set-subtract-alias-shortcut"
   ],
   "kani_proofs::set::algebra::proof_set_intersection": [
+    "set-intersection-merges-into-right",
     "set-invert-intersection"
   ],
   "kani_proofs::set::algebra::proof_set_subtract_disjoint": [
