@@ -85,6 +85,8 @@ func aBrokenFileIsRefused() {
         (smallFile(kinds: [far, far]), "invalid UTC offset 93600 for 'z'"),
         (smallFile(times: [200, 100]), "transitions out of order for 'z'"), (smallFile(times: [100, 100]), "transitions out of order for 'z'"),
         (smallFile(names: "A\0"), "out-of-range abbreviation index 2 for 'z'"),
+        (smallFile(names: "A\0BC"), "unterminated abbreviation table for 'z'"),
+        (smallFile(version: "\0").appending(0), "trailing bytes in TZif v1 for 'z'"),
         (smallFile(footer: "nonsense"), "invalid TZif footer 'nonsense' for 'z'"), (smallFile(footer: "A-26"), "invalid UTC offset in TZif footer for 'z'"),
         (smallFile(footer: "A-26B-1,J1,J2"), "invalid UTC offset in TZif footer for 'z'"), (smallFile(footer: "A0B-26,J1,J2"), "invalid UTC offset in TZif footer for 'z'"),
     ]

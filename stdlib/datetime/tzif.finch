@@ -405,6 +405,11 @@ func parseTzifBlock(
 
     let abbrevs = mapTzPack(reader.readExact(header.charCnt), f"truncated abbreviations for '{tzName}'")?
 
+    // Every designation index is in bounds, so a final NUL terminates every suffix.
+    if abbrevs.last != .some(0) {
+        return .err(.unknownTimeZone(f"unterminated abbreviation table for '{tzName}'"))
+    }
+
     let leapRecordSize = if is64Bit { 12 } else { 8 }
     let skipTail = header.leapCnt * leapRecordSize + header.isStdCnt + header.isUtCnt
     mapTzPack(reader.skip(skipTail), f"truncated TZif tail metadata for '{tzName}'")?

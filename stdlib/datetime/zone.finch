@@ -80,6 +80,9 @@ impl TimeZone {
             header = readTzifHeader(reader, tzName: name)?
         }
         let block = parseTzifBlock(reader, header: header, is64Bit: wide, tzName: name)?
+        if !wide && reader.remaining() != 0 {
+            return .err(.unknownTimeZone(f"trailing bytes in TZif v1 for '{name}'"))
+        }
         var footerRule: PosixTzRule? = nil
         if wide && reader.remaining() > 0 {
             let remBytes = mapTzPack(reader.readExact(reader.remaining()), f"truncated TZif footer for '{name}'")?

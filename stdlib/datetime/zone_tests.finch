@@ -143,7 +143,7 @@ func zonedRfc9557RoundtripAndOffsetMismatchRejection() {
     #expect(Zoned.parseRfc9557("2026-12-17T10:16:47-04:00[America/New_York]").isErr)
     // Missing [TimeZone] annotation must be rejected
     #expect(Zoned.parseRfc9557("2026-12-17T10:16:47-05:00").isErr)
-    for suffix in ["[", "[]", "[!]", "[UTC]tail", "[UTC][!unknown=value]"] {
+    for suffix in ["[", "[]", "[!]", "[Z]", "[!Z]", "[UTC]tail", "[UTC][!unknown=value]"] {
         #expect(Zoned.parseRfc9557("2026-12-17T15:16:47Z" + suffix).isErr)
     }
     // Fixed offset and UTC annotations roundtrip

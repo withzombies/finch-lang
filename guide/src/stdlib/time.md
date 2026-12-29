@@ -375,16 +375,23 @@ time from outside the program, because a year must be in `0...9999`.
 
 ### Reading a timestamp with a zone
 
+`TimeZone.fromTzifBytes` rejects a TZif abbreviation table without a final
+NUL byte. Version 1 must end after the data block. Later versions can
+include a footer with daylight saving rules.
+
 In [RFC 9557](https://www.rfc-editor.org/rfc/rfc9557.html#section-3.4),
 `Z` and `-00:00` give a UTC instant and leave the local offset open.
 `Zoned.parseRfc9557` uses the bracketed zone to find the local clock
 reading. An explicit local offset, including `+00:00`, must agree with
-that zone. For example, New York was four hours behind UTC in July.
+that zone. Use `[UTC]` or `[+00:00]` for UTC. The `Z` in a timestamp
+does not name a zone inside brackets, so `[Z]` is rejected.
+For example, New York was four hours behind UTC in July.
 
 ```finch
 import datetime
 
 func main() -> Result<Void, DateTimeError> {
+    precondition(Zoned.parseRfc9557("2026-07-15T02:30:00Z[Z]").isErr)
     let local = Zoned.parseRfc9557("2026-07-15T02:30:00Z[America/New_York]")?
     precondition(local.toRfc3339() == "2026-07-14T22:30:00-04:00")
     precondition(Zoned.parseRfc9557("2026-07-15T02:30:00+00:00[America/New_York]").isErr)

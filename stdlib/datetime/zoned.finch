@@ -159,7 +159,7 @@ impl Zoned {
         }
         validateRfc9557Suffixes(text, from: bracketEnd + 1)?
         let (inst, assertedOffset) = timestampParts(rfc3339Part, beforeZero: isOwn, offsetSeconds: isOwn)?
-        let tz: TimeZone = if tzName == "UTC" || tzName == "Z" {
+        let tz: TimeZone = if tzName == "UTC" {
             TimeZone.utc()
         } else if tzName.hasPrefix("+") || tzName.hasPrefix("-") {
             TimeZone.fixed(timestampOffset(tzName, seconds: isOwn)?)
