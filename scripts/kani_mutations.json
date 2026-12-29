@@ -4280,7 +4280,7 @@
     "before": "if len == cap {",
     "after": "if len <= cap {",
     "harness": "kani_proofs::array::edit::proof_array_insert_order",
-    "expect": "an insertion with room must not grow the array"
+    "expect": "an array with room must not grow"
   },
   {
     "id": "array-insert-copies-unique",
@@ -4679,6 +4679,14 @@
     "expect": "a string has no array elements"
   },
   {
+    "id": "array-push-grows-shared-with-room",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "alloc_array_buffer(shared_cow_push_cap(len, cap), *ops);",
+    "after": "alloc_array_buffer(next_growth_cap(cap, len + 1), *ops);",
+    "harness": "kani_proofs::array::edit::proof_array_push_with_room",
+    "expect": "push must keep spare capacity"
+  },
+  {
     "id": "array-push-growth-retains",
     "path": "crates/finch-rt/src/collections/array_edit.rs",
     "before": "transfer(ops, new, slot, 1, Transfer::Move);",
@@ -5052,6 +5060,22 @@
     "related": [
       "a turn waits behind a cancellation"
     ]
+  },
+  {
+    "id": "array-append-all-grows-exact-fit",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "} else if needed > (*buf).cap {",
+    "after": "} else if needed >= (*buf).cap {",
+    "harness": "kani_proofs::array::edit::proof_array_append_all_with_room",
+    "expect": "an array with room must not grow"
+  },
+  {
+    "id": "array-append-all-grows-shared-with-room",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "alloc_array_buffer(needed.max((*buf).cap), meta.ops);",
+    "after": "alloc_array_buffer(next_growth_cap((*buf).cap, needed), meta.ops);",
+    "harness": "kani_proofs::array::edit::proof_array_append_all_with_room",
+    "expect": "append all must keep spare capacity"
   },
   {
     "id": "array-append-all-repeats-tail",

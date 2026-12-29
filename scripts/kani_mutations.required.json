@@ -141,6 +141,9 @@
     "array-push-frees-early",
     "array-push-growth-retains"
   ],
+  "kani_proofs::array::edit::proof_array_push_with_room": [
+    "array-push-grows-shared-with-room"
+  ],
   "kani_proofs::array::edit::proof_array_remove_claims": [
     "array-remove-claims-removed",
     "array-remove-short-shift",
@@ -1281,6 +1284,10 @@
     "array-append-all-repeats-tail",
     "array-append-all-skips-retain",
     "array-append-all-swaps-operands"
+  ],
+  "kani_proofs::array::edit::proof_array_append_all_with_room": [
+    "array-append-all-grows-exact-fit",
+    "array-append-all-grows-shared-with-room"
   ],
   "kani_proofs::array::edit::proof_array_append_shared": [
     "array-append-all-keeps-children-private"
