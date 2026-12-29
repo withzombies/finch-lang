@@ -1278,6 +1278,7 @@
     "poll-forgets-active-cancellation"
   ],
   "kani_proofs::array::edit::proof_array_append_all": [
+    "array-append-all-repeats-tail",
     "array-append-all-skips-retain",
     "array-append-all-swaps-operands"
   ],

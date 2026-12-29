@@ -389,18 +389,28 @@ fn check_direct_edit(push: bool, value: u8) {
     kani::stub(crate::collections::array::enlarge, fixtures::enlarge_bytes)
 )]
 pub(in crate::kani_proofs) fn proof_array_append_all() {
-    edit_cases(|copy, full| check_append_all(kani::any(), copy, full));
+    edit_cases(|copy, full| {
+        #[cfg(kani)]
+        check_append_all(kani::any(), copy, full);
+        #[cfg(not(kani))]
+        for bytes in [[255, 0], [128, 0]] {
+            check_append_all(bytes, copy, full);
+        }
+    });
 }
 
-fn check_append_all(value: u8, copy: bool, full: bool) {
-    let first = value & 127;
+fn check_append_all(bytes: [u8; 2], copy: bool, full: bool) {
+    // The prefix and the last byte log the same retain event. Choose them
+    // independently so taking the prefix from the wrong array is visible.
+    let prefix = bytes[0] | 128;
+    let first = bytes[1] & 127;
     // SAFETY: The fixture initializes the slot before publishing the length
     // and keeps a claim on both operands of a copy.
     unsafe {
         let more = pair(first, false);
         let old = rt_array_new(if full { 1 } else { 3 }, &BYTE_OPS);
         let slot = rt_array_data_ptr(old).cast_mut();
-        slot.write(!first);
+        slot.write(prefix);
         (*old).len = 1;
         if copy {
             (*old).header.count.store(2, Relaxed);
@@ -418,14 +428,14 @@ fn check_append_all(value: u8, copy: bool, full: bool) {
         // One comparison of the whole would need another round of unwinding.
         let [a, b, c] = rt_array_data_ptr(next).cast::<[u8; 3]>().read();
         assert!(
-            a == !first && b == first && c == !first,
+            a == prefix && b == first && c == !first,
             "append all lost the order"
         );
         retire(next);
         retire_original(more, first);
         if copy {
             assert!(
-                rt_array_len(old) == 1 && slot.read() == !first,
+                rt_array_len(old) == 1 && slot.read() == prefix,
                 "old snapshot changed"
             );
             retire(old);
@@ -438,6 +448,7 @@ fn check_append_all(value: u8, copy: bool, full: bool) {
         kani::cover!(!copy && full, "enlarge the array once");
         kani::cover!(copy && !full, "copy a shared array");
         kani::cover!(copy && full, "copy a full shared array");
+        kani::cover!(copy && prefix != !first, "copy two distinct ends");
     }
 }
 
