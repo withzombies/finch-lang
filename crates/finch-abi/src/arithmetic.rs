@@ -161,7 +161,8 @@ mod tests {
 
     #[test]
     fn a_float_loses_its_fraction_before_the_range_is_checked() {
-        let limit = 2.0_f64.powi(63);
+        // powi may round. The power of two itself is exactly representable.
+        let limit = (1_u64 << 63) as f64;
         for (range, value, expected) in [
             (IntRange::I8, 127.9, Ok(127)),
             (IntRange::I8, 128.0, Err(Fault::Overflow)),
@@ -169,6 +170,7 @@ mod tests {
             (IntRange::I8, -129.0, Err(Fault::Overflow)),
             (IntRange::U8, -0.9, Ok(0)),
             (IntRange::U8, -1.0, Err(Fault::Overflow)),
+            (IntRange::I64, limit.next_down(), Ok((1 << 63) - 1024)),
             (IntRange::I64, limit, Err(Fault::Overflow)),
             (IntRange::I64, -limit, Ok(i64::MIN.into())),
             (IntRange::U64, limit, Ok(1 << 63)),
