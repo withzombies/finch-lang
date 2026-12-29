@@ -580,8 +580,8 @@ fn check_edit_claims(shared: bool, removes: bool) {
     let old = (&raw mut table).cast();
     RETAINED.store(0, Relaxed);
     RELEASED.store(0, Relaxed);
-    // SAFETY: The edit consumes one of the fixture's claims. A copy is freed
-    // once, and the stack storage is never released.
+    // SAFETY: The edit consumes one claim. The fixture survives either
+    // as the edited table or as the snapshot. Only the copy is freed.
     unsafe {
         let next = if removes {
             rt_dict_remove(old, &9)
@@ -601,14 +601,18 @@ fn check_edit_claims(shared: bool, removes: bool) {
         assert!(claims(next) == 1, "an edit returns one claim");
         if shared {
             assert!(claims(old) == 1 && rt_dict_len(old) == 2);
-            // Read after counting the edit. A successful lookup retains
-            // the value it returns.
-            let mut kept = 0;
-            assert!(
-                rt_dict_get(old, &9, &raw mut kept) && kept == 81,
-                "an edit preserves the snapshot value"
-            );
+        }
+        // A hit retains the value, so count the edit before reading.
+        // With one owner the same lookup checks the in-place result.
+        let mut value = 0;
+        let found = rt_dict_get(old, &9, &raw mut value);
+        if shared {
+            assert!(found && value == 81, "an edit preserves the snapshot value");
             free_storage::<DictOps>(next.cast());
+        } else if removes {
+            assert!(!found, "removal leaves the key absent");
+        } else {
+            assert!(found && value == 7, "replacement stores the new value");
         }
     }
     no_leak();

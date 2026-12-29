@@ -4665,12 +4665,28 @@
     "expect": "an edit changed the wrong claims"
   },
   {
+    "id": "table-remove-other-key",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "self.take_out(found);",
+    "after": "let mut other = found;\n                self.all(|slot, _| { if slot != found { other = slot; } true });\n                self.take_out(other);",
+    "harness": "kani_proofs::table::proof_table_edit_claims",
+    "expect": "removal leaves the key absent"
+  },
+  {
     "id": "table-replace-also-edits-snapshot",
     "path": "crates/finch-rt/src/collections/table/edit.rs",
     "before": "            let next = duplicate(&self, Some(slot));\n            next.add(",
     "after": "            let next = duplicate(&self, Some(slot));\n            core::ptr::copy(val, self.entry(slot).val, self.meta.ops.val().elem_size);\n            next.add(",
     "harness": "kani_proofs::table::proof_table_edit_claims",
     "expect": "an edit preserves the snapshot value"
+  },
+  {
+    "id": "table-replace-keeps-old-value",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "elem::replace(self.meta.ops.val(), self.entry(slot).val, val);",
+    "after": "elem::replace(self.meta.ops.val(), self.entry(slot).val, self.entry(slot).val);",
+    "harness": "kani_proofs::table::proof_table_edit_claims",
+    "expect": "replacement stores the new value"
   },
   {
     "id": "table-shared-remove-skips-retain",

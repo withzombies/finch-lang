@@ -1083,7 +1083,9 @@
   ],
   "kani_proofs::table::proof_table_edit_claims": [
     "table-remove-leaks-entry",
+    "table-remove-other-key",
     "table-replace-also-edits-snapshot",
+    "table-replace-keeps-old-value",
     "table-shared-remove-skips-retain",
     "table-shared-replace-skips-retain"
   ],
