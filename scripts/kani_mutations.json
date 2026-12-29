@@ -4301,6 +4301,14 @@
     "expect": "insert lost the order"
   },
   {
+    "id": "array-remove-retains-missing",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "filter(|&at| at < len) else {\n        return buf;",
+    "after": "filter(|&at| at < len) else {\n        // SAFETY: A non-null input is live and owned by the caller.\n        unsafe { if !buf.is_null() && !(*buf).header.is_unique() { rt_rc_inc(buf.cast()); } }\n        return buf;",
+    "harness": "kani_proofs::array::edit::proof_array_remove_claims",
+    "expect": "a missing index changed the owners"
+  },
+  {
     "id": "array-remove-short-shift",
     "path": "crates/finch-rt/src/collections/array_edit.rs",
     "before": "(last - index) * size);",

@@ -195,14 +195,22 @@ pub(super) fn pair(first: u8, copy: bool) -> *mut BufferHeader {
 
 // SAFETY: The snapshot is still alive and this fixture owns its final claim.
 pub(super) unsafe fn retire_original(old: *mut BufferHeader, first: u8) {
-    // SAFETY: Called only when the fixture owns the surviving snapshot.
+    // SAFETY: The snapshot is still alive and this fixture owns its final claim.
+    unsafe {
+        assert_pair(old, first);
+        retire(old);
+    }
+}
+
+// SAFETY: The fixture still owns a claim on both initialized slots.
+pub(super) unsafe fn assert_pair(old: *mut BufferHeader, first: u8) {
+    // SAFETY: The two original bytes are still live.
     unsafe {
         let data = rt_array_data_ptr(old);
         assert!(
             rt_array_len(old) == 2 && data.read() == first && data.add(1).read() == !first,
             "old snapshot changed"
         );
-        retire(old);
     }
 }
 

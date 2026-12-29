@@ -232,7 +232,7 @@ REQUIRED = {
         "kani_proofs::array::edit::proof_array_insert_full_start": 1,
         "kani_proofs::array::edit::proof_array_insert_full_end": 1,
         "kani_proofs::array::edit::proof_array_insert_copy": 2,
-        "kani_proofs::array::edit::proof_array_remove_claims": 4,
+        "kani_proofs::array::edit::proof_array_remove_claims": 5,
         "kani_proofs::array::proof_array_temporary_storage": 2,
         "kani_proofs::array::proof_array_release_unvisited": 1,
         "kani_proofs::array::proof_array_slice_claims": 2,

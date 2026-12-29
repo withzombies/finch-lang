@@ -3,9 +3,7 @@
 //! can log the same event.
 #[cfg(kani)]
 use super::fixtures;
-use super::fixtures::{
-    BYTE_OPS, EVENTS, LEAF, OPS, edit_one, pair, retire, retire_original, with_slots,
-};
+use super::fixtures::{BYTE_OPS, EVENTS, LEAF, OPS, assert_pair, edit_one, retire, with_slots};
 use crate::collections::array::{
     alloc_array_buffer, array_elem_ops_copy, array_elem_ptr, array_free_storage_only,
     compute_array_layout, enlarge, read_array_meta, rt_array_data_ptr, rt_array_len, rt_array_new,
@@ -543,57 +541,48 @@ fn check_spare_capacity(whole: bool, byte: u8) {
     kani::stub(crate::collections::array::enlarge, fixtures::enlarge_bytes)
 )]
 pub(in crate::kani_proofs) fn proof_array_append_alias() {
-    both_choices(|nothing| {
-        if nothing {
-            check_append_to_nothing(kani::any());
-        } else {
-            check_append_itself(kani::any());
+    both_choices(|nothing| check_append_alias(kani::any(), nothing));
+}
+
+fn check_append_alias(value: u8, nothing: bool) {
+    let first = value & 127;
+    with_slots::<2>(&[first, !first], BYTE_OPS, !nothing, |old| {
+        EVENTS.store(0, Relaxed);
+        // SAFETY: One claim keeps the operand live. Appending it to itself
+        // consumes the other claim. Appending it to nothing adds a claim.
+        unsafe {
+            if nothing {
+                assert!(rt_array_append_all(old, ptr::null_mut()) == old);
+                let next = rt_array_append_all(ptr::null_mut(), old);
+                assert!(
+                    next == old && (*old).header.count.load(Relaxed) == 2,
+                    "an empty handle takes a claim on the operand"
+                );
+                assert!(EVENTS.load(Relaxed) == 0, "no element was copied");
+                (*old).header.count.store(1, Relaxed);
+            } else {
+                let next = rt_array_append_all(old, old);
+                assert!(next != old, "an array cannot grow while it is read");
+                let [a, b, c, d] = rt_array_data_ptr(next).cast::<[u8; 4]>().read();
+                assert!(
+                    a == first && b == !first && c == first && d == !first,
+                    "an array appended to itself lost an element"
+                );
+                assert!(
+                    EVENTS.load(Relaxed) == 1212 && rt_array_len(next) == 4,
+                    "each copy of an element has its own claim"
+                );
+                retire(next);
+            }
+            assert_pair(old, first);
         }
     });
-}
-
-fn check_append_itself(value: u8) {
-    let first = value & 127;
-    let old = pair(first, true);
-    // SAFETY: One claim is consumed. The other one keeps the operand alive.
-    unsafe {
-        let next = rt_array_append_all(old, old);
-        assert!(next != old, "an array cannot grow while it is read");
-        let [a, b, c, d] = rt_array_data_ptr(next).cast::<[u8; 4]>().read();
-        assert!(
-            a == first && b == !first && c == first && d == !first,
-            "an array appended to itself lost an element"
-        );
-        assert!(
-            EVENTS.load(Relaxed) == 1212 && rt_array_len(next) == 4,
-            "each copy of an element has its own claim"
-        );
-        retire(next);
-        retire_original(old, first);
-    }
     no_leak();
     #[cfg(kani)]
-    kani::cover!(first == 1, "append an array to itself");
-}
-
-fn check_append_to_nothing(value: u8) {
-    let first = value & 127;
-    let more = pair(first, false);
-    // SAFETY: The result is a second claim on `more`.
-    unsafe {
-        assert!(rt_array_append_all(more, ptr::null_mut()) == more);
-        let next = rt_array_append_all(ptr::null_mut(), more);
-        assert!(
-            next == more && (*more).header.count.load(Relaxed) == 2,
-            "an empty handle takes a claim on the operand"
-        );
-        assert!(EVENTS.load(Relaxed) == 0, "no element was copied");
-        (*more).header.count.store(1, Relaxed);
-        retire_original(more, first);
+    {
+        kani::cover!(!nothing && first == 1, "append an array to itself");
+        kani::cover!(nothing && first == 1, "append an array to nothing");
     }
-    no_leak();
-    #[cfg(kani)]
-    kani::cover!(first == 1, "append an array to nothing");
 }
 
 /// A shared array takes the children of a private one only after they are
@@ -852,8 +841,8 @@ pub(in crate::kani_proofs) fn proof_array_insert_full_end() {
     kani::cover!(true, "clamp to the end");
 }
 
-/// A shared array lends its elements to the copy, which takes a claim for
-/// each of them and has the new one between them.
+/// Inserting before or after a shared element takes a claim on both
+/// elements of the new array and preserves the original.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(4))]
 #[cfg_attr(
@@ -892,33 +881,25 @@ pub(in crate::kani_proofs) fn proof_array_insert_copy() {
 fn check_insert_copy(value: u8, start: bool) {
     let first = value & 127;
     let added = !first;
-    // SAFETY: The fixture initializes the slot before publishing the length.
-    // The original keeps one owner.
+    // SAFETY: Only one of the two claims goes to the insertion.
+    // The fixture checks the surviving snapshot and retires the result.
     unsafe {
-        let old = rt_array_new(2, &BYTE_OPS);
-        rt_array_data_ptr(old).cast_mut().write(first);
-        (*old).len = 1;
-        (*old).header.count.store(2, Relaxed);
-        EVENTS.store(0, Relaxed);
-        let index = if start { 0 } else { 1 };
-        let next = rt_array_insert(old, ptr::from_ref(&added), &BYTE_OPS, index);
-        assert!(next != old && rt_array_len(next) == 2, "insert into a copy");
-        let expected = if start {
-            [added, first]
-        } else {
-            [first, added]
-        };
-        assert!(
-            rt_array_data_ptr(next).cast::<[u8; 2]>().read() == expected,
-            "insert lost the order"
-        );
-        assert!(EVENTS.load(Relaxed) == 21, "insert retained wrong claims");
-        retire(next);
-        assert!(
-            rt_array_len(old) == 1 && rt_array_data_ptr(old).read() == first,
-            "old snapshot changed"
-        );
-        retire(old);
+        edit_one::<2>(first, true, false, |old, _| {
+            let index = if start { 0 } else { 1 };
+            let next = rt_array_insert(old, ptr::from_ref(&added), &BYTE_OPS, index);
+            assert!(next != old && rt_array_len(next) == 2, "insert into a copy");
+            let expected = if start {
+                [added, first]
+            } else {
+                [first, added]
+            };
+            assert!(
+                rt_array_data_ptr(next).cast::<[u8; 2]>().read() == expected,
+                "insert lost the order"
+            );
+            assert!(EVENTS.load(Relaxed) == 21, "insert retained wrong claims");
+            next
+        });
     }
     no_leak();
     #[cfg(kani)]
@@ -989,47 +970,55 @@ pub(in crate::kani_proofs) fn proof_array_remove_claims() {
 
 fn check_remove(value: u8, index: isize, copy: bool) {
     let first = value & 127;
-    let old = pair(first, copy);
-    // SAFETY: Removal consumes one of the fixture's claims. The snapshot
-    // keeps the other one and both of its elements.
-    unsafe {
-        let next = rt_array_remove(old, index);
-        let events = EVENTS.load(Relaxed);
-        if index == 0 || index == 1 {
-            let kept = if index == 0 { !first } else { first };
-            assert!(
-                rt_array_len(next) == 1 && rt_array_data_ptr(next).read() == kept,
-                "remove kept the wrong element"
-            );
-            assert!((next != old) == copy, "remove chose wrong storage");
-            let expected = match (copy, index) {
-                (false, 0) => 3,
-                (false, _) => 4,
-                (true, 0) => 2,
-                (true, _) => 1,
-            };
-            assert!(events == expected, "remove changed wrong claims");
-            retire(next);
-            if copy {
-                retire_original(old, first);
+    with_slots::<2>(&[first, !first], BYTE_OPS, copy, |old| {
+        EVENTS.store(0, Relaxed);
+        // SAFETY: The original survives as the result or a snapshot.
+        // Only a successful edit of a shared array allocates a new buffer.
+        unsafe {
+            let next = rt_array_remove(old, index);
+            let events = EVENTS.load(Relaxed);
+            if index == 0 || index == 1 {
+                let kept = if index == 0 { !first } else { first };
+                assert!(
+                    rt_array_len(next) == 1 && rt_array_data_ptr(next).read() == kept,
+                    "remove kept the wrong element"
+                );
+                assert!((next != old) == copy, "remove chose wrong storage");
+                let expected = match (copy, index) {
+                    (false, 0) => 3,
+                    (false, _) => 4,
+                    (true, 0) => 2,
+                    (true, _) => 1,
+                };
+                assert!(events == expected, "remove changed wrong claims");
+                if copy {
+                    retire(next);
+                    assert_pair(old, first);
+                }
+            } else {
+                assert!(
+                    next == old && events == 0,
+                    "a missing index changed the array"
+                );
+                // Check both claims before leaving one for the fixture.
+                if copy {
+                    assert!(
+                        (*old).header.count.swap(1, Relaxed) == 2,
+                        "a missing index changed the owners"
+                    );
+                }
+                assert_pair(old, first);
             }
-        } else {
-            assert!(
-                next == old && events == 0,
-                "a missing index changed the array"
-            );
-            if copy {
-                (*old).header.count.store(1, Relaxed);
-            }
-            retire_original(old, first);
         }
-    }
+    });
+    no_leak();
     #[cfg(kani)]
     {
         kani::cover!(!copy && index == 0, "close the gap in place");
         kani::cover!(copy && index == 1, "copy around the removed element");
         kani::cover!(index < 0, "before the start");
         kani::cover!(index > 1, "past the end");
+        kani::cover!(copy && index == 2, "a missing index keeps both owners");
     }
 }
 
