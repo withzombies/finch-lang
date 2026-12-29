@@ -4703,6 +4703,14 @@
     "expect": "the result has exactly its elements"
   },
   {
+    "id": "set-subtract-retains-disjoint",
+    "path": "crates/finch-rt/src/collections/set.rs",
+    "before": "if rt_set_is_disjoint(lhs, rhs) {\n            return lhs;",
+    "after": "if rt_set_is_disjoint(lhs, rhs) {\n            crate::arc::header::rt_rc_inc(rhs.cast_mut().cast());\n            return lhs;",
+    "harness": "kani_proofs::set::algebra::proof_set_subtract_disjoint",
+    "expect": "keep the borrowed set unchanged"
+  },
+  {
     "id": "sqlite-waits-on-the-thread",
     "path": "crates/finch-rt/src/batteries_sys/sqlite_rt.rs",
     "before": "Some(if local > 0 && !task_waits {",

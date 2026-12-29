@@ -351,8 +351,8 @@ pub(in crate::kani_proofs) fn proof_set_intersection() {
 )]
 #[cfg_attr(kani, kani::stub(crate::collections::table::free_storage, arena::free))]
 pub(in crate::kani_proofs) fn proof_set_subtract_larger() {
-    both_choices(|shared| {
-        both_choices(|whole| {
+    both_choices(|whole| {
+        both_owner_counts(|shared| {
             if whole {
                 check_larger(ByteSet::of([1]), ByteSet::of([1, 2]), shared, [2, 6]);
             } else {
@@ -362,6 +362,11 @@ pub(in crate::kani_proofs) fn proof_set_subtract_larger() {
             #[cfg(kani)]
             {
                 kani::cover!(!shared && !whole, "keep an element and free the operand");
+                kani::cover!(!shared && whole, "free the operand and return an empty set");
+                kani::cover!(
+                    shared && !whole,
+                    "keep an element and preserve the other claim"
+                );
                 kani::cover!(shared && whole, "nothing left for this owner");
             }
         });
@@ -422,14 +427,20 @@ fn check_larger(left: ByteSet, mut right: ByteSet, shared: bool, [before, other]
     )
 )]
 pub(in crate::kani_proofs) fn proof_set_subtract_disjoint() {
-    both_choices(|shared| {
+    both_owner_counts(|shared| {
         let mut left = ByteSet::of([1]).shared(shared);
         let mut right = ByteSet::of([3, 2]);
         let lhs = (&raw mut left).cast::<BufferHeader>();
-        // SAFETY: The operation consumes one claim on the left table.
+        let rhs = (&raw mut right).cast::<BufferHeader>();
+        // SAFETY: The operation consumes one claim on the left table and
+        // borrows the right table, which lives until the last assertion.
         unsafe {
-            let out = rt_set_subtracting(lhs, (&raw mut right).cast());
+            let out = rt_set_subtracting(lhs, rhs);
             check_edit(lhs, shared, out, [2, 2]);
+            assert!(
+                claims(rhs) == 1 && elements(rhs) == 12,
+                "keep the borrowed set unchanged"
+            );
         }
         no_leak();
         #[cfg(kani)]

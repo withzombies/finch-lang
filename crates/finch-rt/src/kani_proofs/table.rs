@@ -187,6 +187,16 @@ pub(super) fn both_choices(run: impl Fn(bool)) {
     }
 }
 
+/// Check a unique buffer and one with another owner on the same layout.
+/// Kani can vary the count in one call. When the count selects different
+/// traversals, use `both_choices` to keep each traversal concrete.
+pub(super) fn both_owner_counts(check: impl Fn(bool)) {
+    #[cfg(kani)]
+    check(kani::any());
+    #[cfg(not(kani))]
+    both_choices(check);
+}
+
 /// Every allocation made by the proof must be gone. Other native tests run
 /// at the same time, so only the solver can count.
 pub(super) fn no_leak() {

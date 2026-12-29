@@ -879,7 +879,8 @@
     "set-invert-intersection"
   ],
   "kani_proofs::set::algebra::proof_set_subtract_disjoint": [
-    "set-subtract-drops-disjoint"
+    "set-subtract-drops-disjoint",
+    "set-subtract-retains-disjoint"
   ],
   "kani_proofs::set::algebra::proof_set_subtract_larger": [
     "set-invert-subtraction",

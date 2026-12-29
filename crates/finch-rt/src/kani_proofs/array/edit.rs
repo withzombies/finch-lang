@@ -16,7 +16,7 @@ use crate::collections::array_edit::{
 };
 #[cfg(not(kani))]
 use crate::kani_proofs::kani;
-use crate::kani_proofs::table::{both_choices, no_leak};
+use crate::kani_proofs::table::{both_choices, both_owner_counts, no_leak};
 use core::{ptr, sync::atomic::Ordering::Relaxed};
 use finch_abi::ObjHeader;
 use finch_abi::collections::array_data_offset;
@@ -191,12 +191,7 @@ pub(in crate::kani_proofs) fn proof_array_push_second() {
 // Give each allocation a concrete capacity. The owner count can vary
 // without changing that layout. Native tests and Miri run all four cases.
 fn edit_cases(check: impl Fn(bool, bool)) {
-    both_choices(|full| {
-        #[cfg(kani)]
-        check(kani::any(), full);
-        #[cfg(not(kani))]
-        both_choices(|copy| check(copy, full));
-    });
+    both_choices(|full| both_owner_counts(|copy| check(copy, full)));
 }
 
 fn check_second(copy: bool, full: bool) {
