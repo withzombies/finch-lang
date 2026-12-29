@@ -354,6 +354,40 @@ func containers(_ steps: String) -> String {
     return f"{log}|{front}|{back}"
 }
 
+// Dictionary order is unspecified. Compare all entries in key order.
+func dictionaryState(_ items: [String: String?]) -> String {
+    var text = f"{items.count}"
+    for key in items.keys().sorted() {
+        text += f" {key}={itemCode(items[key])}"
+    }
+    return text
+}
+
+func dictionaries(_ steps: [String]) -> String {
+    var items: [String: String?] = [:]
+    var saved = items
+    var log = ""
+    for step in steps {
+        if step == "[" {
+            saved = items
+        } else if step == "]" {
+            items = saved
+        } else {
+            let op = step.prefix(1)
+            let key = step.dropFirst(1)
+            if op == "-" {
+                items = items.removing(key)
+            } else if op == "~" {
+                items[key] = nil
+            } else if op != "?" {
+                items = items.inserting(.some(op), forKey: key)
+            }
+            log += itemCode(items[key]) + itemCode(saved[key])
+        }
+    }
+    return f"{log}|{dictionaryState(items)}|{dictionaryState(saved)}"
+}
+
 func main() {
     for line in process.args().dropFirst(1) {
         let fields = line.split(separator: ",")
@@ -370,6 +404,7 @@ func main() {
         else if kind == "compare" { print(comparisons(fields[1])) }
         else if kind == "decimal" { print(decimalCalculation(fields)) }
         else if kind == "containers" { print(containers(fields[1])) }
+        else if kind == "dict" { print(dictionaries(fields.dropFirst(1))) }
         else if kind == "step" { print(steps(fields[1], fields[2], fields[3])) }
         else if kind == "path" { print(pathNames(textValue(fields[1]))) }
         else if kind == "args" { print(arguments(textValue(fields[1]))) }

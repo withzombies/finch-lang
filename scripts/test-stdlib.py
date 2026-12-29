@@ -453,9 +453,48 @@ def containers(rng, samples):
         yield f"containers,{steps}", "|".join(map("".join, (log, queue, reversed(stack))))
 
 
+def dictionaries(rng, samples):
+    # A letter stores itself, ~ stores None, - removes and ? reads. The
+    # rest of a step is its key. Brackets save and restore the whole map.
+    keys = ("", "a", "A", "aa", "00", *map(str, range(24)))
+    fixed = [
+        ("?", "A", "[", "~", "?", "-", "]", "?"),
+        ("Aa", "AA", "Aaa", "[", "Ba", "~A", "-aa", "?a", "?A", "?aa"),
+        [*("A" + k for k in keys), "[", *("-" + k for k in keys[1:]), "]", "~0", "?00"],
+    ]
+
+    def random_steps():
+        for op in rng.choices("ABC~~---??[]", k=rng.randint(1, 80)):
+            yield op if op in "[]" else op + rng.choice(keys)
+
+    def read(table, key):
+        if key not in table:
+            return "-"
+        return "~" if table[key] is None else table[key]
+
+    def state(table):
+        return fields(len(table), *(f"{k}={read(table, k)}" for k in sorted(table)))
+
+    for edits in itertools.chain(fixed, (list(random_steps()) for _ in range(samples))):
+        current, saved, log = {}, {}, []
+        for step in edits:
+            if step == "[":
+                saved = current.copy()
+            elif step == "]":
+                current = saved.copy()
+            else:
+                op, key = step[0], step[1:]
+                if op == "-":
+                    current.pop(key, None)
+                elif op != "?":
+                    current[key] = None if op == "~" else op
+                log.extend((read(current, key), read(saved, key)))
+        yield "dict," + ",".join(edits), "|".join(("".join(log), state(current), state(saved)))
+
+
 SUITES = (
     dates, addresses, arithmetic, encodings, words, packets, varints, floats, formats,
-    comparisons, decimals, steps, containers,
+    comparisons, decimals, steps, containers, dictionaries,
     paths, arguments, records, lines, links, compressed, json_text, matches,
 )
 
