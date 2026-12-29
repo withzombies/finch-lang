@@ -1,5 +1,7 @@
 // Collection algorithms, iteration and copy-on-write storage.
 
+import testing
+
 @Test
 func collectionsCountMatchesOnce() {
     let values = [200, 404, 503, 200]
@@ -266,9 +268,44 @@ func collectionsDictionaryOptionalSomeNilVsNone() {
     scores = scores.removing("Ada")
     let removed = scores["Ada"]
 
-    #expect(presentCleared.isSome)
+    #expect(presentCleared == .some(nil))
     #expect(removed.isNone)
-    #expect(saved["Ada"].isSome)
+    #expect(saved["Ada"] == .some(.some(42)))
+}
+
+// One slot per key. The outer optional records presence, so a stored nil
+// counts as an entry. Keep a snapshot across a varying number of edits.
+@Test(tries: 200)
+func collectionsDictionaryEditsMatchSlots(_ draw: testing.Draw) {
+    var scores: [Int: Int?] = [:]
+    var slots: [Int??] = listOf(12) { _ in nil }
+    var saved = scores
+    var savedSlots = slots
+    for _ in draw.steps(upTo: 40) {
+        if draw.bool() {
+            saved = scores
+            savedSlots = slots
+        }
+        let key = draw.int(in: 0...(slots.count - 1))
+        if draw.bool() {
+            scores = scores.removing(key)
+            slots[key] = nil
+        } else {
+            let score = optionalOf(draw.int(in: 0...50))
+            if draw.bool() {
+                scores[key] = score
+            } else {
+                scores = scores.inserting(score, forKey: key)
+            }
+            slots[key] = .some(score)
+        }
+        #require(scores.count == count(slots, where: { slot in slot.isSome }))
+        #require(saved.count == count(savedSlots, where: { slot in slot.isSome }))
+        for i in 0..<slots.count {
+            #require(scores[i] == slots[i])
+            #require(saved[i] == savedSlots[i])
+        }
+    }
 }
 
 @Test
