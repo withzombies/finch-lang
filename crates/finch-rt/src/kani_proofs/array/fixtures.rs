@@ -176,32 +176,6 @@ pub(super) const BYTE_OPS: ElemOps = ElemOps {
     ..crate::collections::array::array_elem_ops_copy::<u8>()
 };
 
-pub(super) fn pair(first: u8, copy: bool) -> *mut BufferHeader {
-    // SAFETY: The fixture installs both initialized byte slots before
-    // publishing the length. A snapshot owns a second independent claim.
-    unsafe {
-        let buffer = rt_array_new(2, &BYTE_OPS);
-        let slots = rt_array_data_ptr(buffer).cast_mut();
-        slots.write(first);
-        slots.add(1).write(!first);
-        (*buffer).len = 2;
-        if copy {
-            (*buffer).header.count.store(2, Relaxed);
-        }
-        EVENTS.store(0, Relaxed);
-        buffer
-    }
-}
-
-// SAFETY: The snapshot is still alive and this fixture owns its final claim.
-pub(super) unsafe fn retire_original(old: *mut BufferHeader, first: u8) {
-    // SAFETY: The snapshot is still alive and this fixture owns its final claim.
-    unsafe {
-        assert_pair(old, first);
-        retire(old);
-    }
-}
-
 // SAFETY: The fixture still owns a claim on both initialized slots.
 pub(super) unsafe fn assert_pair(old: *mut BufferHeader, first: u8) {
     // SAFETY: The two original bytes are still live.

@@ -237,7 +237,7 @@ REQUIRED = {
         "kani_proofs::array::proof_array_release_unvisited": 1,
         "kani_proofs::array::proof_array_slice_claims": 2,
         "kani_proofs::array::proof_array_pop_transfer": 2,
-        "kani_proofs::array::proof_array_set_snapshot": 2,
+        "kani_proofs::array::proof_array_set_snapshot": 4,
         "kani_proofs::array::proof_array_visit_and_destroy": 2,
         "kani_proofs::array::proof_visit_in_pieces": 3,
         "kani_proofs::array::proof_array_owned_edges": 2,

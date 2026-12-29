@@ -2056,6 +2056,14 @@
     "expect": "destruction leaked a child"
   },
   {
+    "id": "array-set-copies-original",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "copy_with(buf, &meta, index, elem_ptr, index + 1, next);",
+    "after": "copy_with(buf, &meta, index, array_elem_ptr(buf, &meta, index), index + 1, next);",
+    "harness": "kani_proofs::array::proof_array_set_snapshot",
+    "expect": "set lost the replacement"
+  },
+  {
     "id": "array-skip-set-replacement-retain",
     "path": "crates/finch-rt/src/collections/elem.rs",
     "before": "            retain(ops, slot);\n            release",
@@ -2072,12 +2080,28 @@
     "expect": "pop retained wrong claims"
   },
   {
+    "id": "array-pop-shrinks-capacity",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "1, Transfer::Move);\n            (*buf).len = last;",
+    "after": "1, Transfer::Move);\n            (*buf).len = last;\n            (*buf).cap = last;",
+    "harness": "kani_proofs::array::proof_array_pop_transfer",
+    "expect": "the original array must keep its layout"
+  },
+  {
     "id": "array-pop-stale-length",
     "path": "crates/finch-rt/src/collections/array_edit.rs",
     "before": "1, Transfer::Move);\n            (*buf).len = last;",
     "after": "1, Transfer::Move);\n            (*buf).len = len;",
     "harness": "kani_proofs::array::proof_array_pop_transfer",
     "expect": "pop lost the prefix"
+  },
+  {
+    "id": "array-slice-keeps-source-capacity",
+    "path": "crates/finch-rt/src/collections/array.rs",
+    "before": "let next = alloc_array_buffer(count, meta.ops);",
+    "after": "let next = alloc_array_buffer((*buf).cap, meta.ops);",
+    "harness": "kani_proofs::array::proof_array_slice_claims",
+    "expect": "a slice allocates only its range"
   },
   {
     "id": "array-slice-omits-retain",

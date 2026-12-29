@@ -1,12 +1,14 @@
 //! Direct array ownership checks. A live child has an independent owner,
 //! so neither the destruction worklist nor cycle detection should run.
-//! The element callbacks, ARC counts, layout,
-//! allocation, pointer operations and deallocation all run in the proofs.
+//! The proofs run the element callbacks and check ARC counts and layout.
+//! For edits that leave the input alive Kani can use exact-size local
+//! storage. New buffers always use the runtime allocator.
 //! See `fixtures::specialize` for the checked metadata projection on erased callbacks.
 pub(super) mod edit;
 mod fixtures;
 #[cfg(all(feature = "kani-check", not(kani)))]
 use super::kani;
+use super::table::{both_choices, no_leak};
 use crate::arc::header::rt_rc_dec;
 use crate::collections::array::{
     rt_array_data_ptr, rt_array_len, rt_array_new, rt_array_pop, rt_array_push, rt_array_set,
@@ -14,7 +16,7 @@ use crate::collections::array::{
 };
 use core::{ptr, sync::atomic::Ordering::Relaxed};
 use finch_abi::ObjHeader;
-use fixtures::{BYTE_OPS, EVENTS, LEAF, OPS, pair, retire, retire_original};
+use fixtures::{BYTE_OPS, EVENTS, LEAF, OPS, assert_pair, retire, with_slots};
 
 // A valid array operation must not enter the fatal bounds diagnostic.
 // Treat a trap as a counterexample before formatting its stack trace.
@@ -423,28 +425,32 @@ pub(super) fn proof_array_pop_transfer() {
 
 fn check_pop(value: u8, copy: bool) {
     let first = value & 127;
-    let original = pair(first, copy);
-    let mut array = original;
-    let mut last = first;
-    // SAFETY: Pop owns a claim and has separate output storage. The first
-    // slot is still live after the second element moves to the caller.
-    unsafe {
-        assert!(rt_array_pop(&mut array, &mut last), "pop reported empty");
-        assert!(last == !first, "pop must return the tail");
-        assert!(
-            rt_array_len(array) == 1 && rt_array_data_ptr(array).read() == first,
-            "pop lost the prefix"
-        );
-        assert!((array != original) == copy, "pop chose wrong storage");
-        assert!(
-            EVENTS.load(Relaxed) == if copy { 21 } else { 0 },
-            "pop retained wrong claims"
-        );
-        retire(array);
-        if copy {
-            retire_original(original, first);
+    with_slots::<2>(&[first, !first], BYTE_OPS, copy, |original| {
+        EVENTS.store(0, Relaxed);
+        let mut array = original;
+        let mut last = first;
+        // SAFETY: Pop owns a claim and has separate output storage. The first
+        // slot is still live after the second element moves to the caller.
+        unsafe {
+            assert!(rt_array_pop(&mut array, &mut last), "pop reported empty");
+            assert!(last == !first, "pop must return the tail");
+            assert!(
+                rt_array_len(array) == 1 && rt_array_data_ptr(array).read() == first,
+                "pop lost the prefix"
+            );
+            assert!((array != original) == copy, "pop chose wrong storage");
+            assert!(
+                EVENTS.load(Relaxed) == if copy { 21 } else { 0 },
+                "pop retained wrong claims"
+            );
+            if copy {
+                assert!((*array).cap == 1, "pop must copy only the prefix");
+                retire(array);
+                assert_pair(original, first);
+            }
         }
-    }
+    });
+    no_leak();
     #[cfg(kani)]
     {
         kani::cover!(!copy, "move unique tail");
@@ -486,47 +492,40 @@ pub(super) fn proof_array_set_snapshot() {
 fn check_set(value: u8, copy: bool, aliases: bool) {
     let first = value & 127;
     let other = !first;
-    // SAFETY: The fixture owns the sole initialized slot and a separate
-    // byte. Both remain readable during the call. A copied array leaves
-    // exactly one owner of the original buffer.
-    unsafe {
-        let old = rt_array_new(1, &BYTE_OPS);
-        let slot = rt_array_data_ptr(old).cast_mut();
-        slot.write(first);
-        (*old).len = 1;
-        if copy {
-            (*old).header.count.store(2, Relaxed);
-        }
+    with_slots::<1>(&[first], BYTE_OPS, copy, |old| {
         EVENTS.store(0, Relaxed);
-        let replacement = if aliases {
-            slot.cast_const()
-        } else {
-            ptr::from_ref(&other)
-        };
-        let next = rt_array_set(old, 0, replacement);
-        assert!(rt_array_len(next) == 1, "set changed length");
-        assert!(
-            rt_array_data_ptr(next).read() == if aliases { first } else { other },
-            "set lost the replacement"
-        );
-        assert!((next != old) == copy, "set chose wrong storage");
-        let keep = if aliases { 1 } else { 2 };
-        assert!(
-            EVENTS.load(Relaxed) == if copy { keep } else { keep * 10 + 3 },
-            "set retained or released wrong claims"
-        );
-        retire(next);
-        if copy {
+        // SAFETY: Both possible inputs remain live through the call.
+        // The extra claim on a shared input keeps its original slot live.
+        unsafe {
+            let slot = rt_array_data_ptr(old);
+            let replacement = if aliases { slot } else { ptr::from_ref(&other) };
+            let next = rt_array_set(old, 0, replacement);
+            assert!(rt_array_len(next) == 1, "set changed length");
             assert!(
-                rt_array_len(old) == 1 && slot.read() == first,
-                "old snapshot changed"
+                rt_array_data_ptr(next).read() == if aliases { first } else { other },
+                "set lost the replacement"
             );
-            retire(old);
+            assert!((next != old) == copy, "set chose wrong storage");
+            let keep = if aliases { 1 } else { 2 };
+            assert!(
+                EVENTS.load(Relaxed) == if copy { keep } else { keep * 10 + 3 },
+                "set retained or released wrong claims"
+            );
+            if copy {
+                retire(next);
+                assert!(
+                    rt_array_len(old) == 1 && slot.read() == first,
+                    "old snapshot changed"
+                );
+            }
         }
-    }
+    });
+    no_leak();
     #[cfg(kani)]
     {
         kani::cover!(!copy && aliases, "unique self-assignment");
+        kani::cover!(!copy && !aliases, "replace in place");
+        kani::cover!(copy && aliases, "self-assignment with a snapshot");
         kani::cover!(copy && !aliases, "replace while preserving a snapshot");
     }
 }
@@ -540,44 +539,51 @@ fn check_set(value: u8, copy: bool, aliases: bool) {
     kani::stub(crate::collections::array::read_array_meta, fixtures::byte_meta)
 )]
 pub(super) fn proof_array_slice_claims() {
-    #[cfg(kani)]
-    check_slice(kani::any(), kani::any());
-    #[cfg(not(kani))]
-    for second in [false, true] {
-        check_slice(0x24, second);
-    }
+    // Keep each offset concrete while Kani varies the first byte.
+    both_choices(|second| {
+        #[cfg(kani)]
+        check_slice(kani::any(), second);
+        #[cfg(not(kani))]
+        for value in [0, 0x24, 127] {
+            check_slice(value, second);
+        }
+    });
 }
 
 fn check_slice(value: u8, second: bool) {
     let first = value & 127;
-    let original = pair(first, false);
     let start = usize::from(second);
-    // SAFETY: Both one-element ranges and the trailing empty range are
-    // in bounds. The caller keeps the original and owns the returned copy.
-    unsafe {
-        assert!(rt_array_slice(original, 2, 2).is_null());
-        let array = rt_array_slice(original, start, start + 1);
-        assert!(
-            rt_array_len(array) == 1 && array != original,
-            "wrong slice storage or length"
-        );
-        assert!(
-            EVENTS.load(Relaxed) == if second { 2 } else { 1 },
-            "slice retained wrong elements"
-        );
-        assert!(
-            rt_array_data_ptr(array).read() == if second { !first } else { first },
-            "wrong slice start"
-        );
-        retire(array);
-        assert!(rt_array_slice(original, 0, 2) == original);
-        assert!(
-            (*original).header.count.swap(1, Relaxed) == 2
-                && EVENTS.load(Relaxed) == if second { 2 } else { 1 },
-            "a whole slice takes one claim on the array"
-        );
-        retire_original(original, first);
-    }
+    with_slots::<2>(&[first, !first], BYTE_OPS, false, |original| {
+        EVENTS.store(0, Relaxed);
+        // SAFETY: Both one-element ranges and the trailing empty range are
+        // in bounds. The caller keeps the original and owns the returned copy.
+        unsafe {
+            assert!(rt_array_slice(original, 2, 2).is_null());
+            let array = rt_array_slice(original, start, start + 1);
+            assert!(
+                rt_array_len(array) == 1 && array != original,
+                "wrong slice storage or length"
+            );
+            assert!((*array).cap == 1, "a slice allocates only its range");
+            assert!(
+                EVENTS.load(Relaxed) == if second { 2 } else { 1 },
+                "slice retained wrong elements"
+            );
+            assert!(
+                rt_array_data_ptr(array).read() == if second { !first } else { first },
+                "wrong slice start"
+            );
+            retire(array);
+            assert!(rt_array_slice(original, 0, 2) == original);
+            assert!(
+                (*original).header.count.swap(1, Relaxed) == 2
+                    && EVENTS.load(Relaxed) == if second { 2 } else { 1 },
+                "a whole slice takes one claim on the array"
+            );
+            assert_pair(original, first);
+        }
+    });
+    no_leak();
     #[cfg(kani)]
     {
         kani::cover!(!second && first == 0, "copy leading zero");

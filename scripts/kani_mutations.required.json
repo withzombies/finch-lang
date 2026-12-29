@@ -167,6 +167,7 @@
     "array-get-skips-retain"
   ],
   "kani_proofs::array::proof_array_pop_transfer": [
+    "array-pop-shrinks-capacity",
     "array-pop-stale-length",
     "array-pop-tail-claim"
   ],
@@ -177,9 +178,11 @@
     "secret-bytes-left-in-cycle"
   ],
   "kani_proofs::array::proof_array_set_snapshot": [
+    "array-set-copies-original",
     "array-skip-set-replacement-retain"
   ],
   "kani_proofs::array::proof_array_slice_claims": [
+    "array-slice-keeps-source-capacity",
     "array-slice-omits-retain"
   ],
   "kani_proofs::array::proof_array_temporary_storage": [
