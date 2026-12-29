@@ -126,9 +126,15 @@ func collectionsKeysAreComputedOnceAndKeepFirstTies() {
 
 @Test
 func collectionsGroupByBuckets() {
-    let groups = groupBy(["ant", "ape", "bear", "bat", "cat"], key: { s in s.prefix(1) })
+    let items = ["ant", "bear", "ape", "bat", "cat", "ant"]
+    var seen: [String] = []
+    let groups = groupBy(items) { item in
+        seen = seen.appending(item)
+        return item.prefix(1)
+    }
+    #expect(seen == items)
     #expect(groups.count == 3)
-    #expect(groups.get("a", default: []).join(",") == "ant,ape")
+    #expect(groups.get("a", default: []).join(",") == "ant,ape,ant")
     #expect(groups.get("b", default: []).join(",") == "bear,bat")
     #expect(groups.get("c", default: []).join(",") == "cat")
 }
@@ -140,6 +146,102 @@ func collectionsInvertMapHandlesSharedValues() {
     #expect(inv.count == 2)
     #expect(inv.get("eng", default: []).sorted().join(",") == "ada,lin")
     #expect(inv.get("ops", default: []).join(",") == "sam")
+}
+
+@Test
+func collectionsGroupByGrowsBucketsInPlace() {
+    testing.expectInPlace {
+        let items = listOf(40, textOf)
+        let groups = groupBy(items) { _ in 0 }
+        #expect(groups[0] == .some(items))
+    }
+}
+
+@Test
+func collectionsInvertMapGrowsBucketsInPlace() {
+    testing.expectInPlace {
+        let label = Bird(id: 0)
+        var labels: [String: Bird] = [:]
+        for i in 0..<40 { labels[textOf(i)] = label }
+        let inverted = invertMap(labels)
+        let keys = #require(inverted[label])
+        #expect(keys.count == labels.count)
+        #expect(Set.from(keys) == Set.from(labels.keys()))
+    }
+}
+
+@Test
+func collectionsGroupByKeepsTheFirstEqualKeyAndAllItems() {
+    let first = Ended()
+    let later = Ended()
+    let ended = Ended()
+    testing.expectInPlace {
+        let items = listOf(40) { i in Token(id: i, ended: ended) }
+        let groups = groupBy(items) { item in
+            let owner = if item.id < 7 { first } else { later }
+            return Token(id: item.id % 7, ended: owner)
+        }
+        #expect(first.count.read() == 0 && later.count.read() == 33)
+        #expect(ended.count.read() == 0)
+        #expect(groups.count == 7)
+        for (key, bucket) in groups {
+            #expect(bucket == items.filter { item in item.id % 7 == key.id })
+        }
+    }
+    #expect(first.count.read() == 7 && later.count.read() == 33)
+    #expect(ended.count.read() == 40)
+}
+
+// Distinct keys can collide. Equality may have to rule out other keys,
+// but a fresh bucket should never need a second write to its own key.
+class CollidingLabel {
+    let id: Int
+    var matched: Bool = false
+}
+
+impl Hashable for CollidingLabel {
+    func hash(into hasher: Hasher) { hasher.combine(0) }
+}
+
+impl Equatable for CollidingLabel {
+    func equals(_ other: CollidingLabel) -> Bool {
+        if self.id != other.id { return false }
+        self.matched = true
+        return true
+    }
+}
+
+@Test
+func collectionsGroupByInsertsDistinctKeysOnce() {
+    let labels = listOf(16) { i in CollidingLabel(id: i) }
+    let items = listOf(labels.count, numberOf)
+    let groups = groupBy(items) { i in labels[i] }
+    #require(groups.count == items.count)
+    for label in labels { #require(!label.matched) }
+    for i in items { #expect(groups[CollidingLabel(id: i)] == .some([i])) }
+}
+
+// A nil label is a key too. Only groupBy promises the original order.
+@Test(tries: 200)
+func collectionsGroupsMatchFiltering(_ draw: testing.Draw) {
+    let choices: [Int?] = [nil, .some(0), .some(1), .some(2), .some(3)]
+    let labels = draw.list(upTo: 40) { draw.pick(choices) }
+    let positions = listOf(labels.count, numberOf)
+    var byIndex: [Int: Int?] = [:]
+    for i in positions { byIndex[i] = labels[i] }
+    let groups = groupBy(positions) { i in labels[i] }
+    let inverted = invertMap(byIndex)
+    let counts = frequencies(labels)
+    var distinct = 0
+    for label in choices {
+        let expected = positions.filter { i in labels[i] == label }
+        if expected.isEmpty { continue }
+        distinct += 1
+        #require(groups[label] == .some(expected))
+        #require(inverted[label]?.sorted() == .some(expected))
+        #require(counts[label] == .some(expected.count))
+    }
+    #require(groups.count == distinct && inverted.count == distinct && counts.count == distinct)
 }
 
 @Test

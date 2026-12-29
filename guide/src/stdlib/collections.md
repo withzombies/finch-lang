@@ -304,7 +304,7 @@ func main() {
 | `zipArrays` | `pub func zipArrays<A, B>(_ lhs: [A], _ rhs: [B]) -> [(A, B)]` | Pairs elements from `lhs` and `rhs` up to the shorter length. |
 | `binarySearch` | `pub func binarySearch<T: Comparable>(_ sorted: [T], target: T) -> Int?` | Binary searches an ascending array, returning the matching index or `nil`. |
 | `binarySearch` | `pub func binarySearch<T>(_ sorted: [T], target: T, by compare: (T, T) -> Ordering) -> Int?` | Generic binary search using a caller-supplied comparator returning `Ordering`. |
-| `groupBy` | `pub func groupBy<T, K: Hashable>(_ items: [T], key: (T) -> K) -> Map<K, [T]>` | Groups elements into buckets keyed by `key(item)`. |
+| `groupBy` | `pub func groupBy<T, K: Hashable>(_ items: [T], key: (T) -> K) -> Map<K, [T]>` | Calls `key` once per item in input order. Each bucket keeps that order, including duplicates. |
 | `invertMap` | `pub func invertMap<K: Hashable, V: Hashable>(_ map: Map<K, V>) -> Map<V, [K]>` | Inverts a map, collecting all keys that share each value into `[K]`, in no particular order. |
 | `frequencies` | `pub func frequencies<T: Hashable>(_ items: [T]) -> Map<T, Int>` | Counts occurrences of each unique element in `items`. |
 

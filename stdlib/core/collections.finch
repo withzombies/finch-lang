@@ -110,13 +110,12 @@ pub func binarySearch<T>(
     return nil
 }
 
-/// Groups elements of `items` into buckets keyed by `key(item)`, preserving element order per bucket.
+/// Calls `key` once per item in input order. Each bucket keeps that order, including duplicates.
 pub func groupBy<T, K: Hashable>(_ items: [T], key: (T) -> K) -> Map<K, [T]> {
     var groups: Map<K, [T]> = [:]
     for item in items {
         let k = key(item)
-        let existing = groups.get(k, default: [])
-        groups = groups.inserting(existing.appending(item), forKey: k)
+        groups = adding(item, to: groups[k] ?? [], forKey: k, in: groups)
     }
     return groups
 }
@@ -125,11 +124,8 @@ pub func groupBy<T, K: Hashable>(_ items: [T], key: (T) -> K) -> Map<K, [T]> {
 /// in no particular order.
 pub func invertMap<K: Hashable, V: Hashable>(_ map: Map<K, V>) -> Map<V, [K]> {
     var inverted: Map<V, [K]> = [:]
-    for k in map.keys() {
-        if let v = map[k] {
-            let bucket = inverted.get(v, default: [])
-            inverted = inverted.inserting(bucket.appending(k), forKey: v)
-        }
+    for (key, value) in map {
+        inverted = adding(key, to: inverted[value] ?? [], forKey: value, in: inverted)
     }
     return inverted
 }
@@ -142,4 +138,13 @@ pub func frequencies<T: Hashable>(_ items: [T]) -> Map<T, Int> {
         counts = counts.inserting(prev + 1, forKey: item)
     }
     return counts
+}
+
+// The caller owns the whole dictionary. Set the entry aside before
+// appending so the bucket has one owner, even with handwritten hashing
+// and items with Drop. Replacing the value keeps the first equal key.
+func adding<K: Hashable, T>(_ item: T, to bucket: [T], forKey key: K, in groups: [K: [T]]) -> [K: [T]] {
+    if bucket.isEmpty { return groups.inserting([item], forKey: key) }
+    return groups.inserting([], forKey: key)
+        .inserting(bucket.appending(item), forKey: key)
 }
