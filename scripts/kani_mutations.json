@@ -2986,7 +2986,9 @@
     "after": "return true;",
     "harness": "kani_proofs::arc::proof_arc_buffer_cow_exclusivity_and_demotion",
     "expect": "an edit in place needs the only claim, on no suspect list",
-    "related": ["an edited buffer is on no suspect list"]
+    "related": [
+      "an edited buffer is on no suspect list"
+    ]
   },
   {
     "id": "unlink-suspect-of-another-list",
@@ -5102,6 +5104,22 @@
     "expect": "append all must keep spare capacity"
   },
   {
+    "id": "array-push-trims-snapshot",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "        copies::record(index + (len - rest));",
+    "after": "        (*buf).cap = len;\n        copies::record(index + (len - rest));",
+    "harness": "kani_proofs::array::edit::proof_array_push_with_room",
+    "expect": "the original array must keep its layout"
+  },
+  {
+    "id": "array-append-all-changes-source-capacity",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "        copy_slots(more, added, 0..count, next, len);",
+    "after": "        copy_slots(more, added, 0..count, next, len);\n        (*more).cap = needed;",
+    "harness": "kani_proofs::array::edit::proof_array_append_all_with_room",
+    "expect": "the original array must keep its layout"
+  },
+  {
     "id": "array-append-all-drops-spare-slot",
     "path": "crates/finch-rt/src/collections/array_edit.rs",
     "before": "alloc_array_buffer(needed.max((*buf).cap), meta.ops);",
@@ -5357,5 +5375,24 @@
     "after": "insert_at(buf, insertion_index(index.min(1), (*buf).len), elem_ptr)",
     "harness": "kani_proofs::array::edit::proof_array_insert_full_end",
     "expect": "insert lost the order"
+  },
+  {
+    "id": "array-push-write-past-capacity",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "        transfer(&meta.ops, elem, slot, 1, Transfer::Copy);\n        (*buf).len = len + 1;",
+    "after": "        transfer(&meta.ops, elem, slot, 1, Transfer::Copy);\n        slot.add(meta.ops.elem_size).write(0);\n        (*buf).len = len + 1;",
+    "harness": "kani_proofs::array::edit::proof_array_push_with_room",
+    "expect": "dereference failure: pointer outside object bounds"
+  },
+  {
+    "id": "array-push-read-past-capacity",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "        transfer(&meta.ops, elem, slot, 1, Transfer::Copy);\n        (*buf).len = len + 1;",
+    "after": "        transfer(&meta.ops, elem, slot, 1, Transfer::Copy);\n        slot.write(slot.add(meta.ops.elem_size).read());\n        (*buf).len = len + 1;",
+    "harness": "kani_proofs::array::edit::proof_array_push_with_room",
+    "expect": "dereference failure: pointer outside object bounds",
+    "related": [
+      "push lost an element"
+    ]
   }
 ]

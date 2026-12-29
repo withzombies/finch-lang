@@ -1,7 +1,12 @@
 //! Acyclic handle and byte fixtures for the array ABI proofs.
+#[cfg(kani)]
+use crate::collections::array::{ARRAY_ACYCLIC_DESC, ArrayMeta};
 use crate::collections::array::{
-    ElemOps, ElementOwnership, array_elem_ops_rc, rt_array_data_ptr, rt_array_len, rt_array_new,
+    ElemOps, ElementOwnership, array_elem_ops_rc, compute_array_layout, read_array_meta,
+    rt_array_data_ptr, rt_array_len, rt_array_new,
 };
+#[cfg(kani)]
+use core::mem::{MaybeUninit, offset_of};
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use finch_abi::{BufferHeader, OBJ_HEADER_SIZE, TypeDesc, TypeFlags};
 pub(super) static LEAF: TypeDesc = TypeDesc {
@@ -81,7 +86,7 @@ unsafe fn specialize(
     buf: *mut BufferHeader,
     expected: ElemOps,
 ) -> crate::collections::array::ArrayMeta {
-    use crate::collections::array::{ArrayMeta, array_meta_ptr};
+    use crate::collections::array::array_meta_ptr;
     // SAFETY: Same contract as the production reader.
     let meta = unsafe { *array_meta_ptr(buf) };
     let ops = meta.ops;
@@ -198,5 +203,142 @@ pub(super) unsafe fn retire_original(old: *mut BufferHeader, first: u8) {
             "old snapshot changed"
         );
         retire(old);
+    }
+}
+
+/// Lend an array that must still have one owner when the edit returns.
+/// Native tests and Miri use the runtime allocation. Kani keeps the
+/// metadata typed, so it can resolve callbacks without a symbolic heap.
+pub(super) fn with_slots<const CAP: usize>(
+    bytes: &[u8],
+    ops: ElemOps,
+    shared: bool,
+    body: impl FnOnce(*mut BufferHeader),
+) {
+    assert!(!bytes.is_empty() && bytes.len() <= CAP);
+    assert!(ops.elem_size == 1 && ops.elem_align == 1);
+    assert!(ops.ownership == ElementOwnership::SHARED_LEAF);
+    let offset = finch_abi::collections::array_data_offset(1);
+    let size = offset + CAP;
+    let align = align_of::<BufferHeader>();
+    assert!(
+        compute_array_layout(CAP, ops).is_some_and(|(data, layout)| {
+            data == offset && layout.size() == size && layout.align() == align
+        }),
+        "the byte fixture must match the heap layout"
+    );
+
+    // An ordinary C struct would hide a one-byte overrun in its trailing
+    // padding. Pack the storage, then prove its size and actual alignment
+    // before using the typed pointer. Never borrow a packed field.
+    #[cfg(kani)]
+    #[repr(C, packed)]
+    struct Storage<const N: usize> {
+        header: BufferHeader,
+        meta: ArrayMeta,
+        values: [MaybeUninit<u8>; N],
+    }
+    #[cfg(kani)]
+    let mut storage = Storage::<CAP> {
+        header: BufferHeader::new_local(&ARRAY_ACYCLIC_DESC, 0, CAP),
+        meta: ArrayMeta {
+            ops,
+            data_offset: offset,
+            total_alloc_size: size,
+            alloc_align: align,
+        },
+        values: [MaybeUninit::uninit(); CAP],
+    };
+    #[cfg(kani)]
+    let buf = {
+        let ptr = (&raw mut storage).cast::<BufferHeader>();
+        assert!(size_of::<Storage<CAP>>() == size && offset_of!(Storage<CAP>, values) == offset);
+        assert!(offset_of!(Storage<CAP>, meta) == size_of::<BufferHeader>());
+        assert!(ptr.is_aligned(), "aligned byte array header");
+        ptr
+    };
+    #[cfg(not(kani))]
+    // SAFETY: The operations describe the bytes copied below.
+    let buf = unsafe { rt_array_new(CAP, &ops) };
+
+    // SAFETY: Both layouts have room for the initialized prefix. The
+    // caller keeps one claim and may give a second one to the edit.
+    unsafe {
+        rt_array_data_ptr(buf)
+            .cast_mut()
+            .copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+        (*buf).len = bytes.len();
+        if shared {
+            (*buf).header.count.store(2, Relaxed);
+        }
+        body(buf);
+        let meta = read_array_meta(buf);
+        assert!(
+            (*buf).header.strong_count(Relaxed) == 1,
+            "array claim leaked"
+        );
+        assert!(
+            (*buf).cap == CAP
+                && meta.data_offset == offset
+                && meta.total_alloc_size == size
+                && meta.alloc_align == align,
+            "the original array must keep its layout"
+        );
+        #[cfg(not(kani))]
+        retire(buf);
+    }
+}
+
+/// A full array can move, so it starts on the heap in both modes.
+/// Otherwise the original survives as the result or as a snapshot.
+///
+/// # Safety
+/// The edit consumes one claim and returns one claim on its result.
+/// It must fit in `CAP` slots and may read the slot until the array moves.
+// SAFETY: A replacement must be a heap array that `retire` can release.
+pub(super) unsafe fn edit_one<const CAP: usize>(
+    first: u8,
+    copy: bool,
+    full: bool,
+    edit: impl FnOnce(*mut BufferHeader, *const u8) -> *mut BufferHeader,
+) {
+    let check = |old: *mut BufferHeader| {
+        // SAFETY: The first slot is live on entry. Only a second claim
+        // lets us read it after an edit that returns a new buffer.
+        unsafe {
+            let slot = rt_array_data_ptr(old);
+            EVENTS.store(0, Relaxed);
+            let next = edit(old, slot);
+            assert!(
+                (next != old) == copy || (full && !copy),
+                "edit chose wrong storage"
+            );
+            if full || copy {
+                retire(next);
+            }
+            if copy {
+                assert!(
+                    rt_array_len(old) == 1 && slot.read() == first,
+                    "old snapshot changed"
+                );
+                if full {
+                    retire(old);
+                }
+            }
+        }
+    };
+    if full {
+        // SAFETY: Initialize the only slot before publishing the length.
+        unsafe {
+            let old = rt_array_new(1, &BYTE_OPS);
+            rt_array_data_ptr(old).cast_mut().write(first);
+            (*old).len = 1;
+            if copy {
+                (*old).header.count.store(2, Relaxed);
+            }
+            check(old);
+        }
+    } else {
+        with_slots::<CAP>(&[first], BYTE_OPS, copy, check);
     }
 }

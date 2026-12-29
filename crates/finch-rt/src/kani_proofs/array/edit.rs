@@ -3,7 +3,9 @@
 //! can log the same event.
 #[cfg(kani)]
 use super::fixtures;
-use super::fixtures::{BYTE_OPS, EVENTS, LEAF, OPS, pair, retire, retire_original};
+use super::fixtures::{
+    BYTE_OPS, EVENTS, LEAF, OPS, edit_one, pair, retire, retire_original, with_slots,
+};
 use crate::collections::array::{
     alloc_array_buffer, array_elem_ops_copy, array_elem_ptr, array_free_storage_only,
     compute_array_layout, enlarge, read_array_meta, rt_array_data_ptr, rt_array_len, rt_array_new,
@@ -212,42 +214,24 @@ fn push_cases(full: bool) {
 }
 
 fn check_second(first: u8, copy: bool, full: bool) {
-    // SAFETY: The fixture initializes the slot before publishing the length.
-    // The slot is live on entry, and afterwards only with a second claim.
+    // SAFETY: The source is the only initialized byte in the array.
+    // The push returns the claim that the fixture will retire.
     unsafe {
-        let old = rt_array_new(if full { 1 } else { 2 }, &BYTE_OPS);
-        let slot = rt_array_data_ptr(old).cast_mut();
-        slot.write(first);
-        (*old).len = 1;
-        if copy {
-            (*old).header.count.store(2, Relaxed);
-        }
-        EVENTS.store(0, Relaxed);
-        let next = rt_array_push(old, slot, &BYTE_OPS);
-        // Enlarging may keep the address or change it.
-        assert!(
-            (next == old) != copy || (full && !copy),
-            "push chose wrong storage"
-        );
-        let retain = if first < 128 { 1 } else { 2 };
-        assert!(
-            EVENTS.load(Relaxed) == if copy { 11 * retain } else { retain },
-            "push retained wrong claims"
-        );
-        assert!(full || (*next).cap == 2, "push must keep spare capacity");
-        let data = rt_array_data_ptr(next);
-        assert!(
-            rt_array_len(next) == 2 && data.read() == first && data.add(1).read() == first,
-            "push lost an element"
-        );
-        retire(next);
-        if copy {
+        edit_one::<2>(first, copy, full, |old, slot| {
+            let next = rt_array_push(old, slot, &BYTE_OPS);
+            let retain = if first < 128 { 1 } else { 2 };
             assert!(
-                rt_array_len(old) == 1 && slot.read() == first,
-                "old snapshot changed"
+                EVENTS.load(Relaxed) == if copy { 11 * retain } else { retain },
+                "push retained wrong claims"
             );
-            retire(old);
-        }
+            assert!(full || (*next).cap == 2, "push must keep spare capacity");
+            let data = rt_array_data_ptr(next);
+            assert!(
+                rt_array_len(next) == 2 && data.read() == first && data.add(1).read() == first,
+                "push lost an element"
+            );
+            next
+        });
     }
     no_leak();
     #[cfg(kani)]
@@ -438,47 +422,36 @@ fn check_append_all(bytes: [u8; 2], copy: bool, full: bool) {
     // independently so taking the prefix from the wrong array is visible.
     let prefix = bytes[0] | 128;
     let first = bytes[1] & 127;
-    // SAFETY: The fixture initializes the slot before publishing the length
-    // and keeps a claim on both operands of a copy.
-    unsafe {
-        let more = pair(first, false);
-        let old = rt_array_new(if full { 1 } else { 3 }, &BYTE_OPS);
-        let slot = rt_array_data_ptr(old).cast_mut();
-        slot.write(prefix);
-        (*old).len = 1;
-        if copy {
-            (*old).header.count.store(2, Relaxed);
-        }
-        let next = rt_array_append_all(old, more);
-        assert!(
-            (next == old) != copy || (full && !copy),
-            "append all chose wrong storage"
-        );
-        assert!(
-            EVENTS.load(Relaxed) == if copy { 212 } else { 12 },
-            "append all retained wrong claims"
-        );
-        assert!(
-            full || (*next).cap == 3,
-            "append all must keep spare capacity"
-        );
-        assert!(rt_array_len(next) == 3, "append all set a wrong length");
-        // One comparison of the whole would need another round of unwinding.
-        let [a, b, c] = rt_array_data_ptr(next).cast::<[u8; 3]>().read();
-        assert!(
-            a == prefix && b == first && c == !first,
-            "append all lost the order"
-        );
-        retire(next);
-        retire_original(more, first);
-        if copy {
+    with_slots::<2>(&[first, !first], BYTE_OPS, false, |more| {
+        // SAFETY: The suffix stays live throughout the edit. Append consumes
+        // only the claim on the first array and returns the result claim.
+        unsafe {
+            edit_one::<3>(prefix, copy, full, |old, _| {
+                let next = rt_array_append_all(old, more);
+                assert!(
+                    EVENTS.load(Relaxed) == if copy { 212 } else { 12 },
+                    "append all retained wrong claims"
+                );
+                assert!(
+                    full || (*next).cap == 3,
+                    "append all must keep spare capacity"
+                );
+                assert!(rt_array_len(next) == 3, "append all set a wrong length");
+                // One comparison of the whole would need another round of unwinding.
+                let [a, b, c] = rt_array_data_ptr(next).cast::<[u8; 3]>().read();
+                assert!(
+                    a == prefix && b == first && c == !first,
+                    "append all lost the order"
+                );
+                next
+            });
+            let data = rt_array_data_ptr(more);
             assert!(
-                rt_array_len(old) == 1 && slot.read() == prefix,
+                rt_array_len(more) == 2 && data.read() == first && data.add(1).read() == !first,
                 "old snapshot changed"
             );
-            retire(old);
         }
-    }
+    });
     no_leak();
     #[cfg(kani)]
     {
@@ -516,27 +489,24 @@ pub(in crate::kani_proofs) fn proof_array_spare_capacity() {
 
 fn check_spare_capacity(whole: bool, byte: u8) {
     let ops = array_elem_ops_copy::<u8>();
-    // SAFETY: Initialize one slot before publishing it. One of two claims
-    // goes to the edit. The other keeps the source alive through both reads.
-    unsafe {
-        let old = rt_array_new(3, &ops);
-        let slot = rt_array_data_ptr(old).cast_mut();
-        slot.write(byte);
-        (*old).len = 1;
-        (*old).header.count.store(2, Relaxed);
-        let next = if whole {
-            rt_array_append_all(old, old)
-        } else {
-            rt_array_push(old, slot, &ops)
-        };
-        assert!(next != old && rt_array_len(next) == 2);
-        assert!((*next).cap == 3, "a copy must keep the remaining slot");
-        let data = rt_array_data_ptr(next);
-        assert!(data.read() == byte && data.add(1).read() == byte);
-        assert!(rt_array_len(old) == 1 && (*old).cap == 3 && slot.read() == byte);
-        retire(next);
-        retire(old);
-    }
+    with_slots::<3>(&[byte], ops, true, |old| {
+        // SAFETY: One of the two claims goes to the edit. The other keeps
+        // the original slot live through both reads.
+        unsafe {
+            let slot = rt_array_data_ptr(old);
+            let next = if whole {
+                rt_array_append_all(old, old)
+            } else {
+                rt_array_push(old, slot, &ops)
+            };
+            assert!(next != old && rt_array_len(next) == 2);
+            assert!((*next).cap == 3, "a copy must keep the remaining slot");
+            let data = rt_array_data_ptr(next);
+            assert!(data.read() == byte && data.add(1).read() == byte);
+            assert!(rt_array_len(old) == 1 && (*old).cap == 3 && slot.read() == byte);
+            retire(next);
+        }
+    });
     no_leak();
     #[cfg(kani)]
     {

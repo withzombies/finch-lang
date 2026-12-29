@@ -142,7 +142,10 @@
     "array-push-growth-retains"
   ],
   "kani_proofs::array::edit::proof_array_push_with_room": [
-    "array-push-grows-shared-with-room"
+    "array-push-grows-shared-with-room",
+    "array-push-trims-snapshot",
+    "array-push-write-past-capacity",
+    "array-push-read-past-capacity"
   ],
   "kani_proofs::array::edit::proof_array_remove_claims": [
     "array-remove-claims-removed",
@@ -1291,6 +1294,7 @@
     "array-append-all-swaps-operands"
   ],
   "kani_proofs::array::edit::proof_array_append_all_with_room": [
+    "array-append-all-changes-source-capacity",
     "array-append-all-grows-exact-fit",
     "array-append-all-grows-shared-with-room"
   ],
