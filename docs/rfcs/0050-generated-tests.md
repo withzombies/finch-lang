@@ -1,6 +1,6 @@
 # RFC 0050: Tests that find what nobody thought of
 
-**Status:** Being built. Step 4 is on `wip/fuzz`. Accepted by Ryan on 27 December 2026, with every recommendation. *Changed on the same day:* the section on [mutation tests](#mutation-tests) has an interface for changes and a catalog of known ones, as Ryan asked. Questions 214 to 217 are answered too. Step 1 is implemented, and [the guide](../../guide/src/testing-formatting-and-editors.md#let-finch-choose-the-values) describes it. Step 2 is implemented too, and has [a chapter of its own](../../guide/src/mutation-tests.md). *Today* describes the compiler at `4b7df14e` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It builds on [RFC 0047 on tests](0047-test-support.md) and takes over its step 9.
+**Status:** Being built. Step 4 is [implemented](../../guide/src/fuzzing.md). Accepted by Ryan on 27 December 2026, with every recommendation. *Changed on the same day:* the section on [mutation tests](#mutation-tests) has an interface for changes and a catalog of known ones, as Ryan asked. Questions 214 to 217 are answered too. Step 1 is implemented, and [the guide](../../guide/src/testing-formatting-and-editors.md#let-finch-choose-the-values) describes it. Step 2 is implemented too, and has [a chapter of its own](../../guide/src/mutation-tests.md). *Today* describes the compiler at `4b7df14e` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It builds on [RFC 0047 on tests](0047-test-support.md) and takes over its step 9.
 
 ## Summary
 
@@ -259,11 +259,11 @@ int 0...1: 1
 int 0...4: 2
 ```
 
-One text file for each, in `tests/failures/SUITE/TEST-N.txt`. If the test draws something else now, the file no longer fits. Then the runner reports this case as **skipped**, with the line where it stopped fitting, and `--deny-skips` refuses it. It never runs other values under the old name. For a case that has to stay for years, write an ordinary test with the small values.
+One text file for each, in `tests/failures/SUITE/TEST-N.txt`. `SUITE` is `lib`, `bin-NAME` or `test-NAME`. If the test draws something else now, the file no longer fits. Then the runner reports this case as **skipped**, with the line where it stopped fitting, and `--deny-skips` refuses it. It never runs other values under the old name. For a case that has to stay for years, write an ordinary test with the small values.
 
 ### Fuzzing
 
-**Counters.** The prototype on `wip/fuzz` uses one byte for each source location marked by `finch test --coverage`. It includes the tests themselves, since a decision in a test can distinguish two inputs. It omits the generators in `testing`. These counters cannot distinguish specializations of a generic function or see every compiler-generated branch. An ordinary build needs no counters.
+**Counters.** `finch fuzz` uses a 64 KiB table of byte counters indexed by the source locations marked by `finch test --coverage`. It includes the tests themselves, since a decision in a test can distinguish two inputs. It omits the generators in `testing`. These counters cannot distinguish specializations of a generic function or see every compiler-generated branch. An ordinary build needs no counters.
 
 **The loop.** Take an old list that reached something new, change it (a choice, an item twice, an item less, the rest of another list), run it, keep it if a counter reaches a new place or a new class of count (1, 2, 3, 4 to 7, and so on, as AFL does). The runner gives each process a part of the lists and collects what is new. Each process runs its tasks on one OS thread, because many threads would lose counts.
 
@@ -271,7 +271,7 @@ One text file for each, in `tests/failures/SUITE/TEST-N.txt`. If the test draws 
 
 **Limits.** One second for a try and 512 MiB for a process, `--limit` and `--memory` change them. Both count as a failure. Lists that were worth keeping stay in `target/fuzz/`, at most 64 MiB for a test, and the shortest list for each place wins. That folder is a cache and is not committed.
 
-**An engine of our own.** It would be about 1,500 lines of Rust in the runner, which is a guess. Half of it, making failures smaller and starting processes, is needed for property tests anyway. See [the alternatives](#rationale-and-alternatives).
+**An engine of our own.** It would be about 1,500 lines of Rust in the runner, which was a guess. Half of it, making failures smaller and starting processes, is needed for property tests anyway. See [the alternatives](#rationale-and-alternatives).
 
 ### Mutation tests
 
@@ -469,7 +469,7 @@ cache.clear()            // becomes: if keeps(18) { cache.clear() }
 | Command | New options |
 | --- | --- |
 | `finch test` | `--seed`, `--tries` |
-| `finch fuzz [name]` | `--for`, `--seed`, `--limit`, `--memory` |
+| `finch fuzz [name]` | `--for`, `--tries`, `--seed`, `--limit`, `--memory`, `--path` |
 | `finch mutate [path]` | `--changed <branch>`, `--deny-missed`, `--only`, `--also`, `--all`, `--list` |
 
 All take `-p`, `--workspace`, `--lib`, `--test` and `--jobs` as `finch test` does. `finchc test` runs property tests in a single file, and has no `fuzz` and no `mutate`.
@@ -565,7 +565,7 @@ def test_links(a, b): ...
 | 2 | *Done.* The crate `finch-mutate` with its interface, and `finch mutate` for a package with the fourteen kinds for operators, conditions and written values (`condition`, `negate`, `border`, `exact`, `equal`, `logic`, `side`, `arithmetic`, `plain`, `bits`, `sign`, `range`, `flag`, `number`), limits and `allow` | Every form compiles for the whole library. Two people used the list, see above |
 | 3 | *Done:* `finch mutate --changed`, the nine kinds of the library, and `call`, `store`, `ignore`, `missing`, `fallback`, `loop`, `jump` and `order`. *Not built:* `branch` and `check`, see the table. *Next:* the other 22 kinds, `result` first, each with its share of useful entries for three packages | A kind of which more than half is useless leaves the default |
 | 3a | *Done.* `@Test(memory: .mib(64))`, an optional limit for a test and for each try alone (question 219). It reads the same number as `finch mutate` | Nothing waits for it |
-| 4 | Saved failures in `tests/failures/`, and `finch fuzz` with coverage, constants, limits and `target/fuzz/` | It finds something in the library in a night |
+| 4 | *Done.* Saved failures in `tests/failures/`, and `finch fuzz` with coverage, constants, limits and `target/fuzz/` | It finds something in the library in a night |
 | 5 | An RFC for the interface as a module of Finch, and kinds of a package's own | The catalog is complete and `lint --fix` works through the same interface |
 
 Step 1 is useful alone, and needs steps 4 and 5 of RFC 0047, a process for each test and the way to a failure. Step 2 needs only the processes. Without step 4, a failure of `--seed 7` is kept by writing a test.
@@ -620,7 +620,7 @@ Ryan answered these on 28 December 2026 after the first library runs.
 
 Most of the gain came from `datetime` and `uri`. The separate TOML check
 in `crates/finch-pkg/tests/fuzz_library.rs` reached 2083 places with guidance
-and 1906 by chance across seeds 1, 2 and 3. Run it on `wip/fuzz` with the
+and 1906 by chance across seeds 1, 2 and 3. Run it with the
 matching release runtime.
 
 ```sh

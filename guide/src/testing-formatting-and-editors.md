@@ -609,7 +609,8 @@ test linksLeadThere ... FAILED at try 45 of 1000, made smaller in 21 tries
     links_tests.finch:7: "/"
 ```
 
-Copy these values into an ordinary test if the case has to stay for years.
+Copy these values into an ordinary test if the case has to stay for years. To search for
+longer than a build may take, use [`finch fuzz`](fuzzing.md).
 
 | Ask for | You get |
 | --- | --- |

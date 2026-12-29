@@ -3,10 +3,13 @@
 //! A program is linked once for all of its cases.
 
 pub mod changes;
+mod explain;
+pub mod fuzz;
 mod outcome;
 mod process;
 mod queue;
 mod report;
+pub mod saved;
 mod smaller;
 mod tries;
 
@@ -28,6 +31,7 @@ pub use report::Tally;
 use crate::live::{self, ScopedDir};
 use process::{Case, Ended, Reached};
 use queue::Queue;
+use saved::SavedFailure;
 use tries::{Search, Slots};
 
 /// What `finch test` and `finchc test` let the user choose about a run.
@@ -47,12 +51,15 @@ pub struct RunOptions {
 }
 
 /// What the runner has to know about a case.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TestCase {
     /// The program finds the case by its place among all that it has.
     pub place: usize,
     pub name: String,
     pub options: TestOptions,
+    /// This is no test of its own but another run of a test, with these values.
+    #[serde(skip)]
+    pub saved: Option<SavedFailure>,
 }
 
 impl TestCase {
@@ -62,8 +69,18 @@ impl TestCase {
             place,
             name: case.name,
             options: case.options,
+            saved: None,
         };
         cases.into_iter().enumerate().map(case).collect()
+    }
+
+    /// The case that runs this test with the values of a saved failure.
+    pub fn again(&self, saved: SavedFailure) -> Self {
+        Self {
+            name: format!("{} ({})", self.name, saved.label()),
+            saved: Some(saved),
+            ..self.clone()
+        }
     }
 }
 
@@ -149,9 +166,12 @@ pub fn run_cases(
             // The groups of one test would meet at what it shares.
             let none = Slots::new(0);
             let slots = limits.sharing.as_ref().map_or(slots, |_| &none);
-            let finished = match limits.tries {
-                Some(tries) => Search::new(case, limits.limit_ms, tries, options, slots).run(),
-                None => case.run(limits.limit_ms).into(),
+            let finished = match (&cases[index].saved, limits.tries) {
+                (Some(saved), _) => saved.run(case, limits.limit_ms),
+                (None, Some(tries)) => {
+                    Search::new(case, limits.limit_ms, tries, options, slots).run()
+                }
+                (None, None) => case.run(limits.limit_ms).into(),
             };
             let reached = reached.into_inner().unwrap_or_else(PoisonError::into_inner);
             (finished, reached)

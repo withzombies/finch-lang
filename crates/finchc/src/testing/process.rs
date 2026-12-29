@@ -14,6 +14,7 @@ use finch_abi::changes::ChangeRun;
 use finch_abi::draws::Plan;
 use finch_abi::symbols::{
     TEST_CASE_INDEX_ENV, TEST_CASE_PROGRESS_ENV, TEST_CHANGE_ENV, TEST_DRAWS_ENV,
+    TEST_ONE_WORKER_ENV,
 };
 use finch_abi::test_case::limit_text;
 
@@ -42,7 +43,8 @@ pub(super) type Reached = Mutex<BTreeSet<u32>>;
 enum Orders<'a> {
     Once,
     Tries(&'a Plan),
-    Change(ChangeRun),
+    /// With the values of a saved failure, if the case is one.
+    Change(ChangeRun, Option<&'a Plan>),
 }
 
 /// What a process of a case left behind.
@@ -103,8 +105,14 @@ impl Case<'_> {
 
     /// Run a program that holds changes of itself. A test that draws values makes
     /// all of its tries in this one process.
-    pub(super) fn run_changed(self, change: ChangeRun, limit_ms: u64, time: Duration) -> Ended {
-        self.start(limit_ms, time, Orders::Change(change), None)
+    pub(super) fn run_changed(
+        self,
+        change: ChangeRun,
+        plan: Option<&Plan>,
+        limit_ms: u64,
+        time: Duration,
+    ) -> Ended {
+        self.start(limit_ms, time, Orders::Change(change, plan), None)
     }
 
     /// `limit_ms` is only for the message.
@@ -170,8 +178,15 @@ impl CaseFiles {
             Orders::Tries(plan) => {
                 fs::write(&self.plan, plan.to_bytes())?;
                 command.env(TEST_DRAWS_ENV, &self.plan);
+                if plan.counts.is_some() {
+                    command.env(TEST_ONE_WORKER_ENV, "1");
+                }
             }
-            Orders::Change(change) => {
+            Orders::Change(change, plan) => {
+                if let Some(plan) = plan {
+                    fs::write(&self.plan, plan.to_bytes())?;
+                    command.env(TEST_DRAWS_ENV, &self.plan);
+                }
                 command.env(TEST_CHANGE_ENV, change.to_text());
             }
         }

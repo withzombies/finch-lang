@@ -89,7 +89,21 @@ impl Test<'_> {
             counts_memory: self.case.options.memory.is_some(),
             folder: self.folder,
         };
-        case.run_changed(change, self.case.options.limit_ms, time)
+        let limit_ms = self.case.options.limit_ms;
+        let Some(saved) = &self.case.saved else {
+            return case.run_changed(change, None, limit_ms, time);
+        };
+        let plan = saved.plan(self.limit(), false);
+        let mut ended = match plan {
+            Ok(plan) => case.run_changed(change, Some(&plan), limit_ms, time),
+            Err(why) => super::process::Ended {
+                outcome: Outcome::Skipped(why.to_owned()),
+                output: String::new(),
+                tried: Default::default(),
+            },
+        };
+        saved.judge(&mut ended);
+        ended
     }
 
     fn limit(&self) -> Duration {
@@ -135,15 +149,15 @@ impl Test<'_> {
     }
 }
 
-/// Keeps tests apart that do not bear each other. A worker that runs one change
-/// after another comes to them at any time.
-struct Turns<'a> {
+/// Keeps tests apart that do not bear each other. A worker that runs one change or
+/// one batch of tries after another comes to them at any time.
+pub(super) struct Turns<'a> {
     alone: RwLock<()>,
     shared: BTreeMap<&'a str, Mutex<()>>,
 }
 
 impl<'a> Turns<'a> {
-    fn new(tests: impl Iterator<Item = &'a TestCase>) -> Self {
+    pub(super) fn new(tests: impl Iterator<Item = &'a TestCase>) -> Self {
         let names = tests.filter_map(|case| case.options.sharing.as_deref());
         Self {
             alone: RwLock::new(()),
@@ -151,7 +165,7 @@ impl<'a> Turns<'a> {
         }
     }
 
-    fn take<T>(&self, case: &TestCase, run: impl FnOnce() -> T) -> T {
+    pub(super) fn take<T>(&self, case: &TestCase, run: impl FnOnce() -> T) -> T {
         if case.options.alone {
             let _turn = self.alone.write().unwrap_or_else(PoisonError::into_inner);
             return run();

@@ -139,6 +139,10 @@ pub enum BuildError {
         name: String,
         reason: String,
     },
+    /// No test that `finch fuzz` should search draws values.
+    NothingToFuzz {
+        names: Vec<String>,
+    },
     /// `--changed` cannot compare with this branch.
     Changed {
         branch: String,
@@ -180,6 +184,18 @@ impl BuildError {
             } => format!(
                 "error: cannot pack `{name}` of `[files]` in `{}`: {reason}\n",
                 manifest.display()
+            ),
+            Self::NothingToFuzz { names } if names.is_empty() => {
+                "error: this package has no test with a `testing.Draw`, so there is nothing to fuzz\n"
+                    .to_owned()
+            }
+            Self::NothingToFuzz { names } => format!(
+                "error: no test with a `testing.Draw` has {} in its name\n",
+                names
+                    .iter()
+                    .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(" or ")
             ),
             Self::Changed { branch, reason } => {
                 format!("error: cannot compare with `--changed {branch}`: {reason}\n")

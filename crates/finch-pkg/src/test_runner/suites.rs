@@ -1,24 +1,26 @@
 //! Build the test programs of a package, several at the same time.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::{fs, thread};
 
-use finch_diagnostics::ColorMode;
+use finch_diagnostics::{ColorMode, FileId};
 use finch_mutate::{Change, Dropped, Scope, check_changed};
 use finch_sema::hir::is_selected;
+use finch_sema::module_loader::is_test_file;
 use finch_sema::{ImportGraph, PackageInput, SemaConfig, SemaOutput, check_loaded_package_for};
-use finch_syntax::places::{self, FilePlaces, Marks};
+use finch_syntax::places::{self, FilePlaces, MarkUse, Marks};
 use finchc::DriverError;
 use finchc::backend::Product as BackendProduct;
 use finchc::driver::{render_warnings, require_ok};
 use finchc::live::ScopedDir;
 use finchc::testing::TestCase;
+use finchc::testing::fuzz::Constants;
 use serde::{Deserialize, Serialize};
 
-use super::Suite;
+use super::{Suite, saved};
 use crate::linker::fingerprint::{self, Extra, Mutants};
 use crate::linker::program::{Compiled, Plan, Programs, Progress};
 use crate::linker::{
@@ -44,6 +46,8 @@ struct SuitePlan {
     graph: ImportGraph,
     is_integration: bool,
     package: String,
+    /// The folder of its saved failures.
+    failures: PathBuf,
     /// Names the suite after `Running`, and in the list of failures.
     label: String,
     /// Names it after `Compiling`.
@@ -58,6 +62,9 @@ struct Product {
 /// A suite that can run.
 pub(super) struct BuiltSuite {
     pub(super) label: String,
+    pub(super) package: String,
+    /// The folder of its saved failures.
+    pub(super) failures: PathBuf,
     /// Absent if no test in it matches the filter.
     pub(super) program: Option<PathBuf>,
     pub(super) about: About,
@@ -75,6 +82,9 @@ pub(super) struct About {
     /// The places of the package. A mark has the position of its place among
     /// those of all files.
     pub(super) places: Vec<FilePlaces>,
+    /// How many places a program with counters has.
+    pub(super) counted: u32,
+    pub(super) constants: Constants,
 }
 
 /// The warnings of a suite as text. The next run may print to a pipe instead of
@@ -253,6 +263,7 @@ impl<'a> Suites<'a> {
         };
         Ok(SuitePlan {
             package: name.clone(),
+            failures: saved::folder(&pkg.manifest_dir, suite),
             label: format!("{described} ({name})"),
             described: format!("{name} ({described})"),
             graph,
@@ -316,10 +327,14 @@ impl<'a> Suites<'a> {
         } else {
             None
         };
+        let mut about = built.about;
+        about.tests = saved::with_failures(about.tests, &plan.failures, self.name_filters)?;
         Ok(BuiltSuite {
             label: plan.label.clone(),
+            package: plan.package.clone(),
+            failures: plan.failures.clone(),
             program,
-            about: built.about,
+            about,
         })
     }
 
@@ -328,6 +343,8 @@ impl<'a> Suites<'a> {
         let target = self.ws.target;
         let mut marks = Marks::default();
         let (mut changes, mut places) = (Vec::new(), Vec::new());
+        let mut searched = BTreeSet::new();
+        let mut constants = Constants::default();
         let mut sema = match self.extra {
             Extra::Nothing => run_sema_checked(&plan.input, target, plan.graph)?,
             Extra::Mutants(mutants) => {
@@ -340,11 +357,16 @@ impl<'a> Suites<'a> {
                 places = found;
                 sema
             }
+            Extra::Counters => {
+                let (sema, files) = self.count(plan, &mut marks)?;
+                searched = files;
+                sema
+            }
         };
         let warnings = match self.extra {
             // A change can be worth a warning, and nobody wrote it.
             Extra::Mutants(_) => Warnings::default(),
-            Extra::Nothing | Extra::Marks => Warnings::new(&sema),
+            Extra::Nothing | Extra::Marks | Extra::Counters => Warnings::new(&sema),
         };
         say(warnings.text(self.config.color));
         if plan.is_integration {
@@ -359,8 +381,11 @@ impl<'a> Suites<'a> {
             let program = match self.extra {
                 Extra::Nothing => BackendProduct::Tests.lower(sema, target, release)?,
                 Extra::Mutants(_) => BackendProduct::lower_changed_tests(sema, target, release)?,
-                Extra::Marks => BackendProduct::lower_marked_tests(sema, target, release, &marks)?,
+                Extra::Marks | Extra::Counters => {
+                    BackendProduct::lower_marked_tests(sema, target, release, &marks)?
+                }
             };
+            constants = program.constants(&searched);
             Some(program.emit()?)
         };
         let hash_seed = object.as_ref().and_then(|object| object.hash_seed);
@@ -372,6 +397,11 @@ impl<'a> Suites<'a> {
                 warnings,
                 changes,
                 places,
+                counted: match marks.mark_use {
+                    MarkUse::Tell => 0,
+                    MarkUse::Count => marks.count(),
+                },
+                constants,
             },
         })
     }
@@ -389,7 +419,8 @@ impl<'a> Suites<'a> {
             check_loaded_package_for(&plan.input, config, plan.graph);
         let mut found = Vec::new();
         for file in loaded.written_files(&plan.package) {
-            if let Some((places, anchors)) = places::find(&loaded.source_map, file) {
+            if let Some((places, anchors)) = places::find(&loaded.source_map, file, marks.mark_use)
+            {
                 marks.add(&places, &anchors);
                 found.push(places);
             }
@@ -400,6 +431,38 @@ impl<'a> Suites<'a> {
             diagnostics,
         };
         Ok((require_ok(sema)?, found))
+    }
+
+    /// Check a suite and mark all places that a search should come to, for counters.
+    /// Also returns the files whose constants can help.
+    fn count(
+        &self,
+        plan: &SuitePlan,
+        marks: &mut Marks,
+    ) -> Result<(SemaOutput, BTreeSet<FileId>), BuildError> {
+        let config = SemaConfig {
+            target: self.ws.target,
+        };
+        let (loaded, package, diagnostics) =
+            check_loaded_package_for(&plan.input, config, plan.graph);
+        marks.mark_use = MarkUse::Count;
+        let mut files = BTreeSet::new();
+        for file in loaded.counted_files(&plan.package) {
+            if let Some((places, anchors)) = places::find(&loaded.source_map, file, marks.mark_use)
+            {
+                marks.add(&places, &anchors);
+                // The texts in tests are many, and say little about the code.
+                if !is_test_file(&places.path.to_string_lossy()) {
+                    files.insert(file.span.file);
+                }
+            }
+        }
+        let sema = SemaOutput {
+            package,
+            source_map: loaded.source_map,
+            diagnostics,
+        };
+        Ok((require_ok(sema)?, files))
     }
 
     /// Check a suite with all changes of its package.

@@ -95,16 +95,30 @@ fn too_much(used: u64, limit: &Limit) -> String {
 /// a test with `memory:`.
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_test_memory_limit(bytes: i64, is_each: bool) {
-    static WATCHER: OnceLock<()> = OnceLock::new();
-    let mut state = state();
     let is_later = is_each && test_draws::has_begun();
-    if !is_later {
-        state.before = most_memory();
-    }
     // `finch mutate` makes all tries in one process. There only the first one can
     // be judged.
     let holds = !is_later || test_draws::has_plan();
     let bytes = u64::try_from(bytes).ok().filter(|_| holds);
+    limit(bytes, is_each, is_later);
+}
+
+/// Limit the try that begins next, unless the test itself allows even less.
+pub(crate) fn limit_try(bytes: u64, is_later: bool) {
+    let own = state().limit.as_ref().map(|limit| limit.bytes);
+    limit(
+        Some(own.map_or(bytes, |own| own.min(bytes))),
+        true,
+        is_later,
+    );
+}
+
+fn limit(bytes: Option<u64>, is_each: bool, is_later: bool) {
+    static WATCHER: OnceLock<()> = OnceLock::new();
+    let mut state = state();
+    if !is_later {
+        state.before = most_memory();
+    }
     state.limit = bytes.map(|bytes| Limit {
         bytes,
         is_each,

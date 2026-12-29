@@ -5,9 +5,14 @@
 
 mod changed_lines;
 pub mod coverage;
+pub mod fuzz;
 pub mod mutate;
+mod project;
+mod saved;
 mod suites;
 mod text;
+
+use std::path::Path;
 
 use finch_diagnostics::{DiagnosticBag, FileId};
 use finch_sema::target_env_for;
@@ -179,12 +184,14 @@ fn run(
     coverage: &mut PackageCoverage,
 ) -> Result<Tally, BuildError> {
     println!("     Running {}", suite.label);
-    let Some(program) = &suite.program else {
+    let tests = &suite.about.tests;
+    if tests.is_empty() {
         println!("running 0 tests");
         println!("test result: ok. 0 passed; 0 failed; 0 skipped\n");
         return Ok(Tally::default());
-    };
-    let tests = &suite.about.tests;
+    }
+    // Without a program there are only saved failures of tests that are gone.
+    let program = suite.program.as_deref().unwrap_or(Path::new(""));
     println!(
         "running {} test{}",
         tests.len(),

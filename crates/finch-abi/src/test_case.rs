@@ -54,10 +54,17 @@ pub enum RecordKind {
     /// process, the tries before it may be the reason, so only a process of its
     /// own can judge it.
     TooMuchMemory = 13,
+    /// A try came to places where nothing came before, or with fewer values, as
+    /// [`crate::counts::new_record`] writes it.
+    New = 14,
+    /// The test asks for something else than a saved failure has. The text is the
+    /// position of the first choice that it did not want, as eight little-endian
+    /// bytes.
+    Unfit = 15,
 }
 
 impl RecordKind {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 15] = [
         Self::Started,
         Self::Failed,
         Self::Skipped,
@@ -71,6 +78,8 @@ impl RecordKind {
         Self::Used,
         Self::Reached,
         Self::TooMuchMemory,
+        Self::New,
+        Self::Unfit,
     ];
 }
 

@@ -2,16 +2,20 @@ use std::fmt::Write as _;
 
 use finch_diagnostics::{DiagnosticBag, SourceMap};
 
-use super::{FilePlaces, PlaceKind, find};
+use super::{FilePlaces, MarkUse, PlaceKind, find};
 use crate::parse_source;
 
 fn places(source: &str) -> FilePlaces {
+    places_for(source, MarkUse::Tell)
+}
+
+fn places_for(source: &str, mark_use: MarkUse) -> FilePlaces {
     let mut sources = SourceMap::new();
     let id = sources.add_file("app.finch", source);
     let mut bag = DiagnosticBag::new();
     let ast = parse_source(id, source, &mut bag);
     assert!(!bag.has_errors(), "{:?}", bag.diagnostics());
-    let (places, anchors) = find(&sources, &ast).unwrap();
+    let (places, anchors) = find(&sources, &ast, mark_use).unwrap();
     for number in 0..places.places.len() {
         let is_marked = |(_, of): &(_, u32)| *of as usize == number;
         assert!(anchors.iter().any(is_marked), "{number}");
@@ -273,4 +277,13 @@ fn only_lines_with_code_belong_to_a_place() {
     let places = places(source).places;
     let lines: Vec<_> = places.iter().map(|place| place.lines.clone()).collect();
     assert_eq!(lines, [vec![1, 5, 6, 7, 10, 15], vec![11], vec![13]]);
+}
+
+/// `finch fuzz` learns from the way through a test, and coverage does not ask for it.
+#[test]
+fn only_a_program_that_counts_has_places_in_its_tests() {
+    let text = "func one() {}\n@Test\nfunc two() { if true { one() } }\n";
+    let names = |mark_use| places_for(text, mark_use).places.len();
+    assert_eq!(names(MarkUse::Tell), 1);
+    assert!(names(MarkUse::Count) > 2);
 }
