@@ -255,6 +255,25 @@ func collectionsFrequenciesCountsDuplicates() {
 }
 
 @Test
+func collectionsFrequenciesKeepsTheFirstKeysAndGrowsInPlace() {
+    let first = Ended()
+    let later = Ended()
+    testing.expectInPlace {
+        let counts = frequencies(listOf(60) { n in
+            let owner = if n < 40 { first } else { later }
+            return Token(id: n % 40, ended: owner)
+        })
+        #require(counts.count == 40)
+        #expect(first.count.read() == 0 && later.count.read() == 20)
+        for (key, count) in counts {
+            let expected = if key.id < 20 { 2 } else { 1 }
+            #expect(count == expected)
+        }
+    }
+    #expect(first.count.read() == 40 && later.count.read() == 20)
+}
+
+@Test
 func collectionsArrayCoreMutationsAndSlicing() {
     let base = [3, 1, 4]
     #expect(!base.isEmpty && base.count == 3)
