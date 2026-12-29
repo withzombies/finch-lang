@@ -260,10 +260,10 @@ pub(crate) unsafe fn share_children(
 ///   `len` elements and more than `len` slots.
 /// - `elem` must point to an initialized element for `ops`.
 #[inline]
-// KANI: proof_array_push_second
+// KANI: proof_array_push_with_room
 unsafe fn append(buf: *mut BufferHeader, meta: &ArrayMeta, len: usize, elem: *const u8) {
     // SAFETY: The slot at `len` is within the capacity and owns nothing yet.
-    // KANI: proof_array_push_second
+    // KANI: proof_array_push_with_room
     unsafe {
         debug_assert!(admits_child(buf, elem, &meta.ops));
         let slot = array_elem_ptr(buf, meta, len);
