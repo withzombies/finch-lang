@@ -354,6 +354,33 @@ func containers(_ steps: String) -> String {
     return f"{log}|{front}|{back}"
 }
 
+func arrayCode(_ items: [String?]) -> String {
+    items.map { item in item ?? "~" }.join("")
+}
+
+func arrayEdits(_ fields: [String]) -> String {
+    guard let index = Int.parse(fields[2]).ok(),
+    let start = Int.parse(fields[4]).ok(),
+    let end = Int.parse(fields[5]).ok() else { return "error" }
+    var items: [String?] = []
+    for letter in fields[1].dropFirst(1) {
+        items = items.appending(if letter == "~" { nil } else { .some(letter) })
+    }
+    let value: String? = if fields[3] == "~" { nil } else { .some(fields[3]) }
+    let saved = items
+    let slice = items.slice(start..<end)
+    let inserted = items.inserting(value, at: index)
+    let removed = items.removing(at: index)
+    if index >= 0 && index < items.count { items[index] = value }
+    let changed = arrayCode(items)
+    items = items.removingLast()
+    let doubled = saved.appending(contentsOf: saved)
+    return [
+        arrayCode(inserted), arrayCode(removed), changed, arrayCode(items),
+        arrayCode(slice), arrayCode(doubled), arrayCode(saved)
+    ].join("|")
+}
+
 // Dictionary order is unspecified. Compare all entries in key order.
 func dictionaryState(_ items: [String: String?]) -> String {
     var text = f"{items.count}"
@@ -404,6 +431,7 @@ func main() {
         else if kind == "compare" { print(comparisons(fields[1])) }
         else if kind == "decimal" { print(decimalCalculation(fields)) }
         else if kind == "containers" { print(containers(fields[1])) }
+        else if kind == "array" { print(arrayEdits(fields)) }
         else if kind == "dict" { print(dictionaries(fields.dropFirst(1))) }
         else if kind == "step" { print(steps(fields[1], fields[2], fields[3])) }
         else if kind == "path" { print(pathNames(textValue(fields[1]))) }

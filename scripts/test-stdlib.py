@@ -453,6 +453,33 @@ def containers(rng, samples):
         yield f"containers,{steps}", "|".join(map("".join, (log, queue, reversed(stack))))
 
 
+def array_edits(rng, samples):
+    # Each character is one slot, including ~ for a stored nil. Finch
+    # clamps insertions at both ends and ignores an out-of-range removal.
+    fixed = [
+        ("", MIN, "~", 0, 0), ("A", MAX, "B", 1, 1), ("~A", -1, "C", 0, 2),
+        ("A~", 0, "~", 0, 1), ("A~C", 1, "B", 1, 2), ("A~C", 2, "~", 1, 3),
+        ("AB", 2, "C", 1, 2),
+    ]
+
+    def random_edit():
+        n = rng.randrange(65)
+        text = "".join(rng.choices("ABC~", k=n))
+        start, end = sorted((rng.randrange(n + 1), rng.randrange(n + 1)))
+        return text, rng.randint(-2, n + 2), rng.choice("XYZ~"), start, end
+
+    edits = (random_edit() for _ in range(samples))
+    for text, index, value, start, end in itertools.chain(fixed, edits):
+        at = min(max(index, 0), len(text))
+        inserted = text[:at] + value + text[at:]
+        removed = changed = text
+        if 0 <= index < len(text):
+            removed = text[:index] + text[index + 1:]
+            changed = text[:index] + value + text[index + 1:]
+        expected = (inserted, removed, changed, changed[:-1], text[start:end], text * 2, text)
+        yield f"array,x{text},{index},{value},{start},{end}", "|".join(expected)
+
+
 def dictionaries(rng, samples):
     # A letter stores itself, ~ stores None, - removes and ? reads. The
     # rest of a step is its key. Brackets save and restore the whole map.
@@ -494,7 +521,7 @@ def dictionaries(rng, samples):
 
 SUITES = (
     dates, addresses, arithmetic, encodings, words, packets, varints, floats, formats,
-    comparisons, decimals, steps, containers, dictionaries,
+    comparisons, decimals, steps, containers, array_edits, dictionaries,
     paths, arguments, records, lines, links, compressed, json_text, matches,
 )
 
