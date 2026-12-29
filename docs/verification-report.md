@@ -538,6 +538,11 @@ The [mutex proofs](../crates/finch-rt/src/kani_proofs/mutex_abi.rs)
 give acquisition and cancellation separate calls through the same ABI.
 Both check the returned status and all three locks. The suspect list
 proof reserves room for its two headers before trying both removal orders.
+The [collector](../crates/finch-rt/src/arc/cycles.rs) pops the last entry
+and updates its existing index only if it fills a gap. This keeps the
+duplicate registration and both removals in one proof. A four-entry test
+compares the positions after each removal with `Vec::swap_remove`.
+
 The [release proof](../crates/finch-rt/src/kani_proofs/retire.rs) has one
 member. Its Kani stub checks that decoding the tagged pointer yields that
 member's descriptor before returning the known address. The

@@ -333,7 +333,8 @@
     "cycle-drop-residual-owner"
   ],
   "kani_proofs::cycles::proof_cycle_suspect_swap": [
-    "cycle-lose-swapped-root"
+    "cycle-lose-swapped-root",
+    "cycle-pop-absent-root"
   ],
   "kani_proofs::cycles::proof_cycle_task_barriers": [
     "cycle-drop-join-flush",

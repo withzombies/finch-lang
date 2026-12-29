@@ -268,10 +268,52 @@ pub(crate) fn remove_suspect(
     index: &mut HashMap<usize, usize>,
     addr: usize,
 ) {
-    if let Some(pos) = index.remove(&addr) {
-        entries.swap_remove(pos);
-        if let Some(moved) = entries.get(pos) {
-            index.insert(moved.addr(), pos);
+    let Some(pos) = index.remove(&addr) else {
+        return;
+    };
+    debug_assert!(pos < entries.len());
+    // After the pop, the length is the old position of the last entry.
+    // Only an earlier removal leaves a gap. Its replacement is already
+    // indexed, so update that position in place.
+    if let Some(last) = entries.pop()
+        && pos != entries.len()
+    {
+        entries[pos] = last;
+        let moved = index.get_mut(&last.addr());
+        debug_assert_eq!(moved.as_deref(), Some(&entries.len()));
+        if let Some(slot) = moved {
+            *slot = pos;
+        }
+    }
+}
+
+#[cfg(not(kani))]
+#[test]
+fn suspect_positions_follow_repeated_removals() {
+    // Only addresses are used. The symbolic map holds two keys, so exercise
+    // moves into a nonzero slot and repeated moves with the native map.
+    let mut expected = vec![8, 16, 24, 32];
+    let mut entries = expected
+        .iter()
+        .copied()
+        .map(std::ptr::without_provenance_mut)
+        .collect();
+    let mut index = expected
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, addr)| (addr, i))
+        .collect();
+    for addr in [16, 16, 8, 32, 24, 24] {
+        if let Some(pos) = expected.iter().position(|&key| key == addr) {
+            expected.swap_remove(pos);
+        }
+        remove_suspect(&mut entries, &mut index, addr);
+        assert_eq!(entries.len(), expected.len());
+        assert_eq!(index.len(), expected.len());
+        for (pos, &key) in expected.iter().enumerate() {
+            assert_eq!(entries[pos].addr(), key);
+            assert_eq!(index.get(&key), Some(&pos));
         }
     }
 }

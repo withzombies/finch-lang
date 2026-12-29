@@ -117,6 +117,14 @@ fn swap(remove_first: bool) {
         entries.len() == 1 && entries[0].addr() == last,
         "the reverse index must identify the moved entry"
     );
+    crate::arc::cycles::remove_suspect(&mut entries, &mut index, first);
+    assert!(
+        entries.len() == 1
+            && entries[0].addr() == last
+            && index.len() == 1
+            && index.get(&last) == Some(&0),
+        "removing an absent suspect preserves the survivor"
+    );
     #[cfg(kani)]
     {
         kani::cover!(

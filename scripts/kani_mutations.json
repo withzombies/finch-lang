@@ -2557,10 +2557,18 @@
   {
     "id": "cycle-lose-swapped-root",
     "path": "crates/finch-rt/src/arc/cycles.rs",
-    "before": "index.insert(moved.addr(), pos);",
-    "after": "index.remove(&moved.addr());",
+    "before": "*slot = pos;",
+    "after": "*slot = entries.len();",
     "harness": "kani_proofs::cycles::proof_cycle_suspect_swap",
     "expect": "keep exactly the surviving suspect"
+  },
+  {
+    "id": "cycle-pop-absent-root",
+    "path": "crates/finch-rt/src/arc/cycles.rs",
+    "before": "let Some(pos) = index.remove(&addr) else {\n        return;",
+    "after": "let Some(pos) = index.remove(&addr) else {\n        entries.pop();\n        return;",
+    "harness": "kani_proofs::cycles::proof_cycle_suspect_swap",
+    "expect": "removing an absent suspect preserves the survivor"
   },
   {
     "id": "cycle-drop-actor-total",
