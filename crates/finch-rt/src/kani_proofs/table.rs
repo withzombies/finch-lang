@@ -68,9 +68,14 @@ impl<O: TableOps, K: Copy, V: Copy> Fixture<O, K, V> {
 }
 
 impl<O: TableOps, K: Copy, V: Copy, const CAP: usize> Fixture<O, K, V, CAP> {
-    /// Places the entries in buckets 7, 8 and so on, wrapping at the end. The empty buckets
-    /// repeat the first entry, so reading one of them gives a wrong result.
     fn sized<const N: usize>(ops: O, entries: [(K, V); N]) -> Self {
+        Self::from_entries::<N>(ops, |index| entries[index])
+    }
+
+    /// Fill buckets from 7 onwards, wrapping at the end. Read each pair
+    /// directly so Kani need not build an intermediate array for a set.
+    /// The empty buckets repeat the first entry to expose stray reads.
+    fn from_entries<const N: usize>(ops: O, entry: impl Fn(usize) -> (K, V)) -> Self {
         let actual = shape(CAP, &ops, SEEDS);
         assert!(
             actual.is_some_and(|s| s.states == offset_of!(Self, states)
@@ -79,7 +84,7 @@ impl<O: TableOps, K: Copy, V: Copy, const CAP: usize> Fixture<O, K, V, CAP> {
                 && s.layout == Layout::new::<Self>()),
             "the fixture must match the heap layout"
         );
-        let (key, val) = entries[0];
+        let (key, val) = entry(0);
         let mut table = Self {
             header: BufferHeader::new_local(O::descriptor(ElementOwnership::SHARED_LEAF), N, CAP),
             meta: Meta {
@@ -96,7 +101,8 @@ impl<O: TableOps, K: Copy, V: Copy, const CAP: usize> Fixture<O, K, V, CAP> {
             keys: [key; CAP],
             vals: [val; CAP],
         };
-        for (at, (key, val)) in entries.into_iter().enumerate() {
+        for at in 0..N {
+            let (key, val) = entry(at);
             let slot = (7 + at) % CAP;
             table.states[slot] = 1;
             table.keys[slot] = key;
@@ -161,8 +167,21 @@ impl ByteDict {
 
 impl ByteSet {
     pub(super) fn of<const N: usize>(keys: [u8; N]) -> Self {
-        Self::new(SET_OPS, keys.map(|key| (key, ())))
+        Self::from_entries::<N>(SET_OPS, |index| (keys[index], ()))
     }
+}
+
+#[cfg(all(test, not(kani)))]
+#[test]
+fn set_and_dictionary_fixtures_wrap_the_same_keys() {
+    let set = ByteSet::of([2, 3, 4]);
+    let dict = ByteDict::new(DICT_OPS, [(2, 12), (3, 13), (4, 14)]);
+    assert_eq!((set.header.len, dict.header.len), (3, 3));
+    assert_eq!(set.states, [1, 1, 0, 0, 0, 0, 0, 1]);
+    assert_eq!(dict.states, set.states);
+    assert_eq!(set.keys, [3, 4, 2, 2, 2, 2, 2, 2]);
+    assert_eq!(dict.keys, set.keys);
+    assert_eq!(dict.vals, [13, 14, 12, 12, 12, 12, 12, 12]);
 }
 
 pub(super) fn bytes<T>(value: &T) -> *const u8 {
