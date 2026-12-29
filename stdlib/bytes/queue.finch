@@ -78,12 +78,15 @@ impl ByteQueue {
     /// The offset of the first unread `byte` at or after `from` and before `limit`.
     pub func index(of byte: UInt8, from: Int = 0, limit: Int = Int.max) -> Int? {
         let stop = if limit < self.size { limit } else { self.size }
-        // Offsets count from the first unread byte. `base` is where a piece begins.
+        // Clip before translating to piece offsets. The first piece may start
+        // before offset zero, and adding its consumed prefix to Int.max traps.
+        let begin = if from < 0 { 0 } else { from }
+        if begin >= stop { return nil }
         var base = -self.start
         var piece = self.front
         var next = 0
         while true {
-            let low = if from > base { from - base } else { 0 }
+            let low = if begin > base { begin - base } else { 0 }
             let high = if stop - base < piece.count { stop - base } else { piece.count }
             if low < high, let found = piece.firstIndex(of: byte, in: low..<high) {
                 return .some(base + found)

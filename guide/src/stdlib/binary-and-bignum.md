@@ -97,6 +97,21 @@ func main() {
 | `bytes.pack(_ format: String, _ values: [PackValue])` / `unpack` / `calcSize` | Format-string binary struct packing (`>`, `<`, `B`, `H`, `I`, `Q`, `q`, `d`, `s`). |
 | `bytes.hexdump(_:)` | Canonical 16-byte-per-line hex + ASCII dump. |
 
+`ByteQueue.index(of:from:limit:)` counts from the first unread byte.
+It searches only unread offsets in `from..<limit`. A negative start
+therefore starts at zero, and an empty interval returns `nil`.
+
+```finch
+import bytes
+
+func main() {
+    let (rest, _) = bytes.ByteQueue().appending([7, 8]).take(1)
+    precondition(rest.index(of: 7, from: -1).isNone)
+    precondition(rest.index(of: 8) == .some(0))
+    precondition(rest.index(of: 8, from: Int.max).isNone)
+}
+```
+
 Each successful read advances by the field's wire width. For example,
 `readF32BE()` consumes four bytes. If a ULEB128 or ZigZag number ends
 midway through a field or exceeds 64 bits, the reader keeps its position

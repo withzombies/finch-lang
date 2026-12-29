@@ -1,5 +1,7 @@
 // Compare the queue with a plain array while bytes arrive and leave in uneven pieces.
 
+import testing
+
 func check(_ queue: ByteQueue, holds plain: [UInt8]) {
     #expect(queue.count() == plain.count)
     let (same, whole) = queue.consume { bytes, start in (0, bytes.slice(start..<bytes.count)) }
@@ -67,4 +69,34 @@ func queueDebugShowsOnlyUnreadBytes() {
         .take(1).0
     #expect(f"{queue!r}" == "ByteQueue([2, 3, 4])")
     #expect(f"{ByteQueue()!r}" == "ByteQueue([])")
+}
+
+@Test
+func aSearchCannotFindBytesAlreadyTaken() {
+    let (rest, _) = ByteQueue().appending([7, 8]).take(1)
+    #expect(rest.index(of: 7, from: -1).isNone)
+    #expect(rest.index(of: 8, from: Int.min) == .some(0))
+    #expect(rest.index(of: 8, from: Int.max).isNone)
+    #expect(rest.index(of: 8, limit: Int.min).isNone)
+}
+
+@Test
+func searchingPiecesMatchesScanningUnreadBytes(_ draw: testing.Draw) {
+    let first = draw.bytes(upTo: 12)
+    let later = draw.bytes(upTo: 12)
+    let taken = draw.int(in: 0...first.count)
+    let (rest, _) = ByteQueue().appending(first).take(taken)
+    let queue = rest.appending(later)
+    let unread = first.slice(taken..<first.count).appending(contentsOf: later)
+    let from = draw.int(in: -2...26)
+    let limit = draw.int(in: -2...26)
+    let byte = draw.pick(first.appending(contentsOf: later).appending(0))
+    var expected: Int? = nil
+    for i in 0..<unread.count {
+        if i >= from && i < limit && unread[i] == byte {
+            expected = .some(i)
+            break
+        }
+    }
+    #expect(queue.index(of: byte, from: from, limit: limit) == expected)
 }
