@@ -519,9 +519,31 @@ def dictionaries(rng, samples):
         yield "dict," + ",".join(edits), "|".join(("".join(log), state(current), state(saved)))
 
 
+def grouping(rng, samples):
+    # ASCII word lengths agree in both languages. Prefix even the empty
+    # word with x so a trailing empty field survives splitting.
+    fixed = [
+        [], [""], ["red", "", "A", "bee", "red", "a", ""],
+        ["owl"] * 128, ["a" * n for n in range(17)],
+    ]
+
+    def random_words():
+        return ["".join(rng.choices("abAB09", k=rng.randrange(10)))
+                for _ in range(rng.randrange(65))]
+
+    for items in itertools.chain(fixed, (random_words() for _ in range(samples))):
+        groups, positions = {}, {}
+        for index, word in enumerate(items):
+            groups.setdefault(len(word), []).append(word)
+            positions.setdefault(len(word), []).append(str(index))
+        buckets = [f"{n}={','.join(groups[n])}@{','.join(positions[n])}" for n in sorted(groups)]
+        spec = ",".join(["group", *("x" + word for word in items)])
+        yield spec, "|".join([str(len(groups)), *buckets])
+
+
 SUITES = (
     dates, addresses, arithmetic, encodings, words, packets, varints, floats, formats,
-    comparisons, decimals, steps, containers, array_edits, dictionaries,
+    comparisons, decimals, steps, containers, array_edits, dictionaries, grouping,
     paths, arguments, records, lines, links, compressed, json_text, matches,
 )
 

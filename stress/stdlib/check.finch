@@ -415,6 +415,24 @@ func dictionaries(_ steps: [String]) -> String {
     return f"{log}|{dictionaryState(items)}|{dictionaryState(saved)}"
 }
 
+// Only invertMap needs its buckets sorted. The words must stay in input order.
+func grouping(_ fields: [String]) -> String {
+    let words = fields.map { field in field.dropFirst(1) }
+    let grouped = collections.groupBy(words) { word in word.count }
+    var lengths: [Int: Int] = [:]
+    for (i, word) in words.enumerated() { lengths[i] = word.count }
+    let positions = collections.invertMap(lengths)
+    guard positions.count == grouped.count else { return "error" }
+    var result = [f"{grouped.count}"]
+    for n in grouped.keys().sorted() {
+        guard let bucket = grouped[n], let indexes = positions[n] else { return "error" }
+        let values = bucket.join(",")
+        let offsets = indexes.sorted().map { i in f"{i}" }.join(",")
+        result = result.appending(f"{n}={values}@{offsets}")
+    }
+    return result.join("|")
+}
+
 func main() {
     for line in process.args().dropFirst(1) {
         let fields = line.split(separator: ",")
@@ -433,6 +451,7 @@ func main() {
         else if kind == "containers" { print(containers(fields[1])) }
         else if kind == "array" { print(arrayEdits(fields)) }
         else if kind == "dict" { print(dictionaries(fields.dropFirst(1))) }
+        else if kind == "group" { print(grouping(fields.dropFirst(1))) }
         else if kind == "step" { print(steps(fields[1], fields[2], fields[3])) }
         else if kind == "path" { print(pathNames(textValue(fields[1]))) }
         else if kind == "args" { print(arguments(textValue(fields[1]))) }
