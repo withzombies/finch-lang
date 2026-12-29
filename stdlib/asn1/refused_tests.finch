@@ -48,9 +48,13 @@ func shown(_ result: Result<Asn1Value, Asn1Error>) -> String {
     ("2c00", "a value with the tag 12 cannot be in parts", "rawTlv(Asn1Tag(tagClass: TagClass.universal, constructed: true, number: 12), 0x)"),
     ("2100", "a value with the tag 1 cannot be in parts", ""), ("2203020105", "a value with the tag 2 cannot be in parts", ""), ("2500", "a value with the tag 5 cannot be in parts", ""), ("2600", "a value with the tag 6 cannot be in parts", ""),
     ("2800", "rawTlv(Asn1Tag(tagClass: TagClass.universal, constructed: true, number: 8), 0x)", ""),
+    ("30800001010000", "indefinite", "unexpected end-of-contents tag"),
+    ("30808001010000", "indefinite", "sequence([rawTlv(Asn1Tag(tagClass: TagClass.contextSpecific, constructed: false, number: 0), 0x01)])"),
+    ("170140", "invalid time character", ""), ("180140", "invalid time character", ""),
+    ("17012e", "invalid time character", ""), ("18012e", "generalizedTime(.)", ""),
     // Tags.
     ("1f", "cut 1", ""), ("1f00", "long length", "cut 2"), ("1f1e00", "long length", "rawTlv(Asn1Tag(tagClass: TagClass.universal, constructed: false, number: 30), 0x)"), ("1f1f00", "rawTlv(Asn1Tag(tagClass: TagClass.universal, constructed: false, number: 31), 0x)", ""),
-    ("df8001", "long length", "cut 3"), ("df8180", "cut 3", ""), ("df810000", "rawTlv(Asn1Tag(tagClass: TagClass.privateClass, constructed: false, number: 128), 0x)", ""), ("5fffffffffffffffff7f00", "rawTlv(Asn1Tag(tagClass: TagClass.application, constructed: false, number: 9223372036854775807), 0x)", ""),
+    ("df8001", "long length", "leading zero in high-tag number"), ("df801f00", "long length", "leading zero in high-tag number"), ("df8180", "cut 3", ""), ("df810000", "rawTlv(Asn1Tag(tagClass: TagClass.privateClass, constructed: false, number: 128), 0x)", ""), ("5fffffffffffffffff7f00", "rawTlv(Asn1Tag(tagClass: TagClass.application, constructed: false, number: 9223372036854775807), 0x)", ""),
     ("5f81ffffffffffffffff7f00", "high-tag number overflow", ""), ("8000", "rawTlv(Asn1Tag(tagClass: TagClass.contextSpecific, constructed: false, number: 0), 0x)", ""), ("a1030101ff", "explicitContext[1]([boolean(true)])", ""), ("a10101", "cut 3", ""),
     // Tag 16 of an application is not a sequence.
     ("70020500", "rawTlv(Asn1Tag(tagClass: TagClass.application, constructed: true, number: 16), 0x0500)", ""),
@@ -136,7 +140,7 @@ func valuesDifferInOnePart() {
 func aWrongValueIsNotWritten() {
     let wrong: [(Asn1Value, String)] = [
         (.integer([]), "long integer"), (.integer([0, 1]), "long integer"), (.integer([255, 128]), "long integer"), (.bitString(8, [0]), "bits 8"), (.bitString(-1, [0]), "bits -1"), (.bitString(1, []), "bits 1"), (.bitString(1, [1]), "bits 1"),
-        (.printableString("a*"), "non-PrintableString character"), (.printableString("é"), "non-PrintableString character"), (.ia5String("é"), "text"), (.utcTime("é"), "text"), (.generalizedTime("é"), "text"),
+        (.printableString("a*"), "non-PrintableString character"), (.printableString("é"), "non-PrintableString character"), (.ia5String("é"), "text"), (.utcTime("@"), "invalid time character"), (.generalizedTime("@"), "invalid time character"), (.utcTime("é"), "text"), (.generalizedTime("é"), "text"),
         (.explicitContext(-1, []), "negative ASN.1 tag number"), (.rawTlv(Asn1Tag.context(-5), []), "negative ASN.1 tag number"), (.sequence([.set([.integer([])])]), "long integer"),
         (.oid(ObjectIdentifier(arcs: [])), "oid"), (.oid(ObjectIdentifier(arcs: [1])), "oid"), (.oid(ObjectIdentifier(arcs: [3, 1])), "oid"), (.oid(ObjectIdentifier(arcs: [-1, 1])), "oid"), (.oid(ObjectIdentifier(arcs: [1, 40])), "oid"),
         (.oid(ObjectIdentifier(arcs: [2, -1])), "oid"), (.oid(ObjectIdentifier(arcs: [2, 1, -1])), "oid"), (.oid(ObjectIdentifier(arcs: [2, Int.max])), "oid"),
@@ -230,5 +234,22 @@ func aPrintableStringHasOnlyItsCharacters() {
         let text = String.fromUtf8([one]) ?? ""
         #expect(encodeDer(.printableString(text)).isOk == allowed.contains(one) && parseDer([19, 1, one]).isOk == allowed.contains(one))
         #expect(encodeDer(.ia5String(text)) == .ok([22, 1, one]) && parseDer([22, 1, one]) == .ok(.ia5String(text)))
+    }
+}
+
+@Test
+func timeCharactersAgreeOnReadingAndWriting() {
+    #expect(encodeDer(.ia5String("Aé")).isErr)
+    #expect(encodeDer(.utcTime("9@")).isErr)
+    #expect(encodeDer(.generalizedTime(".@")).isErr)
+    let utc = "0123456789+-Z".utf8.toArray()
+    let generalized = "0123456789+-Z.,".utf8.toArray()
+    for n in 0..<128 {
+        let byte = UInt8(n)
+        let text = #require(String.fromUtf8([byte]))
+        #expect(parseBer([23, 1, byte]).isOk == utc.contains(byte))
+        #expect(parseDer([24, 1, byte]).isOk == generalized.contains(byte))
+        #expect(encodeDer(.utcTime(text)).isOk == utc.contains(byte))
+        #expect(encodeDer(.generalizedTime(text)).isOk == generalized.contains(byte))
     }
 }

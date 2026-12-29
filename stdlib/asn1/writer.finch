@@ -280,10 +280,18 @@ func encodePrintableDer(_ text: String) -> Result<[UInt8], Asn1Error> {
 
 func encodeIa5Der(_ text: String, as tag: Asn1Tag = Asn1Tag.ia5String) -> Result<[UInt8], Asn1Error> {
     let bytes = text.utf8.toArray()
-    for b in bytes {
-        if Int(b) >= 128 {
-            return .err(.invalidUtf8)
-        }
-    }
+    checkAsciiCharacters(bytes, tag: tag)?
     return wrapTlv(tag, bytes)
+}
+
+// Both time types allow digits, a sign and Z. Only GeneralizedTime has fractions.
+func checkAsciiCharacters(_ bytes: [UInt8], tag: Asn1Tag) -> Result<Void, Asn1Error> {
+    for b in bytes {
+        if b >= 128 { return .err(.invalidUtf8) }
+        if tag == Asn1Tag.ia5String { continue }
+        if (b >= 48 && b <= 57) || b == 43 || b == 45 || b == 90 { continue }
+        if tag == Asn1Tag.generalizedTime && (b == 44 || b == 46) { continue }
+        return .err(.codec(.invalidValue("invalid time character")))
+    }
+    return .ok(())
 }

@@ -66,8 +66,9 @@ impl DerCursor {
         }
         // High-tag-number base-128 form
         let firstCont = self.readByte()?
-        if self.strictDer && firstCont == 128 {
-            return .err(.nonMinimalLength)
+        if firstCont == 128 {
+            if self.strictDer { return .err(.nonMinimalLength) }
+            return .err(.codec(.invalidValue("leading zero in high-tag number")))
         }
         var num = firstCont & 127
         var more = (firstCont & 128) != 0
@@ -138,6 +139,10 @@ impl DerCursor {
             let start = self.pos
             let tag = self.readTag()?
             let length = self.readLength()?
+            // Only finished() may consume the two zero octets that close a BER value.
+            if tag.tagClass == .universal && tag.number == 0 {
+                return .err(.codec(.invalidValue("unexpected end-of-contents tag")))
+            }
             if isContainer(tag) {
                 let outerEnd = self.end
                 if case let .definite(size) = length {
@@ -296,13 +301,10 @@ impl DerCursor {
             return .ok(.ia5String(text))
         }
 
-        if tag.number == TAG_UTC_TIME {
+        if tag.number == TAG_UTC_TIME || tag.number == TAG_GENERALIZED_TIME {
+            checkAsciiCharacters(body, tag: tag)?
             let text = decodeAsciiChecked(body, false)?
-            return .ok(.utcTime(text))
-        }
-
-        if tag.number == TAG_GENERALIZED_TIME {
-            let text = decodeAsciiChecked(body, false)?
+            if tag.number == TAG_UTC_TIME { return .ok(.utcTime(text)) }
             return .ok(.generalizedTime(text))
         }
 

@@ -1084,6 +1084,13 @@ a fixed nesting limit. Memory use grows with the document. A child
 must fit entirely inside its parent, even when more input follows.
 A `rawTlv` keeps its payload as opaque bytes.
 
+Both readers reject a high tag number that starts with a zero group
+(`0x80`). Only `00 00` ends an indefinite BER container. Universal tag
+zero cannot stand for a member. The readers and writer check the
+characters of `UTCTime` and `GeneralizedTime` without interpreting a
+calendar date. Both allow digits, `+`, `-` and `Z`. Only `GeneralizedTime`
+allows a decimal point or comma.
+
 Use `ObjectIdentifier.parse` to turn a dotted name into arcs and
 `.oid` to put that identifier in a value. For typed records,
 `encodeRecordDer` and `decodeRecordDer` use Finch's representation of a
