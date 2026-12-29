@@ -565,7 +565,13 @@ pub(super) fn proof_table_blocks() {
     kani,
     kani::stub(crate::collections::array::with_aligned_temp, byte_temp)
 )]
+#[cfg_attr(kani, kani::solver(minisat))]
 pub(super) fn proof_table_edit_claims() {
+    // Both edits start with the same two buckets. Let the solver choose
+    // the operation and the owner count on that single fixture.
+    #[cfg(kani)]
+    check_edit_claims(kani::any(), kani::any());
+    #[cfg(not(kani))]
     both_choices(|shared| both_choices(|removes| check_edit_claims(shared, removes)));
 }
 
@@ -592,8 +598,16 @@ fn check_edit_claims(shared: bool, removes: bool) {
             (false, false) => (1, 1),
         };
         assert!(changed == expected, "an edit changed the wrong claims");
+        assert!(claims(next) == 1, "an edit returns one claim");
         if shared {
             assert!(claims(old) == 1 && rt_dict_len(old) == 2);
+            // Read after counting the edit. A successful lookup retains
+            // the value it returns.
+            let mut kept = 0;
+            assert!(
+                rt_dict_get(old, &9, &raw mut kept) && kept == 81,
+                "an edit preserves the snapshot value"
+            );
             free_storage::<DictOps>(next.cast());
         }
     }
@@ -697,6 +711,7 @@ pub(super) fn proof_table_compact() {
                 kani::cover!(!shared && sparse, "move the entries");
                 kani::cover!(shared && sparse, "another owner still reads it");
                 kani::cover!(!shared && !sparse, "not sparse");
+                kani::cover!(shared && !sparse, "shared and not sparse");
             }
         });
     });
@@ -712,22 +727,44 @@ fn check_compact<const CAP: usize>(shared: bool) {
     // SAFETY: The compact table has the claim that it got. With another one
     // it is the old table, whose storage is freed once.
     unsafe {
-        let Some(table) = Table::<DictOps>::open(old) else {
-            return;
-        };
-        let next = table.compact();
+        let next = Table::<DictOps>::open(old).map_or(EMPTY_BUFFER_HANDLE, |table| table.compact());
+        assert!(
+            !next.is_null() && rt_dict_len(next) == 2,
+            "keep both entries"
+        );
         assert!(
             (next != old) == moves && (*next).cap == if moves { 8 } else { CAP },
             "move only out of a sparse table without another owner"
         );
         assert!(
+            claims(next) == if shared { 2 } else { 1 },
+            "compaction preserves every owner"
+        );
+        assert!(
             RETAINED.load(Relaxed) == 0 && RELEASED.load(Relaxed) == 0,
             "moving changed a claim"
         );
-        for (key, val) in entries {
+        let lookup = |key: u8| {
             let mut out = 0;
             let found = rt_dict_get(next, &key, &raw mut out);
-            assert!(found && out == val, "moving keeps every entry");
+            let expected = match key {
+                3 => Some(15),
+                9 => Some(81),
+                _ => None,
+            };
+            assert!(found.then_some(out) == expected, "moving keeps every entry");
+            #[cfg(kani)]
+            {
+                kani::cover!(key == 3 && found, "first key");
+                kani::cover!(key == 9 && found, "second colliding key");
+                kani::cover!(!found, "absent key");
+            }
+        };
+        #[cfg(kani)]
+        lookup(kani::any());
+        #[cfg(not(kani))]
+        for key in [0, 3, 9, 255] {
+            lookup(key);
         }
         free_storage::<DictOps>(next.cast());
     }

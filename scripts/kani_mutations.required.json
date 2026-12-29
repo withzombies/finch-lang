@@ -1065,6 +1065,7 @@
     "table-reserve-without-headroom"
   ],
   "kani_proofs::table::proof_table_compact": [
+    "table-compact-drops-owner",
     "table-compact-leaks-storage",
     "table-compact-retains",
     "table-compact-too-early"
@@ -1075,6 +1076,7 @@
   ],
   "kani_proofs::table::proof_table_edit_claims": [
     "table-remove-leaks-entry",
+    "table-replace-also-edits-snapshot",
     "table-shared-remove-skips-retain",
     "table-shared-replace-skips-retain"
   ],

@@ -4591,6 +4591,14 @@
     "expect": "the result has exactly its elements"
   },
   {
+    "id": "table-compact-drops-owner",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "            if !self.can_edit() {\n                return self.buf;",
+    "after": "            if !self.can_edit() {\n                rt_rc_dec(self.buf.cast());\n                return self.buf;",
+    "harness": "kani_proofs::table::proof_table_compact",
+    "expect": "compaction preserves every owner"
+  },
+  {
     "id": "table-compact-retains",
     "path": "crates/finch-rt/src/collections/table/edit.rs",
     "before": "self.resized(cap, Transfer::Move)",
@@ -4621,6 +4629,14 @@
     "after": "let _ = removed;",
     "harness": "kani_proofs::table::proof_table_edit_claims",
     "expect": "an edit changed the wrong claims"
+  },
+  {
+    "id": "table-replace-also-edits-snapshot",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "            let next = duplicate(&self, Some(slot));\n            next.add(",
+    "after": "            let next = duplicate(&self, Some(slot));\n            core::ptr::copy(val, self.entry(slot).val, self.meta.ops.val().elem_size);\n            next.add(",
+    "harness": "kani_proofs::table::proof_table_edit_claims",
+    "expect": "an edit preserves the snapshot value"
   },
   {
     "id": "table-shared-remove-skips-retain",
