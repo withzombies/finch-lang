@@ -4464,7 +4464,7 @@
     "path": "crates/finch-rt/src/collections/table/edit.rs",
     "before": "next.add(entry, how)",
     "after": "next.add(entry, if true { Transfer::Move } else { how })",
-    "harness": "kani_proofs::table::proof_table_growth",
+    "harness": "kani_proofs::table::proof_table_growth_shared",
     "expect": "growth copies claims only for another owner"
   },
   {
@@ -4474,6 +4474,14 @@
     "after": "let how = if unique {\n                Transfer::Copy",
     "harness": "kani_proofs::table::proof_table_growth",
     "expect": "growth copies claims only for another owner"
+  },
+  {
+    "id": "table-growth-extra-owner",
+    "path": "crates/finch-rt/src/collections/table/edit.rs",
+    "before": "            next.add(entry, Transfer::Copy);\n            if !unique {",
+    "after": "            next.add(entry, Transfer::Copy);\n            crate::arc::header::rt_rc_inc(next.buf.cast());\n            if !unique {",
+    "harness": "kani_proofs::table::proof_table_growth",
+    "expect": "a grown table has one owner"
   },
   {
     "id": "table-growth-leaks-storage",
@@ -4488,7 +4496,7 @@
     "path": "crates/finch-rt/src/collections/table/edit.rs",
     "before": "} else {\n                rt_rc_dec(self.buf.cast());\n            }",
     "after": "}",
-    "harness": "kani_proofs::table::proof_table_growth",
+    "harness": "kani_proofs::table::proof_table_growth_shared",
     "expect": "assertion failed: claims(old) == 1 && rt_dict_len(old) == 6"
   },
   {

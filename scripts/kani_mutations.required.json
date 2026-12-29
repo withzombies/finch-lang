@@ -1088,7 +1088,10 @@
     "table-add-always-retains",
     "table-add-overwrites",
     "table-growth-copies-claims",
-    "table-growth-leaks-storage",
+    "table-growth-extra-owner",
+    "table-growth-leaks-storage"
+  ],
+  "kani_proofs::table::proof_table_growth_shared": [
     "table-resize-borrows-entries",
     "table-shared-growth-keeps-claim"
   ],

@@ -425,43 +425,65 @@ pub(super) fn proof_table_first_entry() {
     }
 }
 
-/// A full table grows for the seventh entry. Its entries move if there is no
-/// other owner, and only the new entry takes claims. The incoming value lies
-/// in the old table, which must stay allocated until it has been copied.
+/// Growing for the seventh entry moves the first six. The new value
+/// points into the old table, so it must be copied before the move ends.
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(17))]
 #[cfg_attr(
     kani,
+    kani::unwind(9),
     kani::stub(
         crate::arc::destroy::destroy_object_iterative,
         unexpected_final_release
-    )
-)]
-#[cfg_attr(
-    kani,
+    ),
     kani::stub(
         crate::arc::cycles::record_suspect_current,
         super::leaf::reject_suspect
     )
 )]
 pub(super) fn proof_table_growth() {
-    both_choices(|shared| {
-        let entries = [(1, 10), (2, 20), (3, 30), (4, 40), (5, 50), (6, 60)];
-        let old = ByteDict::new(COUNTED_OPS, entries).shared(shared).boxed();
-        RETAINED.store(0, Relaxed);
-        RELEASED.store(0, Relaxed);
-        let probe: u8 = kani::any();
-        // SAFETY: The fixture owns one claim or two. A second claim keeps the
-        // old table for the checks and the final disposal of its storage.
-        unsafe {
-            let val = (&raw const (*old.cast::<ByteDict>()).vals[7]).cast();
-            let next = rt_dict_insert(old, &7, val, &COUNTED_OPS);
-            assert!((*next).cap == 16 && rt_dict_len(next) == 7);
-            assert!(
-                RETAINED.load(Relaxed) == if shared { 14 } else { 2 },
-                "growth copies claims only for another owner"
-            );
-            assert!(RELEASED.load(Relaxed) == 0, "growth releases no entry");
+    check_growth(false);
+}
+
+/// With a second owner the original table keeps all six entries. The new
+/// table takes claims on all seven, including the borrowed value.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(
+    kani,
+    kani::unwind(9),
+    kani::stub(
+        crate::arc::destroy::destroy_object_iterative,
+        unexpected_final_release
+    ),
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        super::leaf::reject_suspect
+    )
+)]
+pub(super) fn proof_table_growth_shared() {
+    check_growth(true);
+}
+
+// The resize visits eight old buckets. At most seven occupied buckets
+// precede an empty one in the new table. Nine unwind steps include the
+// loop exit in both cases, even though the new capacity is sixteen.
+fn check_growth(shared: bool) {
+    let entries = [(1, 10), (2, 20), (3, 30), (4, 40), (5, 50), (6, 60)];
+    let old = ByteDict::new(COUNTED_OPS, entries).shared(shared).boxed();
+    RETAINED.store(0, Relaxed);
+    RELEASED.store(0, Relaxed);
+    // SAFETY: The fixture owns one claim or two. A second claim keeps the
+    // old table for the checks and the final disposal of its storage.
+    unsafe {
+        let val = (&raw const (*old.cast::<ByteDict>()).vals[7]).cast();
+        let next = rt_dict_insert(old, &7, val, &COUNTED_OPS);
+        assert!((*next).cap == 16 && rt_dict_len(next) == 7);
+        assert!(claims(next) == 1, "a grown table has one owner");
+        assert!(
+            RETAINED.load(Relaxed) == if shared { 14 } else { 2 },
+            "growth copies claims only for another owner"
+        );
+        assert!(RELEASED.load(Relaxed) == 0, "growth releases no entry");
+        let lookup = |probe: u8| {
             let mut out = 0;
             let found = rt_dict_get(next, &probe, &raw mut out);
             assert!(found == (1..=7).contains(&probe));
@@ -469,19 +491,34 @@ pub(super) fn proof_table_growth() {
                 !found || out == if probe == 7 { 10 } else { probe * 10 },
                 "growth keeps every entry"
             );
+            if shared {
+                let mut kept = 0;
+                let present = rt_dict_get(old, &probe, &raw mut kept);
+                assert!(
+                    present == (1..=6).contains(&probe) && (!present || kept == probe * 10),
+                    "growth keeps the original table unchanged"
+                );
+            }
             #[cfg(kani)]
             {
-                kani::cover!(!shared && probe == 6 && found, "moved past the old end");
-                kani::cover!(shared && probe == 7 && found, "copied from the old table");
+                kani::cover!(probe == 6 && found, "last original key");
+                kani::cover!(probe == 7 && found, "copied from the old table");
+                kani::cover!(!found, "missing key after the collision chain");
             }
-            free_storage::<DictOps>(next.cast());
-            if shared {
-                assert!(claims(old) == 1 && rt_dict_len(old) == 6);
-                free_storage::<DictOps>(old.cast());
-            }
+        };
+        #[cfg(kani)]
+        lookup(kani::any());
+        #[cfg(not(kani))]
+        for probe in 0..=8 {
+            lookup(probe);
         }
-        no_leak();
-    });
+        free_storage::<DictOps>(next.cast());
+        if shared {
+            assert!(claims(old) == 1 && rt_dict_len(old) == 6);
+            free_storage::<DictOps>(old.cast());
+        }
+    }
+    no_leak();
 }
 
 /// A visit goes through as many blocks as there are. If each is one of them
@@ -772,6 +809,7 @@ pub(super) fn smoke() {
     proof_table_capacity_and_layout();
     proof_table_first_entry();
     proof_table_growth();
+    proof_table_growth_shared();
     proof_table_blocks();
     proof_table_edit_claims();
     proof_table_copy_one_counted_column();
