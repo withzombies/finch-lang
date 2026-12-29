@@ -627,9 +627,24 @@ fn no_time() -> u64 {
     0
 }
 
+// Every lookup in this one-member group must recover VARIABLE. Check the
+// real tag decoder before giving the solver a fixed address to dereference.
+// finch-abi's proof_obj_header_3bit_tag_roundtrip checks desc_ptr itself.
+#[cfg(kani)]
+fn variable_only(header: &ObjHeader) -> *const TypeDesc {
+    let desc = finch_abi::unpack_desc_ptr(header.tagged_desc.load(Ordering::Relaxed));
+    assert!(
+        desc == &raw const VARIABLE,
+        "this member has the variable descriptor"
+    );
+    &raw const VARIABLE
+}
+
 /// A slice without any time still gets on, and the last one frees the group.
+/// Under Kani each piece has two steps plus the loop exit check.
 #[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(4))]
+#[cfg_attr(kani, kani::unwind(3))]
+#[cfg_attr(kani, kani::stub(finch_abi::ObjHeader::desc_ptr, variable_only))]
 #[cfg_attr(kani, kani::stub(crate::arc::weak::invalidate_weak_for, invalidate))]
 #[cfg_attr(kani, kani::stub(crate::arc::header::dealloc_raw_storage_only, free))]
 #[cfg_attr(

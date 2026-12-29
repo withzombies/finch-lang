@@ -1147,6 +1147,8 @@ pub fn proof_cycle_color_lattice_no_white_resurrection() {
 pub fn proof_cycle_real_suspect_list_swap_remove_bijection() {
     let remove_first = any_bool();
     let mut list = TaskSuspectList::with_threshold(4);
+    #[cfg(kani)]
+    list.reserve_pair();
     let mut h0 = ObjHeader::new_local(&MEGA_CYCLIC_DESC);
     let mut h1 = ObjHeader::new_local(&MEGA_CYCLIC_DESC);
     let (gone, kept) = if remove_first {

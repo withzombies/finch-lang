@@ -127,6 +127,13 @@ impl TaskSuspectList {
         }
     }
 
+    // The symbolic index holds two keys. Reserve their slots before the
+    // first insertion so neither removal order has to model reallocation.
+    #[cfg(kani)]
+    pub(crate) fn reserve_pair(&mut self) {
+        self.entries.reserve_exact(2);
+    }
+
     /// Returns the number of currently buffered suspect roots.
     pub fn len(&self) -> usize {
         self.entries.len()
