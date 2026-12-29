@@ -1294,6 +1294,10 @@
     "array-append-all-grows-exact-fit",
     "array-append-all-grows-shared-with-room"
   ],
+  "kani_proofs::array::edit::proof_array_spare_capacity": [
+    "array-append-all-drops-spare-slot",
+    "array-push-drops-spare-slot"
+  ],
   "kani_proofs::array::edit::proof_array_append_shared": [
     "array-append-all-keeps-children-private"
   ],

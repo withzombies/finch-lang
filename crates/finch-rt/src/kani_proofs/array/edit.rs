@@ -1,6 +1,6 @@
-//! Inserting and removing one element. Each byte value names its own claim
-//! in the callback log, so a lost, doubled or misplaced element shows up in
-//! either the result or the log. `fixtures` lists the event digits.
+//! Array edits. The byte fixtures log retains and releases by the high bit
+//! of each element. Read the resulting bytes too, since distinct elements
+//! can log the same event.
 #[cfg(kani)]
 use super::fixtures;
 use super::fixtures::{BYTE_OPS, EVENTS, LEAF, OPS, pair, retire, retire_original};
@@ -31,6 +31,7 @@ pub(super) fn run_smoke_proofs() {
     proof_array_direct_edit();
     proof_array_append_all();
     proof_array_append_all_with_room();
+    proof_array_spare_capacity();
     proof_array_append_alias();
     proof_array_append_shared();
     proof_array_insert_order();
@@ -484,6 +485,63 @@ fn check_append_all(bytes: [u8; 2], copy: bool, full: bool) {
         kani::cover!(!copy, "the only owner appends");
         kani::cover!(copy, "another owner keeps the original");
         kani::cover!(copy && prefix != !first, "copy two distinct ends");
+    }
+}
+
+/// A shared array can hold another byte and still have a spare slot.
+/// Push its only byte or append the array to itself. Both copies must
+/// keep that last slot for the next edit.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(
+    kani,
+    kani::solver(minisat),
+    kani::unwind(2),
+    kani::stub(
+        crate::arc::destroy::destroy_object_iterative,
+        fixtures::reject_nested_drop
+    ),
+    kani::stub(
+        crate::arc::cycles::record_suspect_current,
+        crate::kani_proofs::leaf::reject_suspect
+    ),
+    kani::stub(crate::collections::array::read_array_meta, fixtures::plain_meta),
+    kani::stub(crate::collections::array::enlarge, reject_growth)
+)]
+pub(in crate::kani_proofs) fn proof_array_spare_capacity() {
+    #[cfg(kani)]
+    check_spare_capacity(kani::any(), kani::any());
+    #[cfg(not(kani))]
+    both_choices(|whole| check_spare_capacity(whole, 42));
+}
+
+fn check_spare_capacity(whole: bool, byte: u8) {
+    let ops = array_elem_ops_copy::<u8>();
+    // SAFETY: Initialize one slot before publishing it. One of two claims
+    // goes to the edit. The other keeps the source alive through both reads.
+    unsafe {
+        let old = rt_array_new(3, &ops);
+        let slot = rt_array_data_ptr(old).cast_mut();
+        slot.write(byte);
+        (*old).len = 1;
+        (*old).header.count.store(2, Relaxed);
+        let next = if whole {
+            rt_array_append_all(old, old)
+        } else {
+            rt_array_push(old, slot, &ops)
+        };
+        assert!(next != old && rt_array_len(next) == 2);
+        assert!((*next).cap == 3, "a copy must keep the remaining slot");
+        let data = rt_array_data_ptr(next);
+        assert!(data.read() == byte && data.add(1).read() == byte);
+        assert!(rt_array_len(old) == 1 && (*old).cap == 3 && slot.read() == byte);
+        retire(next);
+        retire(old);
+    }
+    no_leak();
+    #[cfg(kani)]
+    {
+        kani::cover!(!whole, "a push leaves room");
+        kani::cover!(whole, "appending the whole array leaves room");
     }
 }
 

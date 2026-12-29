@@ -5102,6 +5102,22 @@
     "expect": "append all must keep spare capacity"
   },
   {
+    "id": "array-append-all-drops-spare-slot",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "alloc_array_buffer(needed.max((*buf).cap), meta.ops);",
+    "after": "alloc_array_buffer(needed, meta.ops);",
+    "harness": "kani_proofs::array::edit::proof_array_spare_capacity",
+    "expect": "a copy must keep the remaining slot"
+  },
+  {
+    "id": "array-push-drops-spare-slot",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "alloc_array_buffer(shared_cow_push_cap(len, cap), *ops);",
+    "after": "alloc_array_buffer(len + 1, *ops);",
+    "harness": "kani_proofs::array::edit::proof_array_spare_capacity",
+    "expect": "a copy must keep the remaining slot"
+  },
+  {
     "id": "array-append-all-repeats-tail",
     "path": "crates/finch-rt/src/collections/array_edit.rs",
     "before": "copy_slots(buf, meta, 0..len, next, 0);",

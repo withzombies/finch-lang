@@ -224,6 +224,7 @@ REQUIRED = {
         "kani_proofs::array::edit::proof_array_direct_edit": 2,
         "kani_proofs::array::edit::proof_array_append_all": 3,
         "kani_proofs::array::edit::proof_array_append_all_with_room": 3,
+        "kani_proofs::array::edit::proof_array_spare_capacity": 2,
         "kani_proofs::array::edit::proof_array_append_alias": 2,
         "kani_proofs::array::edit::proof_array_append_shared": 2,
         "kani_proofs::array::edit::proof_array_insert_order": 5,
