@@ -1,6 +1,6 @@
 # RFC 0050: Tests that find what nobody thought of
 
-**Status:** Accepted by Ryan on 27 December 2026, with every recommendation. *Changed on the same day:* the section on [mutation tests](#mutation-tests) has an interface for changes and a catalog of known ones, as Ryan asked. Questions 214 to 217 are answered too. Step 1 is implemented, and [the guide](../../guide/src/testing-formatting-and-editors.md#let-finch-choose-the-values) describes it. Step 2 is implemented too, and has [a chapter of its own](../../guide/src/mutation-tests.md). *Today* describes the compiler at `4b7df14e` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It builds on [RFC 0047 on tests](0047-test-support.md) and takes over its step 9.
+**Status:** Being built. Step 4 is on `wip/fuzz`. Accepted by Ryan on 27 December 2026, with every recommendation. *Changed on the same day:* the section on [mutation tests](#mutation-tests) has an interface for changes and a catalog of known ones, as Ryan asked. Questions 214 to 217 are answered too. Step 1 is implemented, and [the guide](../../guide/src/testing-formatting-and-editors.md#let-finch-choose-the-values) describes it. Step 2 is implemented too, and has [a chapter of its own](../../guide/src/mutation-tests.md). *Today* describes the compiler at `4b7df14e` (27 December 2026). Examples marked `ignore` show the proposal and do not compile. It builds on [RFC 0047 on tests](0047-test-support.md) and takes over its step 9.
 
 ## Summary
 
@@ -263,13 +263,13 @@ One text file for each, in `tests/failures/SUITE/TEST-N.txt`. If the test draws 
 
 ### Fuzzing
 
-**Counters.** `finch fuzz` builds a program of its own, with one byte for each MIR block of the package and of the library modules in Finch. Code generation adds one to it with a few instructions. MIR and not Cranelift decides what a block is, so both processors agree. MIR passes do not see the counters, so they change nothing else. An ordinary build has none of this.
+**Counters.** The prototype on `wip/fuzz` uses one byte for each source location marked by `finch test --coverage`. It includes the tests themselves, since a decision in a test can distinguish two inputs. It omits the generators in `testing`. These counters cannot distinguish specializations of a generic function or see every compiler-generated branch. An ordinary build needs no counters.
 
-**The loop.** Take an old list that reached something new, change it (a choice, an item twice, an item less, the rest of another list), run it, keep it if a counter reaches a new block or a new class of count (1, 2, 3, 4 to 7, and so on, as AFL does). The runner gives each process a part of the lists and collects what is new. Each process runs its tasks on one OS thread, because many threads would lose counts.
+**The loop.** Take an old list that reached something new, change it (a choice, an item twice, an item less, the rest of another list), run it, keep it if a counter reaches a new place or a new class of count (1, 2, 3, 4 to 7, and so on, as AFL does). The runner gives each process a part of the lists and collects what is new. Each process runs its tasks on one OS thread, because many threads would lose counts.
 
 **Constants.** The compiler writes a list of the texts and numbers that the program compares with. The loop puts them into texts, bytes and numbers. Nobody writes a dictionary.
 
-**Limits.** One second for a try and 512 MiB for a process, `--limit` and `--memory` change them. Both count as a failure. Lists that were worth keeping stay in `target/fuzz/`, at most 64 MiB for a test, and the shortest list for each block wins. That folder is a cache and is not committed.
+**Limits.** One second for a try and 512 MiB for a process, `--limit` and `--memory` change them. Both count as a failure. Lists that were worth keeping stay in `target/fuzz/`, at most 64 MiB for a test, and the shortest list for each place wins. That folder is a cache and is not committed.
 
 **An engine of our own.** It would be about 1,500 lines of Rust in the runner, which is a guess. Half of it, making failures smaller and starting processes, is needed for property tests anyway. See [the alternatives](#rationale-and-alternatives).
 
@@ -591,6 +591,13 @@ Step 1 is useful alone, and needs steps 4 and 5 of RFC 0047, a process for each 
 - **216. Should most kinds run by default, and noisy ones only when asked for?** **Answered** on 27 December 2026: yes, and with more kinds. The catalog grew from 17 to 32, and to 55 after a search through other engines and through our own library.
 - **217. Should code without effect on a result, such as logging, be left out by a fixed list of declarations?** **Answered** on 27 December 2026: yes. The other answer lists every log line that no test reads. A rule that recognizes such code by its name would be a guess.
 
+Ryan answered these on 28 December 2026 after the first library runs.
+
+- **230.** Reject high tag numbers starting with 0x80, universal tag zero as a member and characters outside the alphabets of the two ASN.1 time types. Reject an unterminated TZif abbreviation table and extra bytes after a version 1 file.
+- **231.** Follow [RFC 9557](https://www.rfc-editor.org/rfc/rfc9557.html#section-4). A bracketed zone is a name in the time zone database or a numeric offset. The timestamp designator `Z` has no special meaning there. Reject `[Z]` and accept `Z[UTC]`.
+- **232.** Preserve the sign of a negative zero when writing RESP3 doubles. Check the wire bytes as both zeros compare equal.
+- **233.** Use coverage marks instead of a counter for every MIR block if guided search still beats chance. See the comparison below.
+
 ## Future possibilities
 
 - **Schedules of green threads.** Which task runs next can be one more choice in the list, so a race would be found, made smaller and repeated like any failure. [Shuttle](https://github.com/awslabs/shuttle) does this for Rust, by chance and with replay, and scales further than trying every order. Finch owns its scheduler, so it could work without changing the program. It needs one worker, points to switch at every lock, actor and channel, and time and sockets under its control. That is an RFC of its own, and perhaps worth more to Finch than fuzzing bytes.
@@ -600,6 +607,27 @@ Step 1 is useful alone, and needs steps 4 and 5 of RFC 0047, a process for each 
 - `finch mutate` in a review, as comments on changed lines.
 
 ## What was checked
+
+**Coverage marks on macOS arm64, 28 December 2026.** At `f87194207` on `wip/fuzz`, run each drawn test for 20,000 tries with one job and seeds 7, 71 and 701. Repeat with `is_guided` set to false in the runner. The counts sum the places reached per test and seed. A place reached by two tests counts twice.
+
+| Module | By chance | Guided |
+| --- | ---: | ---: |
+| encoding | 1449 | 1449 |
+| uri | 2250 | 2316 |
+| datetime | 3631 | 3882 |
+| json | 128 | 128 |
+| ip | 213 | 216 |
+
+Most of the gain came from `datetime` and `uri`. The separate TOML check
+in `crates/finch-pkg/tests/fuzz_library.rs` reached 2083 places with guidance
+and 1906 by chance across seeds 1, 2 and 3. Run it on `wip/fuzz` with the
+matching release runtime.
+
+```sh
+FINCH_RUNTIME_LIB="$PWD/target/release/libfinch_rt.a" FINCH_FUZZ_SEEDS=3 cargo test --release --locked -p finch-pkg --test fuzz_library -- --nocapture
+```
+
+In a separate run with seed 71 the search found a failure in `ByteQueue.index` after 15 tries. Take one byte from `[0, 0]` and search for zero from −1 up to zero. The queue returned −1 for a byte already taken. After [the fix](../../stdlib/bytes/queue.finch), the saved case and 250,000 further tries passed.
 
 **Run: smaller failures**, in plain Finch with the installed compiler, macOS arm64, about 180 lines.
 

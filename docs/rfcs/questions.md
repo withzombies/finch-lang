@@ -6,14 +6,11 @@ its RFC. The numbers do not change when others are removed.
 
 Those of a paused RFC stay in the RFC.
 
-- **230.** Should `asn1` refuse three more forms that X.690 forbids, and `datetime` two damaged TZif files? A high tag number that begins with the octet 0x80, universal tag 0 with a length inside an indefinite container, and a character such as `@` in `UTCTime` and `GeneralizedTime` are accepted today. In `datetime` it is a TZif file with an abbreviation that has no end, or with bytes after version 1. Recommended: yes, all of them.
-- **231.** Should `[Z]` stay accepted as a zone in `Zoned.parseRfc9557`, with the meaning UTC? Recommended: check RFC 9557 first, and refuse it if the RFC does not name it.
-- **232.** Should `redis` write the number `-0` of RESP3 back with its sign? Today it becomes `0`. Recommended: yes.
-- **233.** May `finch fuzz` use the marks of `finch test --coverage` as its counters, and not one byte for each block of MIR as RFC 0050 says? It is less code and one mechanism less. Recommended: yes, if the comparison with chance stays good.
+No questions are waiting.
 
 ## Answered lately
 
-Ryan answered these on 28 December 2026.
+Ryan answered these on 28 December 2026. See [RFC 0050](0050-generated-tests.md#what-was-checked) for the tests.
 
 - **197.** Yes: a constant and a default argument accept comparisons, bit operations, `Float64` arithmetic and conversions, with the rules of a function body.
 - **198.** Yes: `[T]` and `[K: V]` encode and decode through an `Encoder` or `Decoder` that a program writes.
@@ -23,6 +20,10 @@ Ryan answered these on 28 December 2026.
 - **227.** Yes, and a value stays a `String` in UTF-8. Bytes that are not UTF-8 no longer fail the message, and a separate call gives them unchanged.
 - **228.** Yes: `parseRfc3339` accepts only what RFC 3339 allows, and refuses second 60.
 - **229.** Yes: a constant joins texts with `+` and has `??`.
+- **230.** Yes to all five refusals in ASN.1 and TZif.
+- **231.** Follow RFC 9557. Reject `[Z]` as a UTC alias.
+- **232.** Keep the sign of a RESP3 double with value `-0`.
+- **233.** Use coverage marks for fuzzing while guided search improves on chance.
 
 Ryan answered these on 26 December 2026.
 
@@ -70,4 +71,4 @@ Questions 220 to 224 of [RFC 0051](0051-untested-code.md#unresolved-questions) w
 
 Questions 200 to 218 were answered on 27 December 2026, in [RFC 0047](0047-test-support.md), [RFC 0049](0049-bulk-rows.md) and [RFC 0050](0050-generated-tests.md).
 
-The next free number is 229.
+The next free number is 234.
