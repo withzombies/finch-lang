@@ -4267,6 +4267,22 @@
     "expect": "insert lost the order"
   },
   {
+    "id": "array-insert-grows-with-room",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "if len == cap {",
+    "after": "if len <= cap {",
+    "harness": "kani_proofs::array::edit::proof_array_insert_order",
+    "expect": "an insertion with room must not grow the array"
+  },
+  {
+    "id": "array-insert-copies-unique",
+    "path": "crates/finch-rt/src/collections/array_edit.rs",
+    "before": "if !can_edit(buf, meta) {",
+    "after": "if can_edit(buf, meta) {",
+    "harness": "kani_proofs::array::edit::proof_array_insert_order",
+    "expect": "a unique array must not be copied"
+  },
+  {
     "id": "array-insert-short-shift",
     "path": "crates/finch-rt/src/collections/array_edit.rs",
     "before": "(len - index) * size);",

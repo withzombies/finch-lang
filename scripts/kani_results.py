@@ -224,7 +224,7 @@ REQUIRED = {
         "kani_proofs::array::edit::proof_array_append_all": 4,
         "kani_proofs::array::edit::proof_array_append_alias": 2,
         "kani_proofs::array::edit::proof_array_append_shared": 2,
-        "kani_proofs::array::edit::proof_array_insert_order": 3,
+        "kani_proofs::array::edit::proof_array_insert_order": 5,
         "kani_proofs::array::edit::proof_array_insert_full": 1,
         "kani_proofs::array::edit::proof_array_insert_full_start": 1,
         "kani_proofs::array::edit::proof_array_insert_full_end": 1,

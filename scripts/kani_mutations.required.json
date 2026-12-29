@@ -131,6 +131,8 @@
     "array-full-loses-start"
   ],
   "kani_proofs::array::edit::proof_array_insert_order": [
+    "array-insert-copies-unique",
+    "array-insert-grows-with-room",
     "array-insert-ignores-index",
     "array-insert-short-shift"
   ],

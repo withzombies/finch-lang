@@ -185,7 +185,18 @@ pub(in crate::kani_proofs) fn proof_array_enlarge_large() {
     kani::stub(crate::collections::array::enlarge, fixtures::enlarge_bytes)
 )]
 pub(in crate::kani_proofs) fn proof_array_push_second() {
-    both_choices(|copy| both_choices(|full| check_second(copy, full)));
+    edit_cases(check_second);
+}
+
+// Give each allocation a concrete capacity. The owner count can vary
+// without changing that layout. Native tests and Miri run all four cases.
+fn edit_cases(check: impl Fn(bool, bool)) {
+    both_choices(|full| {
+        #[cfg(kani)]
+        check(kani::any(), full);
+        #[cfg(not(kani))]
+        both_choices(|copy| check(copy, full));
+    });
 }
 
 fn check_second(copy: bool, full: bool) {
@@ -383,7 +394,7 @@ fn check_direct_edit(push: bool, value: u8) {
     kani::stub(crate::collections::array::enlarge, fixtures::enlarge_bytes)
 )]
 pub(in crate::kani_proofs) fn proof_array_append_all() {
-    both_choices(|copy| both_choices(|full| check_append_all(kani::any(), copy, full)));
+    edit_cases(|copy, full| check_append_all(kani::any(), copy, full));
 }
 
 fn check_append_all(value: u8, copy: bool, full: bool) {
@@ -619,24 +630,13 @@ fn check_append_shared(private: bool) {
     }
 }
 
-/// An insertion clamps the index to the length and keeps the order of all the
-/// other elements. A unique array takes a claim only for the new element and
-/// is enlarged when it is full.
+/// Insertion into the spare slot must neither copy nor grow this buffer.
+/// A single symbolic index exercises clamping and the shift together.
 #[cfg_attr(kani, kani::proof)]
 #[cfg_attr(kani, kani::unwind(4))]
 #[cfg_attr(
     kani,
-    kani::stub(
-        crate::arc::destroy::destroy_object_iterative,
-        fixtures::reject_nested_drop
-    )
-)]
-#[cfg_attr(
-    kani,
-    kani::stub(
-        crate::arc::cycles::record_suspect_current,
-        crate::kani_proofs::leaf::reject_suspect
-    )
+    kani::stub(crate::collections::array_edit::copy_with, reject_copy)
 )]
 #[cfg_attr(
     kani,
@@ -649,29 +649,22 @@ fn check_append_shared(private: bool) {
         crate::kani_proofs::table::byte_temp
     )
 )]
-#[cfg_attr(
-    kani,
-    kani::stub(crate::collections::array::enlarge, fixtures::enlarge_bytes)
-)]
+#[cfg_attr(kani, kani::stub(crate::collections::array::enlarge, reject_growth))]
 pub(in crate::kani_proofs) fn proof_array_insert_order() {
-    // A constant index keeps the size of each shift concrete.
-    // `proof_insertion_index_contract` checks every other one.
-    let check = |index| {
+    #[cfg(kani)]
+    {
+        let index: isize = kani::any();
         check_insert(kani::any(), index, false);
-        #[cfg(kani)]
-        {
-            kani::cover!(index < 0, "clamp to the start");
-            kani::cover!(index == 1, "insert between two elements");
-            kani::cover!(index == 3, "clamp to the end");
-        }
-    };
-    both_choices(|start| {
-        if start {
-            check(-1);
-        } else {
-            both_choices(|end| check(if end { 3 } else { 1 }));
-        }
-    });
+        kani::cover!(index < 0, "clamp to the start");
+        kani::cover!(index == 0, "insert at the start");
+        kani::cover!(index == 1, "insert between two elements");
+        kani::cover!(index == 2, "insert at the end");
+        kani::cover!(index > 2, "clamp to the end");
+    }
+    #[cfg(not(kani))]
+    for index in [isize::MIN, -1, 0, 1, 2, 3, isize::MAX] {
+        check_insert([7, 42], index, false);
+    }
 }
 
 /// A full array is enlarged before the elements move. Each position has a
@@ -971,7 +964,17 @@ fn check_remove(value: u8, index: isize, copy: bool) {
     }
 }
 
-/// Nobody else has a claim, so a replacement must not copy the array.
+/// The two original elements leave a free slot for the third.
+#[cfg(kani)]
+fn reject_growth(
+    _: *mut finch_abi::BufferHeader,
+    _: &crate::collections::array::ArrayMeta,
+    _: usize,
+) -> *mut finch_abi::BufferHeader {
+    panic!("an insertion with room must not grow the array")
+}
+
+/// The buffer has one owner, so insertion and replacement must edit it in place.
 #[cfg(kani)]
 unsafe fn reject_copy(
     _: *mut finch_abi::BufferHeader,
@@ -981,7 +984,7 @@ unsafe fn reject_copy(
     _: usize,
     _: *mut finch_abi::BufferHeader,
 ) {
-    panic!("replace in the old slot");
+    panic!("a unique array must not be copied");
 }
 
 /// There is room behind the last element and no other claim, so an append must
