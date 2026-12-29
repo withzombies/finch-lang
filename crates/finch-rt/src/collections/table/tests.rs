@@ -1,4 +1,5 @@
 //! Tables with different seeds, and the order in which entries are visited.
+#![cfg(test)]
 
 use std::cell::Cell;
 
