@@ -55,7 +55,7 @@ impl FnLowerer<'_, '_> {
     }
 
     /// Call the closures of an update while the old value is still complete.
-    /// What remains to be applied runs no user code and cannot be cancelled.
+    /// Only key callbacks can still run, and cancellation waits for them.
     pub(super) fn run_callbacks(
         &mut self,
         kind: UpdateKind,
@@ -295,6 +295,18 @@ impl FnLowerer<'_, '_> {
         index
     }
 
+    /// A key callback cannot see a plain local. Insertion keeps the first
+    /// equal key, so only a value with observable cleanup would need a
+    /// separate lookup. Ordinary last-use moves handle unobserved keys.
+    pub(super) fn can_take_local_dictionary(&self, place: &Place) -> bool {
+        let Some(local) = place.whole() else {
+            return false;
+        };
+        matches!(&self.b.func().locals[local.index()].ty, MirType::Dict(key, value)
+            if key.release_is_observable(&self.ctx.module)
+                && !value.release_is_observable(&self.ctx.module))
+    }
+
     /// Take a claim on the value an update is about to displace, if dropping
     /// it could run a user method. The caller releases it after the store. A
     /// merge can displace any number of values and has none to return here.
@@ -306,7 +318,13 @@ impl FnLowerer<'_, '_> {
         span: Span,
     ) -> Option<LocalId> {
         let ty = &self.b.func().locals[old.index()].ty;
-        if !ty.release_is_observable(&self.ctx.module) {
+        // Insertion can displace only the value. Avoid a second call to
+        // user hashing or equality just because the key has a drop method.
+        let displaced = match (kind, ty) {
+            (UpdateKind::DictInsert, MirType::Dict(_, value)) => value.as_ref(),
+            _ => ty,
+        };
+        if !displaced.release_is_observable(&self.ctx.module) {
             return None;
         }
         match (kind, args) {

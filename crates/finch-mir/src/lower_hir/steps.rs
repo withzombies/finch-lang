@@ -4,11 +4,13 @@
 //! advance where each update starts, also inside calls that the caller
 //! evaluates itself. Analyze the whole expression once and keep the result.
 
+use finch_sema::hir::HirAssignTarget;
 use finch_sema::updates::{
-    KeepsOld, Rebuild, Update, call_inputs, keeps_old, rebuild, source, update,
+    KeepsOld, Rebuild, Update, UpdateKind, call_inputs, keeps_old, rebuild, source, update,
 };
-use finch_sema::{HirExpr, LocalId as SemaLocalId};
+use finch_sema::{HirExpr, HirExprKind, LocalId as SemaLocalId};
 
+use super::assignment::Target;
 use super::fn_lower::FnLowerer;
 use super::inline::Inlined;
 use crate::ir::MirType;
@@ -78,10 +80,31 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
         self.steps_with(expr, false)
     }
 
-    /// The steps of a value that replaces the one under a lock. The method of
-    /// a key can run while the storage is empty. It cannot read the storage,
-    /// because its own task holds the lock, and it always returns, because a
-    /// cancellation from outside waits for it.
+    /// Only `x = x.inserting(...)` can use this exception. Applying a whole
+    /// chain here could reorder key callbacks relative to later operands.
+    pub(super) fn assignment_steps<'e>(
+        &mut self,
+        target: &HirAssignTarget,
+        place: &Target,
+        expr: &'e HirExpr,
+    ) -> Step<'e>
+    where
+        'pkg: 'e,
+    {
+        if let (HirAssignTarget::Local(id), Target::Store(at)) = (target, place)
+            && let Some(insert) = update(expr)
+            && insert.kind == UpdateKind::DictInsert
+            && matches!(insert.receiver.kind, HirExprKind::Local(old) if old == *id)
+            && self.can_take_local_dictionary(at)
+            && !insert.operands.assign_locals()
+        {
+            return self.steps_with(expr, true);
+        }
+        self.steps(expr)
+    }
+
+    /// A key callback cannot read storage behind the lock its task holds.
+    /// Cancellation from outside waits for it.
     pub(super) fn steps_under_lock<'e>(&mut self, expr: &'e HirExpr) -> Step<'e>
     where
         'pkg: 'e,

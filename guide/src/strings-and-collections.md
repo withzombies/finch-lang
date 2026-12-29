@@ -735,6 +735,13 @@ counts["hits"] = (counts["hits"] ?? 0) + 1
 assert(counts["hits"] == .some(1))
 ```
 
+For a local dictionary of counters, both `counts[key] = n` and
+`counts = counts.inserting(n, forKey: key)` can [update in place](#updating-a-collection-in-place)
+even when the keys have a `drop` method and supply their own hash.
+Replacing a count keeps the first equal key. A saved copy keeps its old
+counts. A key's `hash` or `equals` method can read a field or a captured
+variable, so [those writes can still copy](#what-still-copies).
+
 **Reject** `counts["hits"] += 1`. The read produces an `Int?` because the
 key can be absent. The write expects an `Int`. Choose the initial value
 explicitly with `??`, as above.

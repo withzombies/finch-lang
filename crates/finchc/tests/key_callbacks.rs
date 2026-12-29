@@ -1,5 +1,6 @@
-//! The `==` or `hash` of a key finishes before a cancellation from outside
-//! stops its task, also when it opens a scope or sets a time limit.
+//! A key callback can read the dictionary during a write. It finishes before
+//! a cancellation from outside stops its task, also when it opens a scope or
+//! sets a time limit.
 
 #[allow(dead_code, clippy::expect_used, clippy::panic)]
 mod common;
@@ -29,6 +30,86 @@ fn keys_finish_in_a_debug_build() {
 #[test]
 fn keys_finish_in_a_release_build() {
     finishes(true);
+}
+
+/// A local can give up its buffer even when the keys have a drop method.
+/// Saved dictionaries, captures and fields must still show the old contents.
+#[test]
+fn only_a_private_dictionary_can_grow_in_place_during_key_callbacks() {
+    let source = r#"
+import testing
+
+let ended = Atomic(0)
+class Token { let id: Int }
+impl Drop for Token { func drop() { _ = ended.add(1) } }
+
+struct Key {
+    let token: Token
+    let check: () -> Void
+}
+impl Equatable for Key {
+    func equals(_ other: Key) -> Bool { self.token.id == other.token.id }
+}
+impl Hashable for Key {
+    func hash(into hasher: Hasher) {
+        self.check()
+        hasher.combine(self.token.id)
+    }
+}
+func key(_ n: Int) -> Key { Key(token: Token(id: n), check: {}) }
+class Store { var entries: [Key: Int] = [:] }
+
+func replacing(_ value: Result<Int, Int>) -> Result<Int, Int> {
+    var entries = [key(1): 1]
+    entries = entries.inserting(value?, forKey: key(1))
+    return .ok(entries[key(1)] ?? -1)
+}
+
+func main() {
+    testing.expectInPlace {
+        var local: [Key: Int] = [:]
+        for i in 0..<40 { local[key(i)] = i }
+        for i in 0..<40 { local = local.inserting(i + 1, forKey: key(i)) }
+        precondition(local.count == 40 && local.values().contains(40))
+    }
+    precondition(ended.read() == 80)
+    // On failure only the original key should have been made.
+    precondition(replacing(.err(7)) == .err(7) && ended.read() == 81)
+    precondition(replacing(.ok(3)) == .ok(3))
+
+    var shared = [key(1): 1]
+    let saved = shared
+    shared[key(1)] = 2
+    precondition(saved[key(1)] == .some(1) && shared[key(1)] == .some(2))
+
+    // Saving the old count must not hash the key a second time.
+    var probes = 0
+    let watched = Key(token: Token(id: 1), check: { probes += 1 })
+    var counts = [key(1): 1]
+    counts[watched] = 2
+    counts = counts.inserting(3, forKey: watched)
+    precondition(probes == 2 && counts[key(1)] == .some(3))
+
+    var readCapture = false
+    var captured = [key(1): 1]
+    captured = captured.inserting(2, forKey: Key(token: Token(id: 1), check: {
+        readCapture = true
+        precondition(captured.count == 1)
+    }))
+    precondition(readCapture && captured[key(1)] == .some(2))
+
+    var readField = false
+    let store = Store()
+    store.entries[key(1)] = 1
+    store.entries[Key(token: Token(id: 1), check: {
+        readField = true
+        precondition(store.entries.count == 1)
+    })] = 2
+    precondition(readField && store.entries[key(1)] == .some(2))
+    print("ok")
+}
+"#;
+    common::check_both("private_dictionary", source, "ok\n");
 }
 
 /// A generated hash passes a plain word along and makes a `Hasher` only for a

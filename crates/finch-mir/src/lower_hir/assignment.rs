@@ -382,8 +382,11 @@ impl FnLowerer<'_, '_> {
                 return;
             };
             let kind = UpdateKind::DictInsert;
-            let quiet = self.ctx.has_quiet_keys(&ty);
-            let ty_is_observable = ty.release_is_observable(&self.ctx.module);
+            let can_clear = if self.ctx.has_quiet_keys(&ty) {
+                !place.is_local() || ty.release_is_observable(&self.ctx.module)
+            } else {
+                self.can_take_local_dictionary(&place)
+            };
             let value_ty = match &ty {
                 MirType::Dict(_, value) => (**value).clone(),
                 _ => MirType::Void,
@@ -396,11 +399,9 @@ impl FnLowerer<'_, '_> {
                 self.save_operand(Operand::copy_local(key), key_ty, span),
             ];
             // Unlike appending, a subscript write reads its container *after*
-            // the RHS. The saved handle therefore still matches. Retain the
-            // field whenever hashing or equality could run a user method that
-            // observes the dictionary. A plain local needs this only if its
-            // values are observable. Otherwise the last use moves it.
-            if quiet && (!place.is_local() || ty_is_observable) {
+            // the RHS. The saved handle therefore still matches. Keep any
+            // field that a key callback could observe, including a capture.
+            if can_clear {
                 displaced = self.save_displaced(kind, current, &args, span);
                 self.detach_rows(&parents, &place, span);
                 self.clear_buffer(&place, current, span);

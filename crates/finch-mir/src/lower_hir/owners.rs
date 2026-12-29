@@ -121,8 +121,8 @@ impl FnLowerer<'_, '_> {
     /// Evaluating the update may have stored another value there, so compare
     /// the buffers first. The other claim keeps this one alive, and any
     /// third claim still forces an ordinary copy. Until the final store nobody
-    /// may read the empty value. For a native update no user code runs until
-    /// then. For any other call see [`super::handed`].
+    /// may read the empty value. A native update can run a key callback
+    /// only if it cannot see that value. For other calls see [`super::handed`].
     pub(super) fn give_up_parts(&mut self, owner: &Owner, parts: &[Shared], span: Span) {
         if let Some(place) = owner.place() {
             self.clear_shared(&place, parts, span);

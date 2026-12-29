@@ -3,10 +3,10 @@
 //! In `order = order.copy(items: order.items.appending(x))` the old order
 //! still holds the array when the append needs it, so an ordinary evaluation
 //! copies the array every time. Work in two phases instead. First evaluate
-//! every receiver and operand, in source order. User code, `?` and
-//! cancellation can only happen here, while the old value is intact. Then
-//! apply the updates and store the result. No user code runs in that phase,
-//! so each variable that holds the old value can give it up first.
+//! every receiver and operand, in source order. Propagation and cancellation
+//! can only happen here, while the old value is intact. Then
+//! apply the updates and store the result. No user code can read the
+//! vacated storage in that phase, even when a key callback runs.
 //!
 //! The same applies to a chain of updates, to nested values and to a call of
 //! a function that only returns such an expression. Every tuple, struct and
@@ -123,7 +123,7 @@ impl<'pkg> FnLowerer<'_, 'pkg> {
         value: &HirExpr,
         retired: &mut Retired,
     ) -> Option<Operand> {
-        let step = self.steps(value);
+        let step = self.assignment_steps(target, place, value);
         // An update that starts at a variable is applied after everything else.
         // Any other value comes from a call, which can take the old one over.
         // Storage in an object gives it up only if the call is quiet. If all
