@@ -1100,6 +1100,22 @@ mod accept_tests {
     // The wait of the task is still with the kernel when the listener closes.
     #[test]
     fn a_closed_listener_refuses_clients_at_once() {
+        // On macOS a concurrent fork can keep a copy of the listening socket
+        // until exec. Give this test its own descriptor table so that the
+        // immediate connection attempt measures the lifetime of our listener.
+        #[cfg(target_os = "macos")]
+        {
+            use crate::batteries_sys::process_rt::tests::{run_program, this_program};
+            const ALONE: &str = "FINCH_TEST_LISTENER_ALONE";
+            if std::env::var_os(ALONE).is_none() {
+                let name = "io::socket::accept_tests::a_closed_listener_refuses_clients_at_once";
+                let args = ["--exact", name, "--nocapture"];
+                let ended = run_program(&this_program(), &args, &[(ALONE, "1")], b"");
+                assert!(ended.success, "{}\n{}", ended.out, ended.err);
+                assert!(ended.out.contains("1 passed"), "{}", ended.out);
+                return;
+            }
+        }
         let runtime = Runtime::new().unwrap();
         for release in [false, true] {
             for _ in 0..200 {
