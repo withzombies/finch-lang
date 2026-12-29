@@ -142,8 +142,8 @@ func neverEnds(_ draw: testing.Draw) {
 @Test
 func takesTooMuch(_ draw: testing.Draw) {
     let count = draw.int(in: 0...9)
-    let bytes = Array<UInt8>(repeating: 1, count: if count > 5 { 200000000 } else { 1 })
-    #expect(bytes.count > 0)
+    let text = "x".repeating(if count > 5 { 100000000 } else { 1 })
+    #expect(text.utf8.count > 0)
 }
 "#;
     let app = package(&[("src/lib.finch", source)]);
