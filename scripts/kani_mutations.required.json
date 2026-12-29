@@ -950,6 +950,15 @@
   "kani_proofs::sqlite_rows::proof_sqlite_kept_statement": [
     "sqlite-reuse-another-text"
   ],
+  "kani_proofs::sqlite_rows::proof_sqlite_kept_statement_replace_first": [
+    "sqlite-keep-old-statement"
+  ],
+  "kani_proofs::sqlite_rows::proof_sqlite_kept_statement_replace_second": [
+    "sqlite-cache-only-one-slot"
+  ],
+  "kani_proofs::sqlite_rows::proof_sqlite_kept_statement_reverse": [
+    "sqlite-skip-second-reset"
+  ],
   "kani_proofs::sqlite_rows::proof_sqlite_open_statement": [
     "sqlite-late-call-ends-new-statement"
   ],

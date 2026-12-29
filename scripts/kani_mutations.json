@@ -4842,6 +4842,30 @@
     "expect": "only the same text is found"
   },
   {
+    "id": "sqlite-keep-old-statement",
+    "path": "crates/finch-rt/src/batteries_sys/sqlite_rows.rs",
+    "before": "*slot = Some(kept);",
+    "after": "if slot.is_none() { *slot = Some(kept); }",
+    "harness": "kani_proofs::sqlite_rows::proof_sqlite_kept_statement_replace_first",
+    "expect": "one statement at a place"
+  },
+  {
+    "id": "sqlite-cache-only-one-slot",
+    "path": "crates/finch-rt/src/batteries_sys/sqlite_rows.rs",
+    "before": "self.kept.resize_with(place + 1, || None);",
+    "after": "self.kept.resize_with(1, || None);",
+    "harness": "kani_proofs::sqlite_rows::proof_sqlite_kept_statement_replace_second",
+    "expect": "only the same text is found"
+  },
+  {
+    "id": "sqlite-skip-second-reset",
+    "path": "crates/finch-rt/src/batteries_sys/sqlite_rows.rs",
+    "before": "kept.stmt.reset();",
+    "after": "if place == 0 { kept.stmt.reset(); }",
+    "harness": "kani_proofs::sqlite_rows::proof_sqlite_kept_statement_reverse",
+    "expect": "a kept statement is not running"
+  },
+  {
     "id": "sqlite-error-drops-rows",
     "path": "crates/finch-rt/src/batteries_sys/sqlite_rows.rs",
     "before": "            break End::Stopped(rc);",

@@ -213,31 +213,56 @@ fn check_kept_statements(first_place: usize, second_place: usize, asked: usize, 
                 "a statement in use is not found again"
             );
         }
-        #[cfg(kani)]
-        {
-            kani::cover!(is_there && !replaced, "found");
-            kani::cover!(!same && replaced && asked == first_place, "replaced");
-        }
     }
     assert_eq!(db.finalized.get(), 2, "no statement is left");
     assert_eq!(db.closed.get(), 1, "the database closes once");
+    #[cfg(kani)]
+    {
+        kani::cover!(asked == 0 && !same, "look up a at zero");
+        kani::cover!(asked == 0 && same, "look up b at zero");
+        kani::cover!(asked == 1 && !same, "look up a at one");
+        kani::cover!(asked == 1 && same, "look up b at one");
+    }
 }
 
-/// A statement that is kept for its next execution ends exactly once and
-/// before its database, and only its own text reaches it.
-#[cfg_attr(kani, kani::proof)]
-#[cfg_attr(kani, kani::unwind(17))]
-pub fn proof_sqlite_kept_statement() {
+// Fix the two writes in each proof so the solver sees one history of the
+// vector's length and one order of destruction. Try every slot and text.
+fn check_places(first: usize, second: usize) {
     #[cfg(kani)]
-    let chosen: usize = kani::any();
-    for bits in 0..16_usize {
-        // Fixed places in each branch keep the vectors and texts simple.
-        #[cfg(kani)]
-        if chosen != bits {
-            continue;
-        }
-        check_kept_statements(bits & 1, bits >> 1 & 1, bits >> 2 & 1, bits & 8 > 0);
+    check_kept_statements(first, second, usize::from(kani::any::<bool>()), kani::any());
+    #[cfg(not(kani))]
+    for asked in 0..2 {
+        check_kept_statements(first, second, asked, false);
+        check_kept_statements(first, second, asked, true);
     }
+}
+
+/// Grow the cache from one slot to two. Both statements stay available.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+pub fn proof_sqlite_kept_statement() {
+    check_places(0, 1);
+}
+
+/// Fill the gap before the first statement without displacing it.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+pub fn proof_sqlite_kept_statement_reverse() {
+    check_places(1, 0);
+}
+
+/// Replace the only statement in a one-slot cache.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+pub fn proof_sqlite_kept_statement_replace_first() {
+    check_places(0, 0);
+}
+
+/// Replace the second slot while the first stays empty.
+#[cfg_attr(kani, kani::proof)]
+#[cfg_attr(kani, kani::unwind(3))]
+pub fn proof_sqlite_kept_statement_replace_second() {
+    check_places(1, 1);
 }
 
 fn check_block_copies(kind: c_int, end: c_int, stops_at: usize) {
@@ -324,5 +349,8 @@ pub fn proof_sqlite_block_copies() {
 fn sqlite_rows_native_and_miri() {
     proof_sqlite_open_statement();
     proof_sqlite_kept_statement();
+    proof_sqlite_kept_statement_reverse();
+    proof_sqlite_kept_statement_replace_first();
+    proof_sqlite_kept_statement_replace_second();
     proof_sqlite_block_copies();
 }

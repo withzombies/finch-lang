@@ -525,6 +525,28 @@ instead of 6 in `proof_constant_publication`. If that is not enough, measure
 `#[kani::solver(minisat)]`. It halved the memory of some proofs and made others
 slower.
 
+### Keeping a proof within the memory limit
+
+The [SQLite statement proofs](../crates/finch-rt/src/kani_proofs/sqlite_rows.rs)
+split the two writes by slot. Writing to `(0, 1)` grows the cache,
+`(1, 0)` fills a gap, and `(0, 0)` and `(1, 1)` replace a statement.
+Each proof tries both SQL texts at both slots. The [result checker](../scripts/kani_results.py)
+requires all four lookups in each proof, after the checks for reset,
+finalization and database close. Native tests and Miri run all 16 cases.
+
+The [mutex proofs](../crates/finch-rt/src/kani_proofs/mutex_abi.rs)
+give acquisition and cancellation separate calls through the same ABI.
+Both check the returned status and all three locks. The suspect list
+proof reserves room for its two headers before trying both removal orders.
+The [release proof](../crates/finch-rt/src/kani_proofs/retire.rs) has one
+member. Its Kani stub checks that decoding the tagged pointer yields that
+member's descriptor before returning the known address. The
+[header proof](../crates/finch-abi/src/kani_proofs/headers.rs) checks
+`ObjHeader::desc_ptr` itself with two different descriptors.
+
+Run `FINCH_KANI_PEAKS=target/peaks.tsv ./scripts/verify-kani.sh runtime`
+to record peak memory for each runtime proof.
+
 ### Cancellation during a join
 
 The [coverage map](../stress/README.md#structured-concurrency-and-cancellation)
